@@ -653,10 +653,12 @@ impl eframe::App for VoiceApp {
                 hardware_frame(pal, pal.inspector, pal.border).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     let total_w = ui.available_width();
-                    let right_w = (total_w * 0.35).clamp(240.0, 310.0);
-                    let left_w = (total_w - right_w - 16.0).max(280.0);
+                    let gap = 12.0;
+                    let right_w = (total_w * 0.36).clamp(240.0, 300.0).min((total_w - gap) * 0.45);
+                    let left_w = (total_w - right_w - gap).max(200.0);
 
                     ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
                         ui.allocate_ui_with_layout(
                             egui::vec2(left_w, 0.0),
                             egui::Layout::top_down(egui::Align::Min),
@@ -665,7 +667,6 @@ impl eframe::App for VoiceApp {
                                 self.inspector_left(ui, pal);
                             },
                         );
-                        ui.add_space(10.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(right_w, 0.0),
                             egui::Layout::top_down(egui::Align::Min),
@@ -716,15 +717,12 @@ impl VoiceApp {
         ];
 
         let cols = 4;
-        let spacing = 8.0;
-        let tile_w = ((ui.available_width() - spacing * (cols as f32 - 1.0)) / cols as f32).max(120.0);
+        let gap = ui.spacing().item_spacing.x;
+        let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(110.0);
 
         for row in cards.chunks(cols) {
             ui.horizontal(|ui| {
-                for (idx, (view, title, active, summary)) in row.iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(spacing);
-                    }
+                for (view, title, active, summary) in row.iter() {
                     let selected = self.view == *view;
                     let border = if selected { pal.accent } else { pal.border };
                     let fill = if selected {
@@ -1051,8 +1049,12 @@ impl VoiceApp {
                 _ => (true, 0.0, 0.0),
             };
 
-            let w = ((ui.available_width() - 12.0) / 3.0).max(60.0);
+            let gap = 6.0;
+            let avail = ui.available_width();
+            let card_outer_w = ((avail - gap * 2.0) / 3.0).floor().max(56.0);
+            let card_inner_w = (card_outer_w - 14.0).max(40.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 for (title, val, col) in [
                     ("GATE", if gate_open { "OPEN".to_string() } else { "CLOSED".to_string() }, if gate_open { pal.green } else { pal.muted }),
                     ("DE-ESS", format!("{deess_gr:.1} dB"), if deess_gr < -0.5 { pal.amber } else { pal.text }),
@@ -1064,9 +1066,11 @@ impl VoiceApp {
                         .corner_radius(CornerRadius::same(5))
                         .inner_margin(Margin::same(6))
                         .show(ui, |ui| {
-                            ui.set_width(w - 14.0);
-                            ui.label(RichText::new(title).monospace().size(10.5).color(pal.muted));
-                            ui.label(RichText::new(val).monospace().strong().size(11.5).color(col));
+                            ui.vertical(|ui| {
+                                ui.set_width(card_inner_w);
+                                ui.label(RichText::new(title).monospace().size(10.5).color(pal.muted));
+                                ui.label(RichText::new(val).monospace().strong().size(11.5).color(col));
+                            });
                         });
                 }
             });
@@ -1096,10 +1100,11 @@ impl VoiceApp {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                let edit_w = (ui.available_width() - 56.0).max(80.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_preset_name)
                         .hint_text("Save tone as…")
-                        .desired_width(135.0),
+                        .desired_width(edit_w),
                 );
                 let can_save = !self.new_preset_name.trim().is_empty();
                 if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
@@ -1340,8 +1345,8 @@ pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Voice")
-            .with_inner_size([880.0, 560.0])
-            .with_min_inner_size([740.0, 480.0]),
+            .with_inner_size([880.0, 520.0])
+            .with_min_inner_size([760.0, 460.0]),
         ..Default::default()
     };
     eframe::run_native("Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))
