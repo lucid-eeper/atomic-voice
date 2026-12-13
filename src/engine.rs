@@ -16,7 +16,7 @@ use crate::devices::{self, Backend};
 use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
 use crate::dsp::{db_to_lin, InputStage, Smoother, ToneChain};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
-use crate::params::{AtomicF32, NsMode, Params};
+use crate::params::{AtomicF32, NsMode, Params, StageKind};
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -427,14 +427,19 @@ impl InputState {
             self.rec_raw.push(x);
             peak = peak.max(x.abs());
             sum_sq += x * x;
-            let y = if bypass { x } else { self.pre.process(x) };
+            let y = if bypass { x } else { self.pre.process_gain_only(x) };
             if self.proc_tx.push(y).is_err() {
                 overrun += 1;
             }
             let mg = self.mon_gain.next();
             if let Some(tx) = self.mon_tx.as_mut() {
                 if monitor_on {
-                    let m = if bypass { x } else { self.mon_chain.process(y) } * mg;
+                    let m = if bypass {
+                        x
+                    } else {
+                        let hp = self.mon_chain.hpf.process(y);
+                        self.mon_chain.process(hp)
+                    } * mg;
                     let _ = tx.push(m);
                 }
             }
@@ -593,8 +598,13 @@ fn processing_thread(
         thread::park_timeout(Duration::from_millis(5));
         let p = &*params;
         tone.update(p);
+        let (stages, stage_len) = p.read_chain();
+        let active_stages = &stages[..stage_len];
+        let dfn_pos = active_stages.iter().position(|&s| s == Some(StageKind::Denoise));
+        let has_limiter = active_stages.contains(&Some(StageKind::Limiter));
         let bypass = p.bypass.load(Ordering::Relaxed);
-        let mut mode = if bypass { NsMode::Off } else { p.ns_mode() };
+        let muted = p.muted.load(Ordering::Relaxed);
+        let mut mode = if bypass || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
             mode = NsMode::Light;
         }
@@ -626,13 +636,43 @@ fn processing_thread(
             chunk.commit_all();
 
             if n == FRAME && mode != NsMode::Off {
-                ns.process(mode, &frame_in, &mut frame_out, atten);
+                if let Some(k) = dfn_pos {
+                    for s in frame_in[..FRAME].iter_mut() {
+                        let mut v = *s;
+                        for st in active_stages[..k].iter().flatten() {
+                            v = tone.process_stage(*st, v);
+                        }
+                        *s = v;
+                    }
+                    ns.process(mode, &frame_in, &mut frame_out, atten);
+                    for s in frame_out[..FRAME].iter_mut() {
+                        let mut v = *s;
+                        for st in active_stages[k + 1..].iter().flatten() {
+                            v = tone.process_stage(*st, v);
+                        }
+                        if !has_limiter {
+                            v = tone.process_output_only(v);
+                        }
+                        *s = v;
+                    }
+                }
             } else {
                 frame_out[..n].copy_from_slice(&frame_in[..n]);
-            }
-            if !bypass {
-                for s in frame_out[..n].iter_mut() {
-                    *s = tone.process(*s);
+                if !bypass {
+                    for s in frame_out[..n].iter_mut() {
+                        let mut v = *s;
+                        for st in active_stages.iter().flatten() {
+                            v = tone.process_stage(*st, v);
+                        }
+                        if !has_limiter {
+                            v = tone.process_output_only(v);
+                        }
+                        *s = v;
+                    }
+                } else if muted {
+                    for s in frame_out[..n].iter_mut() {
+                        *s = 0.0;
+                    }
                 }
             }
             for &s in &frame_out[..n] {

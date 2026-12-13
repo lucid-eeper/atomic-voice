@@ -5,7 +5,7 @@ use crate::dsp::lin_to_db;
 use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
 use crate::params::{NsMode, Params, EQ_BANDS, EQ_FREQS};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
-use crate::settings::{self, Settings, Theme};
+use crate::settings::{self, BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
 use std::collections::VecDeque;
@@ -98,19 +98,6 @@ enum StudioMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PatchNodeId {
-    Input = 0,
-    Hpf = 1,
-    Denoise = 2,
-    Gate = 3,
-    Eq = 4,
-    DeEss = 5,
-    Comp = 6,
-    Output = 7,
-    Studio = 8,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ZenPop {
     Ch,
     Denoise,
@@ -136,20 +123,6 @@ enum EngineState {
     Failed(String),
 }
 
-fn default_node_positions() -> [(f32, f32); 9] {
-    [
-        (0.03, 0.28), // Input
-        (0.21, 0.12), // Hpf
-        (0.39, 0.12), // Denoise
-        (0.57, 0.12), // Gate
-        (0.21, 0.50), // Eq
-        (0.39, 0.50), // DeEss
-        (0.57, 0.50), // Comp
-        (0.77, 0.24), // Output
-        (0.77, 0.62), // Studio
-    ]
-}
-
 pub struct VoiceApp {
     s: Settings,
     params: Arc<Params>,
@@ -160,8 +133,9 @@ pub struct VoiceApp {
     applied_theme: Option<(Theme, bool)>,
     page: AppPage,
     studio_mode: StudioMode,
-    node_pos: [(f32, f32); 9],
-    selected_node: PatchNodeId,
+    selected_node_id: u32,
+    wiring_from: Option<u32>,
+    spawn_menu_pos: Option<Pos2>,
     zen_pop: Option<ZenPop>,
     anim_t: f32,
     is_fullscreen: bool,
@@ -205,8 +179,9 @@ impl VoiceApp {
             applied_theme: None,
             page: AppPage::Patch,
             studio_mode: StudioMode::Singing,
-            node_pos: default_node_positions(),
-            selected_node: PatchNodeId::Denoise,
+            selected_node_id: 3,
+            wiring_from: None,
+            spawn_menu_pos: None,
             zen_pop: None,
             anim_t: 0.0,
             is_fullscreen: false,
@@ -1000,11 +975,116 @@ impl eframe::App for VoiceApp {
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
-    fn node_meta(&self, id: PatchNodeId) -> (&'static str, String, bool) {
-        match id {
-            PatchNodeId::Input => ("SCARLETT IN", format!("CH {} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db), true),
-            PatchNodeId::Hpf => ("HPF", format!("{:.0} Hz", self.s.lowcut_hz), self.s.lowcut_on),
-            PatchNodeId::Denoise => {
+    fn ensure_valid_graph(&mut self) {
+        if self.s.graph_nodes.is_empty() {
+            let (n, w) = Settings::default_graph();
+            self.s.graph_nodes = n;
+            self.s.graph_wires = w;
+        }
+        if !self.s.graph_nodes.iter().any(|n| n.id == self.selected_node_id) {
+            self.selected_node_id = self.s.graph_nodes.first().map(|n| n.id).unwrap_or(1);
+        }
+    }
+
+    fn active_path_ids(&self) -> Vec<u32> {
+        let Some(start) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id) else {
+            return vec![];
+        };
+        let Some(end) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id) else {
+            return vec![];
+        };
+        let mut cur = start;
+        let mut path = vec![start];
+        for _ in 0..32 {
+            if cur == end {
+                return path;
+            }
+            let next = self
+                .s
+                .graph_wires
+                .iter()
+                .filter(|w| w.from == cur && !path.contains(&w.to))
+                .find(|w| {
+                    self.s
+                        .graph_nodes
+                        .iter()
+                        .find(|n| n.id == w.to)
+                        .is_some_and(|n| n.kind != BlueprintKind::Studio)
+                })
+                .map(|w| w.to);
+            let Some(nxt) = next else { break; };
+            path.push(nxt);
+            cur = nxt;
+        }
+        vec![]
+    }
+
+    fn would_create_cycle(&self, from: u32, to: u32) -> bool {
+        if from == to {
+            return true;
+        }
+        let mut stack = vec![to];
+        let mut visited = Vec::new();
+        while let Some(cur) = stack.pop() {
+            if cur == from {
+                return true;
+            }
+            if visited.contains(&cur) {
+                continue;
+            }
+            visited.push(cur);
+            for w in &self.s.graph_wires {
+                if w.from == cur {
+                    stack.push(w.to);
+                }
+            }
+        }
+        false
+    }
+
+    fn add_wire(&mut self, from: u32, to: u32) {
+        if self.would_create_cycle(from, to) {
+            return;
+        }
+        // Single incoming connection per node (like UE5 exec pins) for clean serial rewiring.
+        self.s.graph_wires.retain(|w| w.to != to);
+        self.s.graph_wires.push(BlueprintWire { from, to });
+    }
+
+    fn spawn_node(&mut self, kind: BlueprintKind, norm_x: f32, norm_y: f32) {
+        let next_id = self.s.graph_nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        self.s.graph_nodes.push(BlueprintNode {
+            id: next_id,
+            kind,
+            x: norm_x.clamp(0.02, 0.92),
+            y: norm_y.clamp(0.05, 0.85),
+        });
+        self.selected_node_id = next_id;
+        self.spawn_menu_pos = None;
+    }
+
+    fn delete_node(&mut self, id: u32) {
+        let deletable = self
+            .s
+            .graph_nodes
+            .iter()
+            .find(|n| n.id == id)
+            .is_some_and(|n| !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output));
+        if !deletable {
+            return;
+        }
+        self.s.graph_nodes.retain(|n| n.id != id);
+        self.s.graph_wires.retain(|w| w.from != id && w.to != id);
+        if self.selected_node_id == id {
+            self.selected_node_id = self.s.graph_nodes.first().map(|n| n.id).unwrap_or(1);
+        }
+    }
+
+    fn node_meta(&self, kind: BlueprintKind) -> (&'static str, String, bool) {
+        match kind {
+            BlueprintKind::Input => ("SCARLETT IN", format!("CH {} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db), true),
+            BlueprintKind::Hpf => ("HPF", format!("{:.0} Hz", self.s.lowcut_hz), self.s.lowcut_on),
+            BlueprintKind::Denoise => {
                 let m = match NsMode::from_u32(self.s.ns_mode) {
                     NsMode::Off => "OFF",
                     NsMode::Light => "LIGHT",
@@ -1013,58 +1093,71 @@ impl VoiceApp {
                 };
                 ("DENOISE", m.to_string(), self.s.ns_mode != NsMode::Off as u32)
             }
-            PatchNodeId::Gate => ("GATE", format!("{:.0} dB", self.s.gate_threshold_db), self.s.gate_on),
-            PatchNodeId::Eq => ("EQ // 5-BAND", "Curve".to_string(), self.s.eq_on),
-            PatchNodeId::DeEss => ("DE-ESS", format!("{:.0} dB", self.s.deesser_threshold_db), self.s.deesser_on),
-            PatchNodeId::Comp => ("COMP", format!("{:.1}:1", self.s.comp_ratio), self.s.comp_on),
-            PatchNodeId::Output => ("CABLE OUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
-            PatchNodeId::Studio => ("STUDIO REC", "Singing / ACX".into(), true),
+            BlueprintKind::Gate => ("GATE", format!("{:.0} dB", self.s.gate_threshold_db), self.s.gate_on),
+            BlueprintKind::Eq => ("EQ // 5-BAND", "Curve".to_string(), self.s.eq_on),
+            BlueprintKind::DeEss => ("DE-ESS", format!("{:.0} dB", self.s.deesser_threshold_db), self.s.deesser_on),
+            BlueprintKind::Comp => ("COMP", format!("{:.1}:1", self.s.comp_ratio), self.s.comp_on),
+            BlueprintKind::Limiter => ("LIMITER", format!("{:.1} dB", self.s.limiter_ceiling_db), true),
+            BlueprintKind::Output => ("CABLE OUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
+            BlueprintKind::Studio => ("STUDIO REC", "Singing / ACX".into(), true),
         }
     }
 
     fn patch_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        self.ensure_valid_graph();
         let total_h = ui.available_height();
         let insp_h = 192.0;
         let canvas_h = (total_h - insp_h - 8.0).max(230.0);
         let canvas_w = ui.available_width();
 
-        let (canvas_rect, _) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::hover());
+        let (canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
+        if canvas_resp.secondary_clicked() {
+            self.spawn_menu_pos = canvas_resp.interact_pointer_pos();
+        }
+        if canvas_resp.clicked() {
+            self.spawn_menu_pos = None;
+        }
+        if !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        {
+            self.delete_node(self.selected_node_id);
+        }
+
         let p = ui.painter();
         p.rect_filled(canvas_rect, 0.0, pal.recessed);
         p.rect_stroke(canvas_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
         draw_cad_dots(p, canvas_rect, pal);
 
-        let card_w = 150.0;
-        let card_h = 62.0;
-        let node_rect = |pos: (f32, f32)| -> Rect {
-            let x = canvas_rect.left() + pos.0 * (canvas_rect.width() - card_w - 16.0) + 8.0;
-            let y = canvas_rect.top() + pos.1 * (canvas_rect.height() - card_h - 16.0) + 8.0;
-            Rect::from_min_size(Pos2::new(x, y), egui::vec2(card_w, card_h))
+        let card_w = 138.0;
+        let card_h = 58.0;
+        let node_rect = |x: f32, y: f32| -> Rect {
+            let px = canvas_rect.left() + x * (canvas_rect.width() - card_w - 24.0) + 12.0;
+            let py = canvas_rect.top() + y * (canvas_rect.height() - card_h - 24.0) + 12.0;
+            Rect::from_min_size(Pos2::new(px, py), egui::vec2(card_w, card_h))
         };
 
-        let wires = [
-            (PatchNodeId::Input, PatchNodeId::Hpf),
-            (PatchNodeId::Hpf, PatchNodeId::Denoise),
-            (PatchNodeId::Denoise, PatchNodeId::Gate),
-            (PatchNodeId::Gate, PatchNodeId::Eq),
-            (PatchNodeId::Eq, PatchNodeId::DeEss),
-            (PatchNodeId::DeEss, PatchNodeId::Comp),
-            (PatchNodeId::Comp, PatchNodeId::Output),
-            (PatchNodeId::Comp, PatchNodeId::Studio),
-        ];
+        let active_path = self.active_path_ids();
         let running = matches!(self.state, EngineState::Running { .. });
         let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 3.0;
 
-        for (w_idx, (a_id, b_id)) in wires.iter().enumerate() {
-            let ra = node_rect(self.node_pos[*a_id as usize]);
-            let rb = node_rect(self.node_pos[*b_id as usize]);
+        // Draw existing wires
+        for (w_idx, w) in self.s.graph_wires.iter().enumerate() {
+            let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
+            let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
+            let ra = node_rect(na.x, na.y);
+            let rb = node_rect(nb.x, nb.y);
             let p0 = Pos2::new(ra.right(), ra.center().y);
             let p3 = Pos2::new(rb.left(), rb.center().y);
             let mx = (p0.x + p3.x) * 0.5;
             let p1 = Pos2::new(mx, p0.y);
             let p2 = Pos2::new(mx, p3.y);
 
-            let wire_col = if running && !self.s.muted { pal.ink.linear_multiply(0.75) } else { pal.border };
+            let on_active_path = active_path.contains(&w.from) && (active_path.contains(&w.to) || nb.kind == BlueprintKind::Studio);
+            let wire_col = if on_active_path && !self.s.muted {
+                pal.ink.linear_multiply(0.85)
+            } else {
+                pal.border
+            };
             let mut prev = p0;
             for s in 1..=16 {
                 let t = s as f32 / 16.0;
@@ -1078,7 +1171,7 @@ impl VoiceApp {
                 }
                 prev = cur;
             }
-            if running && !self.s.muted {
+            if running && on_active_path && !self.s.muted {
                 let t = (self.anim_t * 0.45 + w_idx as f32 * 0.19) % 1.0;
                 let u = 1.0 - t;
                 let pt = Pos2::new(
@@ -1089,68 +1182,238 @@ impl VoiceApp {
             }
         }
 
-        let all_nodes = [
-            PatchNodeId::Input,
-            PatchNodeId::Hpf,
-            PatchNodeId::Denoise,
-            PatchNodeId::Gate,
-            PatchNodeId::Eq,
-            PatchNodeId::DeEss,
-            PatchNodeId::Comp,
-            PatchNodeId::Output,
-            PatchNodeId::Studio,
-        ];
-        for id in all_nodes {
-            let rect = node_rect(self.node_pos[id as usize]);
-            let (title, val, active) = self.node_meta(id);
-            let sel = self.selected_node == id;
-            let resp = ui.interact(rect, ui.scope_id().with(("patch_node", id as usize)), egui::Sense::click_and_drag());
+        // Draw live drag-wiring preview
+        if let Some(from_id) = self.wiring_from {
+            if let (Some(na), Some(ptr)) = (
+                self.s.graph_nodes.iter().find(|n| n.id == from_id),
+                ui.ctx().pointer_latest_pos(),
+            ) {
+                let ra = node_rect(na.x, na.y);
+                let p0 = Pos2::new(ra.right(), ra.center().y);
+                let mx = (p0.x + ptr.x) * 0.5;
+                let p1 = Pos2::new(mx, p0.y);
+                let p2 = Pos2::new(mx, ptr.y);
+                let mut prev = p0;
+                for s in 1..=16 {
+                    let t = s as f32 / 16.0;
+                    let u = 1.0 - t;
+                    let cur = Pos2::new(
+                        u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p0.x.max(0.0).min(0.0) + t * t * t * ptr.x,
+                        u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * ptr.y,
+                    );
+                    p.line_segment([prev, cur], Stroke::new(2.0, pal.accent));
+                    prev = cur;
+                }
+            }
+        }
 
-            if resp.dragged() {
+        // Render Nodes + Pins
+        let mut to_delete: Option<u32> = None;
+        let mut connect_pair: Option<(u32, u32)> = None;
+        let mut unlink_in: Option<u32> = None;
+        let mut unlink_out: Option<u32> = None;
+        let pointer_released = ui.input(|i| i.pointer.any_released());
+        let pointer_pos = ui.ctx().pointer_latest_pos();
+
+        let nodes_snapshot = self.s.graph_nodes.clone();
+        for (idx, n) in nodes_snapshot.iter().enumerate() {
+            let rect = node_rect(n.x, n.y);
+            let (title, val, active) = self.node_meta(n.kind);
+            let sel = self.selected_node_id == n.id;
+            let on_path = active_path.contains(&n.id);
+            let path_order = active_path.iter().position(|&id| id == n.id);
+            let can_delete = !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output);
+            let has_in = n.kind != BlueprintKind::Input;
+            let has_out = !matches!(n.kind, BlueprintKind::Output | BlueprintKind::Studio);
+
+            // Pin hitboxes
+            let in_pin_pos = Pos2::new(rect.left(), rect.center().y);
+            let out_pin_pos = Pos2::new(rect.right(), rect.center().y);
+
+            if has_out {
+                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(16.0, 16.0));
+                let out_resp = ui.interact(out_rect, ui.scope_id().with(("out_pin", n.id)), egui::Sense::click_and_drag());
+                if out_resp.drag_started() {
+                    self.wiring_from = Some(n.id);
+                }
+                if out_resp.secondary_clicked() {
+                    unlink_out = Some(n.id);
+                }
+            }
+            if has_in {
+                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(16.0, 16.0));
+                let in_resp = ui.interact(in_rect, ui.scope_id().with(("in_pin", n.id)), egui::Sense::click());
+                if in_resp.secondary_clicked() {
+                    unlink_in = Some(n.id);
+                }
+            }
+
+            // Delete button hitbox
+            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 18.0, rect.top() + 4.0), egui::vec2(14.0, 14.0));
+            if can_delete {
+                let del_resp = ui.interact(del_rect, ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
+                if del_resp.clicked() {
+                    to_delete = Some(n.id);
+                }
+            }
+
+            // Main node body interaction
+            let resp = ui.interact(rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
+            if resp.dragged() && self.wiring_from.is_none() {
                 let d = resp.drag_delta();
-                let dx = d.x / (canvas_rect.width() - card_w - 16.0).max(1.0);
-                let dy = d.y / (canvas_rect.height() - card_h - 16.0).max(1.0);
-                let np = &mut self.node_pos[id as usize];
-                np.0 = (np.0 + dx).clamp(0.0, 1.0);
-                np.1 = (np.1 + dy).clamp(0.0, 1.0);
+                let dx = d.x / (canvas_rect.width() - card_w - 24.0).max(1.0);
+                let dy = d.y / (canvas_rect.height() - card_h - 24.0).max(1.0);
+                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
+                    node.x = (node.x + dx).clamp(0.0, 1.0);
+                    node.y = (node.y + dy).clamp(0.0, 1.0);
+                }
             }
             if resp.clicked() {
-                if id == PatchNodeId::Studio {
+                if n.kind == BlueprintKind::Studio {
                     self.page = AppPage::Studio;
                 } else {
-                    self.selected_node = id;
+                    self.selected_node_id = n.id;
                 }
             }
             if resp.double_clicked() {
-                match id {
-                    PatchNodeId::Hpf => self.s.lowcut_on = !self.s.lowcut_on,
-                    PatchNodeId::Gate => self.s.gate_on = !self.s.gate_on,
-                    PatchNodeId::Eq => self.s.eq_on = !self.s.eq_on,
-                    PatchNodeId::DeEss => self.s.deesser_on = !self.s.deesser_on,
-                    PatchNodeId::Comp => self.s.comp_on = !self.s.comp_on,
-                    PatchNodeId::Output => self.s.muted = !self.s.muted,
+                match n.kind {
+                    BlueprintKind::Hpf => self.s.lowcut_on = !self.s.lowcut_on,
+                    BlueprintKind::Gate => self.s.gate_on = !self.s.gate_on,
+                    BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
+                    BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
+                    BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
+                    BlueprintKind::Output => self.s.muted = !self.s.muted,
                     _ => {}
                 }
             }
 
+            // Drop wire onto node body or input pin
+            if pointer_released {
+                if let (Some(from_id), Some(pos)) = (self.wiring_from, pointer_pos) {
+                    if has_in && from_id != n.id && (rect.expand(8.0).contains(pos)) {
+                        connect_pair = Some((from_id, n.id));
+                    }
+                }
+            }
+
+            // Paint Node Card
             let fill = if sel { pal.surface } else { pal.bg };
-            let border = if sel || id == PatchNodeId::Studio { pal.accent } else { pal.border };
+            let border = if sel || n.kind == BlueprintKind::Studio {
+                pal.accent
+            } else if on_path {
+                pal.ink
+            } else {
+                pal.border
+            };
             p.rect_filled(rect, 0.0, fill);
             p.rect_stroke(rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.5 }, border), egui::StrokeKind::Inside);
-            p.rect_filled(Rect::from_min_size(rect.min, egui::vec2(card_w, 3.0)), 0.0, if active { pal.accent } else { pal.border });
+            p.rect_filled(
+                Rect::from_min_size(rect.min, egui::vec2(card_w, 3.0)),
+                0.0,
+                if on_path && active { pal.accent } else if active { pal.ok } else { pal.border },
+            );
 
-            p.text(Pos2::new(rect.left() + 8.0, rect.top() + 18.0), egui::Align2::LEFT_CENTER, title, egui::FontId::monospace(11.0), if active { pal.ink } else { pal.muted });
-            p.text(Pos2::new(rect.left() + 8.0, rect.top() + 42.0), egui::Align2::LEFT_CENTER, if active { val.as_str() } else { "BYPASSED" }, egui::FontId::monospace(10.5), if active { pal.accent } else { pal.muted });
-            p.text(Pos2::new(rect.right() - 8.0, rect.top() + 18.0), egui::Align2::RIGHT_CENTER, if active { "●" } else { "○" }, egui::FontId::monospace(10.0), if active { pal.ok } else { pal.muted });
+            let title_lbl = if let Some(ord) = path_order {
+                if n.kind.as_stage().is_some() {
+                    format!("#{ord} {title}")
+                } else {
+                    title.to_string()
+                }
+            } else {
+                title.to_string()
+            };
+            p.text(Pos2::new(rect.left() + 8.0, rect.top() + 17.0), egui::Align2::LEFT_CENTER, title_lbl, egui::FontId::monospace(10.5), if on_path || active { pal.ink } else { pal.muted });
+            p.text(Pos2::new(rect.left() + 8.0, rect.top() + 40.0), egui::Align2::LEFT_CENTER, if active { val.as_str() } else { "BYPASSED" }, egui::FontId::monospace(10.0), if active { pal.accent } else { pal.muted });
+
+            if can_delete {
+                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace(11.0), pal.muted);
+            }
+
+            // Paint Input & Output Pins
+            if has_in {
+                p.circle_filled(in_pin_pos, 5.0, pal.bg);
+                p.circle_stroke(in_pin_pos, 5.0, Stroke::new(1.5, if on_path { pal.accent } else { pal.ink }));
+            }
+            if has_out {
+                p.circle_filled(out_pin_pos, 5.0, if on_path { pal.accent } else { pal.ink });
+            }
         }
 
-        egui::Area::new(egui::Id::unique("reset_patch"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 102.0, canvas_rect.top() + 8.0))
+        if pointer_released {
+            self.wiring_from = None;
+        }
+        if let Some((f, t)) = connect_pair {
+            self.add_wire(f, t);
+        }
+        if let Some(id) = unlink_in {
+            self.s.graph_wires.retain(|w| w.to != id);
+        }
+        if let Some(id) = unlink_out {
+            self.s.graph_wires.retain(|w| w.from != id);
+        }
+        if let Some(id) = to_delete {
+            self.delete_node(id);
+        }
+
+        // Top-left & Top-right Canvas Toolbar
+        egui::Area::new(egui::Id::unique("patch_hint"))
+            .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0))
             .show(ui.ctx(), |ui| {
-                if ink_button(ui, pal, "RESET NODES", false, true, 22.0) {
-                    self.node_pos = default_node_positions();
-                }
+                ui.label(
+                    RichText::new("DRAG PINS TO WIRE · RIGHT-CLICK CANVAS TO SPAWN · RIGHT-CLICK PIN TO UNLINK")
+                        .monospace()
+                        .size(9.5)
+                        .color(pal.muted),
+                );
             });
+
+        egui::Area::new(egui::Id::unique("patch_actions"))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 208.0, canvas_rect.top() + 6.0))
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    if ink_button(ui, pal, "+ ADD NODE", true, true, 22.0) {
+                        self.spawn_menu_pos = Some(canvas_rect.center());
+                    }
+                    if ink_button(ui, pal, "RESET GRAPH", false, true, 22.0) {
+                        let (n, w) = Settings::default_graph();
+                        self.s.graph_nodes = n;
+                        self.s.graph_wires = w;
+                    }
+                });
+            });
+
+        // Blueprint Spawn Menu (Right-click or + ADD NODE)
+        if let Some(pos) = self.spawn_menu_pos {
+            let nx = ((pos.x - canvas_rect.left()) / canvas_rect.width().max(1.0)).clamp(0.05, 0.85);
+            let ny = ((pos.y - canvas_rect.top()) / canvas_rect.height().max(1.0)).clamp(0.08, 0.80);
+            egui::Area::new(egui::Id::unique("bp_spawn_menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::new(
+                    pos.x.min(canvas_rect.right() - 170.0).max(canvas_rect.left() + 8.0),
+                    pos.y.min(canvas_rect.bottom() - 230.0).max(canvas_rect.top() + 8.0),
+                ))
+                .show(ui.ctx(), |ui| {
+                    ink_frame(pal, pal.surface).show(ui, |ui| {
+                        ui.set_width(150.0);
+                        ui.label(RichText::new("SPAWN NODE").monospace().strong().size(10.5).color(pal.accent));
+                        ui.add_space(4.0);
+                        for (kind, lbl) in [
+                            (BlueprintKind::Hpf, "HPF (Low-Cut)"),
+                            (BlueprintKind::Denoise, "Denoise (DFN3)"),
+                            (BlueprintKind::Gate, "Noise Gate"),
+                            (BlueprintKind::Eq, "5-Band EQ"),
+                            (BlueprintKind::DeEss, "De-Esser"),
+                            (BlueprintKind::Comp, "Compressor"),
+                            (BlueprintKind::Limiter, "Limiter"),
+                            (BlueprintKind::Studio, "Studio Rec"),
+                        ] {
+                            if ink_button(ui, pal, lbl, false, true, 22.0) {
+                                self.spawn_node(kind, nx, ny);
+                            }
+                        }
+                    });
+                });
+        }
 
         // Bottom Selected Node Inspector + Presets
         ui.add_space(6.0);
@@ -1188,9 +1451,16 @@ impl VoiceApp {
         let outputs = self.outputs.clone();
         let asio = self.asio_drivers.clone();
         let avail_w = ui.available_width();
+        let sel_kind = self
+            .s
+            .graph_nodes
+            .iter()
+            .find(|n| n.id == self.selected_node_id)
+            .map(|n| n.kind)
+            .unwrap_or(BlueprintKind::Denoise);
 
-        match self.selected_node {
-            PatchNodeId::Input => {
+        match sel_kind {
+            BlueprintKind::Input => {
                 ui.label(RichText::new("SCARLETT IN // INTERFACE & CHANNEL").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1229,7 +1499,7 @@ impl VoiceApp {
                 ui.add_space(3.0);
                 ui.label(RichText::new("Scarlett Solo Gen 4: Ch 2 = XLR (MV7X) · Gen 3 / USB: Ch 1 (switches live)").monospace().size(10.5).color(pal.muted));
             }
-            PatchNodeId::Hpf => {
+            BlueprintKind::Hpf => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("HPF // LOW-CUT FILTER").monospace().strong());
                     ui.add_space(8.0);
@@ -1240,7 +1510,7 @@ impl VoiceApp {
                 ui.add_space(6.0);
                 ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives.").monospace().size(10.5).color(pal.muted));
             }
-            PatchNodeId::Denoise => {
+            BlueprintKind::Denoise => {
                 ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong());
                 ui.add_space(6.0);
                 let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
@@ -1263,7 +1533,7 @@ impl VoiceApp {
                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
                 }
             }
-            PatchNodeId::Gate => {
+            BlueprintKind::Gate => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("GATE // DOWNWARD EXPANDER").monospace().strong());
                     ui.add_space(8.0);
@@ -1272,7 +1542,7 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=-20.0, -55.0, " dB", self.s.gate_on, avail_w * 0.75);
             }
-            PatchNodeId::Eq => {
+            BlueprintKind::Eq => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("EQ // HALFTONE 5-BAND (DRAG NODES)").monospace().strong());
                     ui.add_space(8.0);
@@ -1284,7 +1554,7 @@ impl VoiceApp {
                 ui.add_space(4.0);
                 self.halftone_eq_canvas(ui, pal, 112.0);
             }
-            PatchNodeId::DeEss => {
+            BlueprintKind::DeEss => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("DE-ESS // SIBILANCE").monospace().strong());
                     ui.add_space(8.0);
@@ -1297,7 +1567,7 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "MAX CUT", &mut self.s.deesser_amount_db, -12.0..=0.0, -6.0, " dB", self.s.deesser_on, col_w);
                 });
             }
-            PatchNodeId::Comp => {
+            BlueprintKind::Comp => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("COMP // DYNAMICS").monospace().strong());
                     ui.add_space(8.0);
@@ -1317,7 +1587,16 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "RELEASE", &mut self.s.comp_release_ms, 20.0..=500.0, 120.0, " ms", self.s.comp_on, w2);
                 });
             }
-            PatchNodeId::Output | PatchNodeId::Studio => {
+            BlueprintKind::Limiter => {
+                ui.label(RichText::new("LIMITER // PEAK CEILING").monospace().strong());
+                ui.add_space(8.0);
+                let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
+                ui.horizontal(|ui| {
+                    ink_scrub_bar(ui, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", true, w2);
+                    ink_scrub_bar(ui, pal, "OUT VOL", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", true, w2);
+                });
+            }
+            BlueprintKind::Output | BlueprintKind::Studio => {
                 ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

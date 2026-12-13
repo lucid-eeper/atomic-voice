@@ -1,10 +1,53 @@
 //! Everything the app remembers between runs.
 
 use crate::engine::InputMode;
-use crate::params::{NsMode, Params, EQ_BANDS};
+use crate::params::{NsMode, Params, StageKind, EQ_BANDS, MAX_CHAIN_STAGES};
 use crate::record::RecFormat;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlueprintKind {
+    Input,
+    Hpf,
+    Denoise,
+    Gate,
+    Eq,
+    DeEss,
+    Comp,
+    Limiter,
+    Output,
+    Studio,
+}
+
+impl BlueprintKind {
+    pub fn as_stage(self) -> Option<StageKind> {
+        match self {
+            BlueprintKind::Hpf => Some(StageKind::Hpf),
+            BlueprintKind::Denoise => Some(StageKind::Denoise),
+            BlueprintKind::Gate => Some(StageKind::Gate),
+            BlueprintKind::Eq => Some(StageKind::Eq),
+            BlueprintKind::DeEss => Some(StageKind::DeEss),
+            BlueprintKind::Comp => Some(StageKind::Comp),
+            BlueprintKind::Limiter => Some(StageKind::Limiter),
+            BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BlueprintNode {
+    pub id: u32,
+    pub kind: BlueprintKind,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlueprintWire {
+    pub from: u32,
+    pub to: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Theme {
@@ -83,6 +126,8 @@ pub struct Settings {
     pub monitor_on: bool,
     pub monitor_gain_db: f32,
     pub custom_presets: Vec<CustomPreset>,
+    pub graph_nodes: Vec<BlueprintNode>,
+    pub graph_wires: Vec<BlueprintWire>,
 }
 
 impl Default for Settings {
@@ -144,7 +189,79 @@ impl Settings {
             monitor_on: r(&p.monitor_on),
             monitor_gain_db: p.monitor_gain_db.get(),
             custom_presets: Vec::new(),
+            graph_nodes: Self::default_graph().0,
+            graph_wires: Self::default_graph().1,
         }
+    }
+
+    pub fn default_graph() -> (Vec<BlueprintNode>, Vec<BlueprintWire>) {
+        let nodes = vec![
+            BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.30 },
+            BlueprintNode { id: 2, kind: BlueprintKind::Hpf, x: 0.17, y: 0.12 },
+            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.33, y: 0.12 },
+            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.49, y: 0.12 },
+            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.22, y: 0.50 },
+            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.38, y: 0.50 },
+            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.54, y: 0.50 },
+            BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.69, y: 0.26 },
+            BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.84, y: 0.26 },
+            BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.84, y: 0.64 },
+        ];
+        let wires = vec![
+            BlueprintWire { from: 1, to: 2 },
+            BlueprintWire { from: 2, to: 3 },
+            BlueprintWire { from: 3, to: 4 },
+            BlueprintWire { from: 4, to: 5 },
+            BlueprintWire { from: 5, to: 6 },
+            BlueprintWire { from: 6, to: 7 },
+            BlueprintWire { from: 7, to: 8 },
+            BlueprintWire { from: 8, to: 9 },
+            BlueprintWire { from: 8, to: 10 },
+        ];
+        (nodes, wires)
+    }
+
+    /// Walk the wired path from `Input` to `Output` and return the active DSP stage order.
+    pub fn active_chain(&self) -> Vec<StageKind> {
+        let Some(start) = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id) else {
+            return vec![];
+        };
+        let Some(end) = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id) else {
+            return vec![];
+        };
+        // Find shortest/directed path from Input to Output (preferring non-Studio branch).
+        let mut cur = start;
+        let mut visited = vec![start];
+        let mut stages = Vec::new();
+        for _ in 0..32 {
+            if cur == end {
+                return stages;
+            }
+            let next = self
+                .graph_wires
+                .iter()
+                .filter(|w| w.from == cur && !visited.contains(&w.to))
+                .find(|w| {
+                    self.graph_nodes
+                        .iter()
+                        .find(|n| n.id == w.to)
+                        .is_some_and(|n| n.kind != BlueprintKind::Studio)
+                })
+                .map(|w| w.to);
+            let Some(nxt) = next else {
+                break;
+            };
+            visited.push(nxt);
+            if let Some(node) = self.graph_nodes.iter().find(|n| n.id == nxt) {
+                if let Some(st) = node.kind.as_stage() {
+                    if stages.len() < MAX_CHAIN_STAGES {
+                        stages.push(st);
+                    }
+                }
+            }
+            cur = nxt;
+        }
+        vec![]
     }
 
     /// Push every sound setting into the live engine (lock-free, cheap).
@@ -177,6 +294,7 @@ impl Settings {
         p.output_gain_db.set(self.output_gain_db);
         w(&p.monitor_on, self.monitor_on);
         p.monitor_gain_db.set(self.monitor_gain_db);
+        p.set_chain(&self.active_chain());
     }
 
     /// Load a tone preset, keeping devices, theme and noise mode choices.

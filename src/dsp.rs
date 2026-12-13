@@ -1,7 +1,7 @@
 //! Zero-latency building blocks: filters, gate, compressor, limiter.
 //! None of these allocate or lock, so they are safe to run inside audio callbacks.
 
-use crate::params::{Params, EQ_BANDS, EQ_FREQS, EQ_Q};
+use crate::params::{Params, StageKind, EQ_BANDS, EQ_FREQS, EQ_Q};
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 
@@ -206,6 +206,51 @@ impl InputStage {
     pub fn process(&mut self, x: f32) -> f32 {
         let y = x * self.gain.next();
         let y = self.hp[0].process(y);
+        self.hp[1].process(y)
+    }
+
+    #[inline]
+    pub fn process_gain_only(&mut self, x: f32) -> f32 {
+        x * self.gain.next()
+    }
+}
+
+/// Standalone 24 dB/octave Butterworth high-pass stage for dynamic node graphs.
+pub struct HighPass {
+    sr: f32,
+    hp: [Biquad; 2],
+    cached_hz: f32,
+}
+
+impl HighPass {
+    pub fn new(sr: f32) -> Self {
+        HighPass {
+            sr,
+            hp: [Biquad::passthrough(); 2],
+            cached_hz: -1.0,
+        }
+    }
+
+    pub fn update(&mut self, p: &Params) {
+        let hz = if p.lowcut_on.load(Ordering::Relaxed) {
+            p.lowcut_hz.get()
+        } else {
+            0.0
+        };
+        if hz != self.cached_hz {
+            self.cached_hz = hz;
+            if hz <= 0.0 {
+                self.hp = [Biquad::passthrough(); 2];
+            } else {
+                self.hp[0].set(FilterKind::HighPass, self.sr, hz, 0.541, 0.0);
+                self.hp[1].set(FilterKind::HighPass, self.sr, hz, 1.307, 0.0);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.hp[0].process(x);
         self.hp[1].process(y)
     }
 }
@@ -538,14 +583,22 @@ impl Limiter {
         self.last_gr_db = lin_to_db(self.gain);
         (x * self.gain).clamp(-self.ceiling, self.ceiling)
     }
+
+    /// Output gain + soft mute + safety clamp when the Limiter stage is omitted.
+    #[inline]
+    pub fn process_output_only(&mut self, x: f32) -> f32 {
+        self.last_gr_db = 0.0;
+        (x * self.out_gain.next() * self.mute_gain.next()).clamp(-1.0, 1.0)
+    }
 }
 
 // ---------------------------------------------------------------------------
-// The post-noise-suppression chain: gate -> EQ -> de-esser -> compressor -> limiter.
+// The post-noise-suppression chain: hpf / gate / EQ / de-esser / compressor / limiter.
 // Also used (as a separate instance) for the headphone monitor path.
 // ---------------------------------------------------------------------------
 
 pub struct ToneChain {
+    pub hpf: HighPass,
     pub gate: Gate,
     pub eq: Eq,
     pub deesser: DeEsser,
@@ -559,6 +612,7 @@ impl ToneChain {
         let mut limiter = Limiter::new(sr);
         limiter.apply_mute = use_gate;
         ToneChain {
+            hpf: HighPass::new(sr),
             gate: Gate::new(sr),
             eq: Eq::new(sr),
             deesser: DeEsser::new(sr),
@@ -569,11 +623,36 @@ impl ToneChain {
     }
 
     pub fn update(&mut self, p: &Params) {
+        self.hpf.update(p);
         self.gate.update(p);
         self.eq.update(p);
         self.deesser.update(p);
         self.comp.update(p);
         self.limiter.update(p);
+    }
+
+    #[inline]
+    pub fn process_stage(&mut self, stage: StageKind, x: f32) -> f32 {
+        match stage {
+            StageKind::Hpf => self.hpf.process(x),
+            StageKind::Denoise => x,
+            StageKind::Gate => {
+                if self.use_gate {
+                    self.gate.process(x)
+                } else {
+                    x
+                }
+            }
+            StageKind::Eq => self.eq.process(x),
+            StageKind::DeEss => self.deesser.process(x),
+            StageKind::Comp => self.comp.process(x),
+            StageKind::Limiter => self.limiter.process(x),
+        }
+    }
+
+    #[inline]
+    pub fn process_output_only(&mut self, x: f32) -> f32 {
+        self.limiter.process_output_only(x)
     }
 
     #[inline]
@@ -725,5 +804,32 @@ mod tests {
             end = s.process(0.1);
         }
         assert!((end - target).abs() < 1e-3, "gain did not converge: {end} vs {target}");
+    }
+
+    #[test]
+    fn dynamic_stage_order_applies_stages_in_sequence() {
+        let p = Params::default();
+        p.lowcut_on.store(true, Ordering::Relaxed);
+        p.lowcut_hz.set(120.0);
+        p.eq_on.store(false, Ordering::Relaxed);
+        p.gate_on.store(false, Ordering::Relaxed);
+        p.deesser_on.store(false, Ordering::Relaxed);
+        p.comp_on.store(false, Ordering::Relaxed);
+        p.limiter_ceiling_db.set(-6.0);
+
+        let mut chain = ToneChain::new(48_000.0, true);
+        chain.update(&p);
+        let order = [StageKind::Hpf, StageKind::Limiter];
+        let ceil = db_to_lin(-6.0);
+        let mut last = 1.0f32;
+        for _ in 0..48_000 {
+            let mut s = 1.5f32;
+            for &st in &order {
+                s = chain.process_stage(st, s);
+            }
+            last = s;
+            assert!(s.abs() <= ceil + 1e-6);
+        }
+        assert!(last.abs() < 1e-3, "HPF in dynamic order did not remove DC: {last}");
     }
 }

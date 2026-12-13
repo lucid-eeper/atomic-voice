@@ -95,6 +95,36 @@ impl NsMode {
     }
 }
 
+/// A single processable DSP stage in the user's node graph.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum StageKind {
+    Hpf = 1,
+    Denoise = 2,
+    Gate = 3,
+    Eq = 4,
+    DeEss = 5,
+    Comp = 6,
+    Limiter = 7,
+}
+
+impl StageKind {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        match v {
+            1 => Some(StageKind::Hpf),
+            2 => Some(StageKind::Denoise),
+            3 => Some(StageKind::Gate),
+            4 => Some(StageKind::Eq),
+            5 => Some(StageKind::DeEss),
+            6 => Some(StageKind::Comp),
+            7 => Some(StageKind::Limiter),
+            _ => None,
+        }
+    }
+}
+
+pub const MAX_CHAIN_STAGES: usize = 8;
+
 /// Number of EQ bands and their fixed centre frequencies.
 pub const EQ_BANDS: usize = 5;
 /// Band 0 is a low shelf, band 4 a high shelf, the rest are peaking filters.
@@ -139,6 +169,9 @@ pub struct Params {
 
     pub monitor_on: AtomicBool,
     pub monitor_gain_db: AtomicF32,
+
+    pub chain_order: [AtomicU32; MAX_CHAIN_STAGES],
+    pub chain_len: AtomicU32,
 }
 
 impl Default for Params {
@@ -176,6 +209,17 @@ impl Default for Params {
             output_gain_db: AtomicF32::new(0.0),
             monitor_on: AtomicBool::new(false),
             monitor_gain_db: AtomicF32::new(0.0),
+            chain_order: [
+                AtomicU32::new(StageKind::Hpf as u32),
+                AtomicU32::new(StageKind::Denoise as u32),
+                AtomicU32::new(StageKind::Gate as u32),
+                AtomicU32::new(StageKind::Eq as u32),
+                AtomicU32::new(StageKind::DeEss as u32),
+                AtomicU32::new(StageKind::Comp as u32),
+                AtomicU32::new(StageKind::Limiter as u32),
+                AtomicU32::new(0),
+            ],
+            chain_len: AtomicU32::new(7),
         };
         p
     }
@@ -187,6 +231,23 @@ impl Params {
     }
     pub fn set_ns_mode(&self, m: NsMode) {
         self.ns_mode.store(m as u32, Ordering::Relaxed)
+    }
+
+    pub fn set_chain(&self, stages: &[StageKind]) {
+        let len = stages.len().min(MAX_CHAIN_STAGES);
+        for (i, s) in stages.iter().take(len).enumerate() {
+            self.chain_order[i].store(*s as u32, Ordering::Relaxed);
+        }
+        self.chain_len.store(len as u32, Ordering::Relaxed);
+    }
+
+    pub fn read_chain(&self) -> ([Option<StageKind>; MAX_CHAIN_STAGES], usize) {
+        let len = (self.chain_len.load(Ordering::Relaxed) as usize).min(MAX_CHAIN_STAGES);
+        let mut out = [None; MAX_CHAIN_STAGES];
+        for i in 0..len {
+            out[i] = StageKind::from_u32(self.chain_order[i].load(Ordering::Relaxed));
+        }
+        (out, len)
     }
 
     /// Apply a named preset. Returns false if the name is unknown.
