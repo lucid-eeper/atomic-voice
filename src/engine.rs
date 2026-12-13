@@ -14,7 +14,7 @@
 
 use crate::devices::{self, Backend};
 use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
-use crate::dsp::{db_to_lin, InputStage, Smoother, ToneChain};
+use crate::dsp::{db_to_lin, DeEsser, Eq, HighPass, InputStage, Smoother, SpectrumAnalyzer, ToneChain, SPECTRUM_BINS};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{AtomicF32, NsMode, Params, StageKind};
 use anyhow::{Context, Result};
@@ -79,6 +79,8 @@ pub struct Stats {
     pub input_cb_frames: AtomicU64,
     pub cable_cb_frames: AtomicU64,
     pub input_callbacks: AtomicU64,
+    pub spec_pre: [AtomicF32; SPECTRUM_BINS],
+    pub spec_post: [AtomicF32; SPECTRUM_BINS],
     pub stream_error: std::sync::Mutex<Option<String>>,
 }
 
@@ -110,6 +112,8 @@ impl Default for Stats {
             input_cb_frames: AtomicU64::new(0),
             cable_cb_frames: AtomicU64::new(0),
             input_callbacks: AtomicU64::new(0),
+            spec_pre: std::array::from_fn(|_| AtomicF32::zero()),
+            spec_post: std::array::from_fn(|_| AtomicF32::zero()),
             stream_error: std::sync::Mutex::new(None),
         }
     }
@@ -590,6 +594,11 @@ fn processing_thread(
 ) {
     set_time_critical();
     let mut tone = ToneChain::new(sr, true);
+    let mut viz_hpf = HighPass::new(sr);
+    let mut viz_eq = Eq::new(sr);
+    let mut viz_deess = DeEsser::new(sr);
+    let mut spec_pre_ana = SpectrumAnalyzer::new(sr);
+    let mut spec_post_ana = SpectrumAnalyzer::new(sr);
     let mut frame_in = [0f32; FRAME];
     let mut frame_out = [0f32; FRAME];
     let mut last_mode = params.ns_mode();
@@ -598,6 +607,9 @@ fn processing_thread(
         thread::park_timeout(Duration::from_millis(5));
         let p = &*params;
         tone.update(p);
+        viz_hpf.update(p);
+        viz_eq.update(p);
+        viz_deess.update(p);
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
         let dfn_pos = active_stages.iter().position(|&s| s == Some(StageKind::Denoise));
@@ -645,22 +657,64 @@ fn processing_thread(
                         *s = v;
                     }
                     ns.process(mode, &frame_in, &mut frame_out, atten);
-                    for s in frame_out[..FRAME].iter_mut() {
-                        let mut v = *s;
+                    for i in 0..FRAME {
+                        let pre_spec = frame_out[i];
+                        let mut post_spec = pre_spec;
+                        for st in active_stages.iter().flatten() {
+                            match st {
+                                StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
+                                StageKind::Eq => post_spec = viz_eq.process(post_spec),
+                                StageKind::DeEss => post_spec = viz_deess.process(post_spec),
+                                _ => {}
+                            }
+                        }
+                        if spec_pre_ana.push_sample(pre_spec) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                            }
+                        }
+                        if spec_post_ana.push_sample(post_spec) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            }
+                        }
+
+                        let mut v = pre_spec;
                         for st in active_stages[k + 1..].iter().flatten() {
                             v = tone.process_stage(*st, v);
                         }
                         if !has_limiter {
                             v = tone.process_output_only(v);
                         }
-                        *s = v;
+                        frame_out[i] = v;
                     }
                 }
             } else {
                 frame_out[..n].copy_from_slice(&frame_in[..n]);
                 if !bypass {
                     for s in frame_out[..n].iter_mut() {
-                        let mut v = *s;
+                        let pre_spec = *s;
+                        let mut post_spec = pre_spec;
+                        for st in active_stages.iter().flatten() {
+                            match st {
+                                StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
+                                StageKind::Eq => post_spec = viz_eq.process(post_spec),
+                                StageKind::DeEss => post_spec = viz_deess.process(post_spec),
+                                _ => {}
+                            }
+                        }
+                        if spec_pre_ana.push_sample(pre_spec) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                            }
+                        }
+                        if spec_post_ana.push_sample(post_spec) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            }
+                        }
+
+                        let mut v = pre_spec;
                         for st in active_stages.iter().flatten() {
                             v = tone.process_stage(*st, v);
                         }
@@ -669,9 +723,23 @@ fn processing_thread(
                         }
                         *s = v;
                     }
-                } else if muted {
-                    for s in frame_out[..n].iter_mut() {
-                        *s = 0.0;
+                } else {
+                    for &s in &frame_out[..n] {
+                        if spec_pre_ana.push_sample(s) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                            }
+                        }
+                        if spec_post_ana.push_sample(s) {
+                            for b in 0..SPECTRUM_BINS {
+                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            }
+                        }
+                    }
+                    if muted {
+                        for s in frame_out[..n].iter_mut() {
+                            *s = 0.0;
+                        }
                     }
                 }
             }

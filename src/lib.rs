@@ -7,6 +7,7 @@ pub mod file;
 pub mod measure;
 pub mod ns;
 pub mod params;
+pub mod reader;
 pub mod record;
 pub mod settings;
 pub mod ui;

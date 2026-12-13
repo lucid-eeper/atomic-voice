@@ -159,6 +159,20 @@ impl Biquad {
         }
         y
     }
+
+    /// Analytical magnitude response |H(e^{jω})| in dB at `freq` Hz.
+    pub fn mag_db_at(&self, freq: f32, sr: f32) -> f32 {
+        let w = 2.0 * PI * freq.clamp(10.0, sr * 0.48) / sr.max(1.0);
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        let nr = self.b0 + self.b1 * c1 + self.b2 * c2;
+        let ni = -(self.b1 * s1 + self.b2 * s2);
+        let dr = 1.0 + self.a1 * c1 + self.a2 * c2;
+        let di = -(self.a1 * s1 + self.a2 * s2);
+        let num = nr * nr + ni * ni;
+        let den = (dr * dr + di * di).max(1e-20);
+        10.0 * (num / den).max(1e-20).log10()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -668,6 +682,202 @@ impl ToneChain {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Analytical EQ Curve & Lock-Free 48-Band Log Spectrum Analyzer
+// ---------------------------------------------------------------------------
+
+pub const SPECTRUM_BINS: usize = 48;
+pub const SPEC_MIN_HZ: f32 = 40.0;
+pub const SPEC_MAX_HZ: f32 = 16_000.0;
+
+#[inline]
+pub fn spec_bin_freq(bin: usize) -> f32 {
+    let t = (bin as f32 + 0.5) / SPECTRUM_BINS as f32;
+    SPEC_MIN_HZ * (SPEC_MAX_HZ / SPEC_MIN_HZ).powf(t)
+}
+
+#[inline]
+pub fn freq_to_norm_x(freq: f32) -> f32 {
+    let f = freq.clamp(SPEC_MIN_HZ, SPEC_MAX_HZ);
+    ((f / SPEC_MIN_HZ).ln() / (SPEC_MAX_HZ / SPEC_MIN_HZ).ln()).clamp(0.0, 1.0)
+}
+
+#[inline]
+pub fn norm_x_to_freq(nx: f32) -> f32 {
+    SPEC_MIN_HZ * (SPEC_MAX_HZ / SPEC_MIN_HZ).powf(nx.clamp(0.0, 1.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn composite_eq_response_db(
+    sr: f32,
+    lowcut_on: bool,
+    lowcut_hz: f32,
+    eq_on: bool,
+    eq_gains: &[f32; EQ_BANDS],
+    deesser_on: bool,
+    deesser_gr_db: f32,
+    freq: f32,
+) -> f32 {
+    let mut total_db = 0.0f32;
+    if lowcut_on && lowcut_hz > 0.0 {
+        let mut hp0 = Biquad::passthrough();
+        let mut hp1 = Biquad::passthrough();
+        hp0.set(FilterKind::HighPass, sr, lowcut_hz, 0.541, 0.0);
+        hp1.set(FilterKind::HighPass, sr, lowcut_hz, 1.307, 0.0);
+        total_db += hp0.mag_db_at(freq, sr) + hp1.mag_db_at(freq, sr);
+    }
+    if eq_on {
+        for (i, &g) in eq_gains.iter().enumerate() {
+            if g.abs() > 1e-3 {
+                let kind = match i {
+                    0 => FilterKind::LowShelf,
+                    i if i == EQ_BANDS - 1 => FilterKind::HighShelf,
+                    _ => FilterKind::Peak,
+                };
+                let mut b = Biquad::passthrough();
+                b.set(kind, sr, EQ_FREQS[i], EQ_Q[i], g);
+                total_db += b.mag_db_at(freq, sr);
+            }
+        }
+    }
+    if deesser_on && deesser_gr_db < -0.05 {
+        let mut ds = Biquad::passthrough();
+        ds.set(FilterKind::HighShelf, sr, 5000.0, 0.707, deesser_gr_db);
+        total_db += ds.mag_db_at(freq, sr);
+    }
+    total_db
+}
+
+const FFT_N: usize = 1024;
+const FFT_HOP: usize = 480;
+
+pub struct SpectrumAnalyzer {
+    ring: [f32; FFT_N],
+    pos: usize,
+    hop_count: usize,
+    window: [f32; FFT_N],
+    re: [f32; FFT_N],
+    im: [f32; FFT_N],
+    bin_ranges: [(usize, usize); SPECTRUM_BINS],
+    bin_tilts: [f32; SPECTRUM_BINS],
+    pub bins: [f32; SPECTRUM_BINS],
+}
+
+impl SpectrumAnalyzer {
+    pub fn new(sr: f32) -> Self {
+        let mut window = [0.0f32; FFT_N];
+        for (i, w) in window.iter_mut().enumerate() {
+            *w = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_N - 1) as f32).cos());
+        }
+        let ratio = SPEC_MAX_HZ / SPEC_MIN_HZ;
+        let df = sr.max(8000.0) / FFT_N as f32;
+        let mut bin_ranges = [(1usize, 1usize); SPECTRUM_BINS];
+        let mut bin_tilts = [1.0f32; SPECTRUM_BINS];
+        for b in 0..SPECTRUM_BINS {
+            let f_lo = SPEC_MIN_HZ * ratio.powf(b as f32 / SPECTRUM_BINS as f32);
+            let f_hi = SPEC_MIN_HZ * ratio.powf((b + 1) as f32 / SPECTRUM_BINS as f32);
+            let k_lo = ((f_lo / df).floor() as usize).clamp(1, FFT_N / 2 - 1);
+            let k_hi = ((f_hi / df).ceil() as usize).clamp(k_lo, FFT_N / 2 - 1);
+            bin_ranges[b] = (k_lo, k_hi);
+            let f_mid = (f_lo * f_hi).sqrt();
+            bin_tilts[b] = (f_mid / 400.0).powf(0.5).clamp(0.4, 2.8);
+        }
+        SpectrumAnalyzer {
+            ring: [0.0; FFT_N],
+            pos: 0,
+            hop_count: 0,
+            window,
+            re: [0.0; FFT_N],
+            im: [0.0; FFT_N],
+            bin_ranges,
+            bin_tilts,
+            bins: [0.0; SPECTRUM_BINS],
+        }
+    }
+
+    #[inline]
+    pub fn push_sample(&mut self, x: f32) -> bool {
+        self.ring[self.pos] = x;
+        self.pos = (self.pos + 1) & (FFT_N - 1);
+        self.hop_count += 1;
+        if self.hop_count >= FFT_HOP {
+            self.hop_count = 0;
+            self.run_fft();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn run_fft(&mut self) {
+        // Copy ring in chronological order with Hann window applied.
+        for i in 0..FFT_N {
+            let idx = (self.pos + i) & (FFT_N - 1);
+            self.re[i] = self.ring[idx] * self.window[i];
+            self.im[i] = 0.0;
+        }
+
+        // Bit-reversal permutation.
+        let mut j = 0usize;
+        for i in 1..FFT_N {
+            let mut bit = FFT_N >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j ^= bit;
+            if i < j {
+                self.re.swap(i, j);
+                self.im.swap(i, j);
+            }
+        }
+
+        // Iterative Cooley-Tukey radix-2 DIT FFT.
+        let mut len = 2usize;
+        while len <= FFT_N {
+            let half = len >> 1;
+            let ang = -2.0 * PI / len as f32;
+            let (wlen_im, wlen_re) = ang.sin_cos();
+            let mut i = 0usize;
+            while i < FFT_N {
+                let mut wr = 1.0f32;
+                let mut wi = 0.0f32;
+                for k in 0..half {
+                    let u_idx = i + k;
+                    let v_idx = u_idx + half;
+                    let vr = self.re[v_idx] * wr - self.im[v_idx] * wi;
+                    let vi = self.re[v_idx] * wi + self.im[v_idx] * wr;
+                    let ur = self.re[u_idx];
+                    let ui = self.im[u_idx];
+                    self.re[u_idx] = ur + vr;
+                    self.im[u_idx] = ui + vi;
+                    self.re[v_idx] = ur - vr;
+                    self.im[v_idx] = ui - vi;
+                    let next_wr = wr * wlen_re - wi * wlen_im;
+                    wi = wr * wlen_im + wi * wlen_re;
+                    wr = next_wr;
+                }
+                i += len;
+            }
+            len <<= 1;
+        }
+
+        let norm = 4.0 / FFT_N as f32;
+        for b in 0..SPECTRUM_BINS {
+            let (k_lo, k_hi) = self.bin_ranges[b];
+            let mut sum_sq = 0.0f32;
+            let mut count = 0usize;
+            for k in k_lo..=k_hi {
+                let mag = (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt() * norm;
+                sum_sq += mag * mag;
+                count += 1;
+            }
+            let rms_mag = (sum_sq / count.max(1) as f32).sqrt();
+            self.bins[b] = rms_mag * self.bin_tilts[b];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +1041,51 @@ mod tests {
             assert!(s.abs() <= ceil + 1e-6);
         }
         assert!(last.abs() < 1e-3, "HPF in dynamic order did not remove DC: {last}");
+    }
+
+    #[test]
+    fn composite_eq_response_matches_biquad_gains() {
+        let flat = composite_eq_response_db(48_000.0, false, 80.0, true, &[0.0; EQ_BANDS], false, 0.0, 1000.0);
+        assert!(flat.abs() < 1e-3, "expected 0 dB for flat EQ, got {flat}");
+
+        let boosted = composite_eq_response_db(
+            48_000.0,
+            false,
+            80.0,
+            true,
+            &[0.0, 0.0, 6.0, 0.0, 0.0],
+            false,
+            0.0,
+            1000.0,
+        );
+        assert!((boosted - 6.0).abs() < 0.2, "expected ~+6 dB at 1 kHz, got {boosted}");
+
+        let hp_cut = composite_eq_response_db(48_000.0, true, 100.0, false, &[0.0; EQ_BANDS], false, 0.0, 30.0);
+        assert!(hp_cut < -18.0, "expected strong 30 Hz attenuation below 100 Hz HPF, got {hp_cut}");
+    }
+
+    #[test]
+    fn spectrum_analyzer_detects_sine_frequency() {
+        let mut ana = SpectrumAnalyzer::new(48_000.0);
+        for _ in 0..1_200 {
+            ana.push_sample(0.0);
+        }
+        assert!(ana.bins.iter().all(|&b| b < 1e-5));
+
+        for i in 0..2_048 {
+            let x = 0.5 * (2.0 * PI * 1000.0 * (i as f32) / 48_000.0).sin();
+            ana.push_sample(x);
+        }
+        let (peak_bin, _) = ana
+            .bins
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .unwrap();
+        let peak_hz = spec_bin_freq(peak_bin);
+        assert!(
+            (800.0..=1250.0).contains(&peak_hz),
+            "expected peak near 1000 Hz, got {peak_hz} Hz (bin {peak_bin})"
+        );
     }
 }

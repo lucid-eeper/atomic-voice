@@ -128,6 +128,14 @@ pub struct Settings {
     pub custom_presets: Vec<CustomPreset>,
     pub graph_nodes: Vec<BlueprintNode>,
     pub graph_wires: Vec<BlueprintWire>,
+
+    pub reader_path: String,
+    pub reader_title: String,
+    pub reader_text: String,
+    pub reader_word_idx: usize,
+    pub reader_wpm: f32,
+    pub reader_font_size: f32,
+    pub reader_follow_voice: bool,
 }
 
 impl Default for Settings {
@@ -191,6 +199,13 @@ impl Settings {
             custom_presets: Vec::new(),
             graph_nodes: Self::default_graph().0,
             graph_wires: Self::default_graph().1,
+            reader_path: String::new(),
+            reader_title: crate::reader::DEFAULT_SAMPLE_TITLE.to_string(),
+            reader_text: crate::reader::DEFAULT_SAMPLE_TEXT.to_string(),
+            reader_word_idx: 0,
+            reader_wpm: 155.0,
+            reader_font_size: 18.5,
+            reader_follow_voice: true,
         }
     }
 

@@ -27,6 +27,9 @@ deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", default-featu
 ndarray = "0.15"
 hound = "3"
 crossbeam-channel = "0.5"
+arboard = "3.7"
+flate2 = "1.1"
+quick-xml = "0.41"
 eframe = { version = "0.38", default-features = false, features = ["glow", "persistence", "default_fonts", "accesskit", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 
