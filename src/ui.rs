@@ -1554,10 +1554,9 @@ impl VoiceApp {
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let pts = ue5_bezier_points(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
-            for s in 1..=28 {
-                let cur = eval_bezier(pts, s as f32 / 28.0);
-                if cur.distance(pt) < 12.0 {
+            let poly = ue5_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
+            for seg in poly.windows(2) {
+                if dist_point_to_seg(pt, seg[0], seg[1]) < 11.0 {
                     return Some(*w);
                 }
             }
@@ -1783,7 +1782,7 @@ impl VoiceApp {
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let pts = ue5_bezier_points(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
+            let poly = ue5_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
 
             let is_hovered = hovered_wire == Some(*w);
             let is_sel_in = w.to == self.selected_node_id;
@@ -1802,33 +1801,25 @@ impl VoiceApp {
                 (pal.border, 1.8)
             };
 
-            let mut prev = pts[0];
-            for s in 1..=32 {
-                let cur = eval_bezier(pts, s as f32 / 32.0);
-                p.line_segment([prev, cur], Stroke::new(stroke_w + 2.6, shadow_col));
-                prev = cur;
+            for seg in poly.windows(2) {
+                p.line_segment([seg[0], seg[1]], Stroke::new(stroke_w + 2.6, shadow_col));
             }
-            prev = pts[0];
-            for s in 1..=32 {
-                let cur = eval_bezier(pts, s as f32 / 32.0);
-                if on_active_path || is_sel_in || is_sel_out || is_hovered || s % 2 == 1 {
-                    p.line_segment([prev, cur], Stroke::new(stroke_w, wire_col));
+            for (s_idx, seg) in poly.windows(2).enumerate() {
+                if on_active_path || is_sel_in || is_sel_out || is_hovered || s_idx % 2 == 0 {
+                    p.line_segment([seg[0], seg[1]], Stroke::new(stroke_w, wire_col));
                 }
-                prev = cur;
             }
 
             // Directional arrowheads at midpoint (t = 0.52) and pin entry (t = 0.96)
-            let mid_pt = eval_bezier(pts, 0.52);
-            let mid_dir = eval_bezier_tangent(pts, 0.52);
+            let (mid_pt, mid_dir) = sample_polyline(&poly, 0.52);
             draw_arrowhead(p, mid_pt, mid_dir, 6.5, wire_col);
-            let end_pt = eval_bezier(pts, 0.95);
-            let end_dir = eval_bezier_tangent(pts, 0.95);
+            let (end_pt, end_dir) = sample_polyline(&poly, 0.96);
             draw_arrowhead(p, end_pt, end_dir, 5.0, wire_col);
 
             if running && on_active_path && !self.s.muted {
                 for bead in 0..3 {
                     let t = (self.anim_t * 0.42 + w_idx as f32 * 0.17 + bead as f32 * 0.333) % 1.0;
-                    let pt = eval_bezier(pts, t);
+                    let (pt, _) = sample_polyline(&poly, t);
                     p.circle_filled(pt, pulse_r, pal.accent);
                 }
             }
@@ -2796,25 +2787,32 @@ impl VoiceApp {
             ui.spacing_mut().item_spacing.x = 10.0;
 
             // Left 64%: Full-Height Editorial Audiobook / Lyrics Stage (or Full Bayer Wave in Singing)
-            ink_frame(pal, pal.recessed).show(ui, |ui| {
-                ui.set_width(left_w - 18.0);
-                ui.set_min_height(total_h - 18.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, total_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(left_w);
+                    ink_frame(pal, pal.recessed).show(ui, |ui| {
+                        ui.set_width(left_w - 18.0);
+                        ui.set_min_height(total_h - 18.0);
 
-                let show_reader = self.studio_mode == StudioMode::Audiobook || self.singing_show_lyrics;
-                if show_reader {
-                    self.audiobook_reader_ui(ui, pal, total_h - 28.0);
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("SINGING // CH {}", self.s.input_channel)).monospace().strong());
-                        ink_toggle_w(ui, pal, "LYRICS", &mut self.singing_show_lyrics, 78.0, 22.0);
+                        let show_reader = self.studio_mode == StudioMode::Audiobook || self.singing_show_lyrics;
+                        if show_reader {
+                            self.audiobook_reader_ui(ui, pal, total_h - 28.0);
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("SINGING // CH {}", self.s.input_channel)).monospace().strong());
+                                ink_toggle_w(ui, pal, "LYRICS", &mut self.singing_show_lyrics, 78.0, 22.0);
+                            });
+                            ui.add_space(6.0);
+                            let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), (total_h - 80.0).max(220.0)), egui::Sense::hover());
+                            let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
+                            draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
+                            ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                        }
                     });
-                    ui.add_space(6.0);
-                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), (total_h - 80.0).max(220.0)), egui::Sense::hover());
-                    let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
-                    draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
-                    ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-                }
-            });
+                },
+            );
 
             // Right 36%: Studio Engineer Rack (Mode, Transport + Wave, ACX, Monitor, Takes)
             ui.allocate_ui_with_layout(egui::vec2(right_w, total_h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -3034,8 +3032,9 @@ impl VoiceApp {
         let avail_w = ui.available_width();
 
         // Row 1: Built-in Examples + Open / Paste / Edit / Font Size
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(RichText::new("READ:").monospace().size(9.5).color(pal.muted));
             for &(short_lbl, title, body) in reader::EXAMPLES {
                 let active = self.reader_doc.title == title;
@@ -3104,7 +3103,7 @@ impl VoiceApp {
             } else {
                 format!("HEARD: \"{}\"", self.reader_follower.last_heard)
             };
-            ui.painter().text(
+            ui.painter().with_clip_rect(hr.shrink(2.0)).text(
                 Pos2::new(hr.left() + 8.0, hr.center().y),
                 egui::Align2::LEFT_CENTER,
                 heard_txt,
@@ -3441,6 +3440,75 @@ impl VoiceApp {
                 });
             });
     }
+}
+
+fn ue5_wire_polyline(p0: Pos2, p3: Pos2) -> Vec<Pos2> {
+    if p3.x >= p0.x + 20.0 {
+        let pts = ue5_bezier_points(p0, p3);
+        return (0..=32).map(|s| eval_bezier(pts, s as f32 / 32.0)).collect();
+    }
+    // Corridor routing around boxes for row-wraps or backward connections
+    let x_out = p0.x + 28.0;
+    let x_in = p3.x - 28.0;
+    let mid_y = if (p3.y - p0.y).abs() >= 86.0 {
+        (p0.y + p3.y) * 0.5
+    } else {
+        p0.y.max(p3.y) + 56.0
+    };
+    let s1 = [p0, Pos2::new(x_out + 18.0, p0.y), Pos2::new(x_out + 18.0, mid_y), Pos2::new(x_out - 6.0, mid_y)];
+    let s2 = [Pos2::new(x_in + 6.0, mid_y), Pos2::new(x_in - 18.0, mid_y), Pos2::new(x_in - 18.0, p3.y), p3];
+    let mut poly = Vec::with_capacity(30);
+    for s in 0..=12 {
+        poly.push(eval_bezier(s1, s as f32 / 12.0));
+    }
+    for s in 1..=6 {
+        let t = s as f32 / 6.0;
+        let a = Pos2::new(x_out - 6.0, mid_y);
+        let b = Pos2::new(x_in + 6.0, mid_y);
+        poly.push(Pos2::new(a.x + (b.x - a.x) * t, mid_y));
+    }
+    for s in 1..=12 {
+        poly.push(eval_bezier(s2, s as f32 / 12.0));
+    }
+    poly
+}
+
+fn sample_polyline(poly: &[Pos2], t: f32) -> (Pos2, egui::Vec2) {
+    if poly.len() < 2 {
+        return (poly.first().copied().unwrap_or(Pos2::ZERO), egui::vec2(1.0, 0.0));
+    }
+    let mut total = 0.0f32;
+    for seg in poly.windows(2) {
+        total += seg[0].distance(seg[1]);
+    }
+    if total < 1e-4 {
+        return (poly[0], egui::vec2(1.0, 0.0));
+    }
+    let target = t.clamp(0.0, 1.0) * total;
+    let mut acc = 0.0f32;
+    for seg in poly.windows(2) {
+        let len = seg[0].distance(seg[1]);
+        if acc + len >= target || len < 1e-4 {
+            let local_t = if len > 1e-4 { ((target - acc) / len).clamp(0.0, 1.0) } else { 0.0 };
+            let pt = Pos2::new(seg[0].x + (seg[1].x - seg[0].x) * local_t, seg[0].y + (seg[1].y - seg[0].y) * local_t);
+            let dir = (seg[1] - seg[0]).normalized();
+            return (pt, dir);
+        }
+        acc += len;
+    }
+    let n = poly.len();
+    (poly[n - 1], (poly[n - 1] - poly[n - 2]).normalized())
+}
+
+fn dist_point_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    p.distance(proj)
 }
 
 fn ue5_bezier_points(p0: Pos2, p3: Pos2) -> [Pos2; 4] {
