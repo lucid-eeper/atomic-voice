@@ -1,4 +1,4 @@
-//! The Field Console app window.
+//! Frameless Native Hardware Console UI for Voice.
 
 use crate::devices::{self, Backend};
 use crate::dsp::lin_to_db;
@@ -7,7 +7,8 @@ use crate::params::{NsMode, Params, EQ_BANDS, EQ_FREQS};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{self, Settings, Theme};
 use crossbeam_channel::{bounded, Receiver, Sender};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ struct Palette {
     dark: bool,
     bg: Color32,
     surface: Color32,
-    inspector: Color32,
+    recessed: Color32,
     border: Color32,
     text: Color32,
     muted: Color32,
@@ -28,38 +29,41 @@ struct Palette {
     green: Color32,
     red: Color32,
     amber: Color32,
+    knob_cap: Color32,
 }
 
 impl Palette {
     fn obsidian() -> Self {
         Palette {
             dark: true,
-            bg: Color32::from_rgb(20, 22, 26),
-            surface: Color32::from_rgb(27, 30, 36),
-            inspector: Color32::from_rgb(17, 19, 23),
-            border: Color32::from_rgb(42, 48, 59),
+            bg: Color32::from_rgb(18, 20, 24),
+            surface: Color32::from_rgb(26, 29, 36),
+            recessed: Color32::from_rgb(13, 15, 19),
+            border: Color32::from_rgb(44, 50, 62),
             text: Color32::from_rgb(236, 238, 242),
-            muted: Color32::from_rgb(138, 147, 162),
+            muted: Color32::from_rgb(132, 141, 156),
             accent: Color32::from_rgb(255, 79, 0),
             green: Color32::from_rgb(46, 184, 114),
             red: Color32::from_rgb(230, 57, 70),
             amber: Color32::from_rgb(245, 158, 11),
+            knob_cap: Color32::from_rgb(36, 40, 49),
         }
     }
 
     fn stone() -> Self {
         Palette {
             dark: false,
-            bg: Color32::from_rgb(242, 240, 236),
-            surface: Color32::from_rgb(234, 231, 224),
-            inspector: Color32::from_rgb(231, 228, 221),
-            border: Color32::from_rgb(207, 202, 192),
-            text: Color32::from_rgb(27, 28, 30),
-            muted: Color32::from_rgb(92, 91, 87),
+            bg: Color32::from_rgb(238, 235, 229),
+            surface: Color32::from_rgb(228, 224, 216),
+            recessed: Color32::from_rgb(218, 214, 205),
+            border: Color32::from_rgb(186, 180, 169),
+            text: Color32::from_rgb(26, 27, 30),
+            muted: Color32::from_rgb(94, 92, 87),
             accent: Color32::from_rgb(255, 79, 0),
-            green: Color32::from_rgb(30, 158, 90),
+            green: Color32::from_rgb(28, 156, 88),
             red: Color32::from_rgb(214, 40, 57),
             amber: Color32::from_rgb(217, 119, 6),
+            knob_cap: Color32::from_rgb(244, 242, 238),
         }
     }
 
@@ -103,7 +107,6 @@ enum EngineState {
         info: EngineInfo,
         rec: RecControl,
         stop: Sender<()>,
-        /// Device choices the running engine was started with (channel switches live).
         devices: (String, u32, String, String, InputMode),
     },
     Failed(String),
@@ -129,6 +132,7 @@ pub struct VoiceApp {
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
     new_preset_name: String,
+    drag_eq_band: Option<usize>,
 }
 
 impl VoiceApp {
@@ -137,7 +141,6 @@ impl VoiceApp {
             .storage
             .and_then(|st| eframe::get_value(st, SETTINGS_KEY))
             .unwrap_or_default();
-        // Handy for screenshots/tests: VOICE_THEME=light|dark|auto overrides the saved theme.
         match std::env::var("VOICE_THEME").as_deref() {
             Ok("light") => s.theme = Theme::Light,
             Ok("dark") => s.theme = Theme::Dark,
@@ -154,7 +157,7 @@ impl VoiceApp {
             outputs: vec![],
             asio_drivers: vec![],
             applied_theme: None,
-            view: InspectorView::Denoise,
+            view: InspectorView::Eq,
             meter_in: -90.0,
             meter_out: -90.0,
             peak_hold_in: -90.0,
@@ -166,6 +169,7 @@ impl VoiceApp {
             master_rx: None,
             master_result: None,
             new_preset_name: String::new(),
+            drag_eq_band: None,
         };
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
@@ -214,7 +218,6 @@ impl VoiceApp {
         !self.mic_name().is_empty() && !self.s.output_device.is_empty()
     }
 
-    /// The device the mic is read from: a Windows input, or an ASIO driver.
     fn mic_name(&self) -> String {
         if self.s.input_mode == InputMode::Asio {
             self.s.asio_device.clone()
@@ -330,7 +333,7 @@ impl VoiceApp {
             };
             v.panel_fill = pal.bg;
             v.window_fill = pal.surface;
-            v.extreme_bg_color = pal.inspector;
+            v.extreme_bg_color = pal.recessed;
             v.faint_bg_color = pal.surface;
             v.widgets.noninteractive.bg_fill = pal.surface;
             v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.border);
@@ -362,74 +365,282 @@ impl Drop for VoiceApp {
     }
 }
 
-fn hardware_frame(_pal: Palette, fill: Color32, border: Color32) -> egui::Frame {
+// ---------------------------------------------------------------------------
+// Custom Native Hardware Widgets (knobs, faders, LED ladders, switches)
+// ---------------------------------------------------------------------------
+
+fn chassis_panel(pal: Palette, fill: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(10))
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
 }
 
-fn draw_meter_bar(ui: &mut egui::Ui, pal: Palette, label: &str, db: f32, hold_db: f32, muted: bool) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).monospace().size(11.5).color(pal.muted));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let txt = if muted {
-                "MUTED".to_string()
-            } else if db <= -59.0 {
-                "silent".to_string()
-            } else {
-                format!("{db:.0} dB")
-            };
-            let txt_col = if muted {
-                pal.red
-            } else if db > -3.0 {
-                pal.red
-            } else {
-                pal.text
-            };
-            ui.label(RichText::new(txt).monospace().size(11.5).color(txt_col));
-        });
-    });
-    let avail = ui.available_width().max(60.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail, 10.0), egui::Sense::hover());
+fn hw_switch(ui: &mut egui::Ui, pal: Palette, label: &str, active: bool, led_col: Color32) -> bool {
+    let w = ui.available_width().max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, pal.bg);
-    p.rect_stroke(rect, 3.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-    if !muted {
-        let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-        if frac > 0.0 {
-            let bar_col = if db > -3.0 {
-                pal.red
-            } else if db > -12.0 {
-                pal.amber
+    let fill = if active {
+        if pal.dark { Color32::from_rgb(36, 40, 48) } else { Color32::WHITE }
+    } else {
+        pal.recessed
+    };
+    let border = if resp.hovered() {
+        pal.accent
+    } else if active {
+        led_col.linear_multiply(0.75)
+    } else {
+        pal.border
+    };
+    p.rect_filled(rect, 4.0, fill);
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+
+    // Thin illuminated LED bar on left edge
+    let led_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 5.0, rect.top() + 6.0),
+        Pos2::new(rect.left() + 8.0, rect.bottom() - 6.0),
+    );
+    p.rect_filled(led_rect, 1.5, if active { led_col } else { pal.border });
+    p.text(
+        Pos2::new(rect.center().x + 3.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::monospace(11.0),
+        if active { pal.text } else { pal.muted },
+    );
+    resp.clicked()
+}
+
+fn rotary_knob(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    id_salt: &str,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    default: f32,
+    unit: &str,
+    radius: f32,
+) {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(1e-6);
+
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(label).monospace().size(10.5).color(pal.muted));
+        let size = radius * 2.0 + 10.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+        let resp = resp.on_hover_text("Drag vertically (Shift = fine) · Scroll · Double-click to reset");
+
+        if resp.double_clicked() {
+            *value = default;
+        }
+        if resp.dragged() {
+            let dy = resp.drag_delta().y;
+            let fine = ui.input(|i| i.modifiers.shift);
+            let sens = if fine { 0.0012 } else { 0.0045 };
+            *value = (*value - dy * span * sens).clamp(min, max);
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let fine = ui.input(|i| i.modifiers.shift);
+                let step = span * if fine { 0.005 } else { 0.02 };
+                *value = (*value + scroll.signum() * step).clamp(min, max);
+            }
+        }
+
+        let p = ui.painter();
+        let center = rect.center();
+        let start_ang = std::f32::consts::FRAC_PI_4 * 3.0; // 135 deg (bottom-left)
+        let sweep = std::f32::consts::PI * 1.5; // 270 deg
+        let norm = ((*value - min) / span).clamp(0.0, 1.0);
+        let cur_ang = start_ang + norm * sweep;
+        let arc_r = radius + 3.0;
+
+        // Background track arc
+        draw_arc(p, center, arc_r, start_ang, start_ang + sweep, Stroke::new(2.5, pal.border));
+
+        // Active value arc (bipolar from 0 if range crosses zero)
+        if min < 0.0 && max > 0.0 {
+            let zero_ang = start_ang + ((0.0 - min) / span) * sweep;
+            let (a0, a1) = if cur_ang >= zero_ang {
+                (zero_ang, cur_ang)
             } else {
-                pal.green
+                (cur_ang, zero_ang)
             };
-            let fill_rect = egui::Rect::from_min_max(
-                rect.min + egui::vec2(1.0, 1.0),
-                egui::pos2(rect.left() + (rect.width() - 2.0) * frac + 1.0, rect.bottom() - 1.0),
-            );
-            p.rect_filled(fill_rect, 2.0, bar_col);
+            draw_arc(p, center, arc_r, a0, a1, Stroke::new(2.5, pal.accent));
+        } else {
+            draw_arc(p, center, arc_r, start_ang, cur_ang, Stroke::new(2.5, pal.accent));
         }
-        let hold_frac = ((hold_db + 60.0) / 60.0).clamp(0.0, 1.0);
-        if hold_frac > 0.02 {
-            let hx = rect.left() + (rect.width() - 2.0) * hold_frac + 1.0;
-            p.line_segment(
-                [egui::pos2(hx, rect.top() + 1.0), egui::pos2(hx, rect.bottom() - 1.0)],
-                Stroke::new(1.5, pal.text),
-            );
+
+        // Milled knob cap
+        p.circle_filled(center, radius - 1.0, pal.knob_cap);
+        p.circle_stroke(
+            center,
+            radius - 1.0,
+            Stroke::new(1.0, if resp.hovered() || resp.dragged() { pal.accent } else { pal.border }),
+        );
+
+        // Indicator notch
+        let dir = egui::vec2(cur_ang.cos(), cur_ang.sin());
+        p.line_segment(
+            [center + dir * (radius * 0.28), center + dir * (radius - 3.0)],
+            Stroke::new(2.0, pal.text),
+        );
+
+        // Recessed readout
+        let txt = if unit == ":1" {
+            format!("{value:.1}:1")
+        } else if unit == " dB" && min < 0.0 && max > 0.0 {
+            format!("{value:+.1}{unit}")
+        } else if span >= 40.0 {
+            format!("{value:.0}{unit}")
+        } else {
+            format!("{value:.1}{unit}")
+        };
+        let _ = id_salt;
+        egui::Frame::new()
+            .fill(pal.recessed)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(Margin::symmetric(5, 2))
+            .show(ui, |ui| {
+                ui.label(RichText::new(txt).monospace().size(10.5).color(pal.text));
+            });
+    });
+}
+
+fn draw_arc(p: &egui::Painter, center: Pos2, r: f32, a0: f32, a1: f32, stroke: Stroke) {
+    if (a1 - a0).abs() < 0.01 {
+        return;
+    }
+    let steps = 28;
+    let mut prev = Pos2::new(center.x + a0.cos() * r, center.y + a0.sin() * r);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let a = a0 + (a1 - a0) * t;
+        let cur = Pos2::new(center.x + a.cos() * r, center.y + a.sin() * r);
+        p.line_segment([prev, cur], stroke);
+        prev = cur;
+    }
+}
+
+fn vertical_fader(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    default: f32,
+    height: f32,
+) {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(1e-6);
+
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, height), egui::Sense::click_and_drag());
+    let resp = resp.on_hover_text("Drag fader (Shift = fine) · Double-click to reset");
+
+    if resp.double_clicked() {
+        *value = default;
+    }
+    if resp.dragged() {
+        let dy = resp.drag_delta().y;
+        let fine = ui.input(|i| i.modifiers.shift);
+        let mult = if fine { 0.25 } else { 1.0 };
+        *value = (*value - (dy / (height - 20.0)) * span * mult).clamp(min, max);
+    }
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            *value = (*value + scroll.signum() * 0.5).clamp(min, max);
         }
+    }
+
+    let p = ui.painter();
+    let track_x = rect.center().x;
+    let top = rect.top() + 10.0;
+    let bot = rect.bottom() - 10.0;
+    let track_rect = Rect::from_min_max(Pos2::new(track_x - 3.0, top), Pos2::new(track_x + 3.0, bot));
+    p.rect_filled(track_rect, 2.0, pal.recessed);
+    p.rect_stroke(track_rect, 2.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+
+    // 0 dB tick mark
+    if min <= 0.0 && max >= 0.0 {
+        let z_norm = (0.0 - min) / span;
+        let zy = bot - z_norm * (bot - top);
+        p.line_segment(
+            [Pos2::new(rect.left() + 4.0, zy), Pos2::new(rect.right() - 4.0, zy)],
+            Stroke::new(1.0, pal.muted),
+        );
+    }
+
+    let norm = ((*value - min) / span).clamp(0.0, 1.0);
+    let cy = bot - norm * (bot - top);
+    let cap = Rect::from_center_size(Pos2::new(track_x, cy), egui::vec2(26.0, 14.0));
+    p.rect_filled(cap, 3.0, pal.knob_cap);
+    p.rect_stroke(
+        cap,
+        3.0,
+        Stroke::new(1.0, if resp.hovered() || resp.dragged() { pal.accent } else { pal.border }),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [Pos2::new(cap.left() + 4.0, cy), Pos2::new(cap.right() - 4.0, cy)],
+        Stroke::new(1.5, pal.accent),
+    );
+}
+
+fn led_ladder_meter(ui: &mut egui::Ui, pal: Palette, db: f32, hold_db: f32, muted: bool, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, height), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 3.0, pal.recessed);
+    p.rect_stroke(rect, 3.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+
+    let segments = 24usize;
+    let pad = 3.0;
+    let inner_h = rect.height() - pad * 2.0;
+    let gap = 1.5;
+    let seg_h = ((inner_h - gap * (segments as f32 - 1.0)) / segments as f32).max(2.0);
+    let frac = if muted { 0.0 } else { ((db + 60.0) / 60.0).clamp(0.0, 1.0) };
+    let hold_frac = if muted { 0.0 } else { ((hold_db + 60.0) / 60.0).clamp(0.0, 1.0) };
+    let lit = (frac * segments as f32).round() as usize;
+    let hold_idx = ((hold_frac * segments as f32).round() as usize).saturating_sub(1);
+
+    for i in 0..segments {
+        let y_bot = rect.bottom() - pad - i as f32 * (seg_h + gap);
+        let seg_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + pad, y_bot - seg_h),
+            Pos2::new(rect.right() - pad, y_bot),
+        );
+        let seg_db = -60.0 + ((i + 1) as f32 / segments as f32) * 60.0;
+        let on_col = if seg_db > -3.0 {
+            pal.red
+        } else if seg_db > -12.0 {
+            pal.amber
+        } else {
+            pal.green
+        };
+        let is_on = i < lit || (!muted && hold_frac > 0.02 && i == hold_idx);
+        let col = if is_on {
+            on_col
+        } else if pal.dark {
+            Color32::from_rgb(28, 32, 39)
+        } else {
+            Color32::from_rgb(202, 198, 190)
+        };
+        p.rect_filled(seg_rect, 1.0, col);
     }
 }
 
 fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String], allow_none: bool) {
     ui.horizontal(|ui| {
-        ui.add_sized([110.0, 18.0], egui::Label::new(label));
+        ui.add_sized([100.0, 18.0], egui::Label::new(RichText::new(label).size(12.0)));
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
-            .width(280.0)
+            .width(260.0)
             .show_ui(ui, |ui| {
                 if allow_none {
                     ui.selectable_value(value, String::new(), "None");
@@ -440,6 +651,10 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: 
             });
     });
 }
+
+// ---------------------------------------------------------------------------
+// Main App Frame
+// ---------------------------------------------------------------------------
 
 impl eframe::App for VoiceApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -460,11 +675,9 @@ impl eframe::App for VoiceApp {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
-        // Push current settings into the live engine every frame (lock-free atomics).
         self.s.apply_to(&self.params);
         let pal = self.active_palette(&ctx);
 
-        // Pick up a finished ACX master.
         if let Some(rx) = &self.master_rx {
             if let Ok(r) = rx.try_recv() {
                 self.master_result = Some(r);
@@ -472,7 +685,6 @@ impl eframe::App for VoiceApp {
             }
         }
 
-        // Update meters from engine stats.
         if let EngineState::Running { stats, .. } = &self.state {
             let pin = lin_to_db(stats.input_peak.swap(0.0));
             let pout = lin_to_db(stats.output_peak.swap(0.0));
@@ -492,9 +704,9 @@ impl eframe::App for VoiceApp {
             self.ch_meters = [-90.0; 4];
         }
 
-        // --- Top Hardware Bar ------------------------------------------------
-        egui::Panel::top("top_bar").show(ui, |ui| {
-            ui.add_space(6.0);
+        // --- Draggable Native Hardware Title Bar ------------------------------
+        egui::Panel::top("hw_titlebar").show(ui, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
                 let dot = match &self.state {
@@ -506,10 +718,9 @@ impl eframe::App for VoiceApp {
                     EngineState::Stopped => pal.muted,
                 };
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 5.0, dot);
-                ui.label(RichText::new("VOICE // MK-I").monospace().strong().size(14.0).color(pal.text));
+                ui.painter().circle_filled(rect.center(), 4.5, dot);
+                ui.label(RichText::new("VOICE // MK-I").monospace().strong().size(13.0).color(pal.text));
 
-                // Status / latency badge
                 match &self.state {
                     EngineState::Running { stats, .. } => {
                         let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
@@ -525,36 +736,51 @@ impl eframe::App for VoiceApp {
                             let fill_ms = stats.cable_fill.load(Ordering::Relaxed) as f32 / 48.0;
                             let delay = in_ms + mode.nominal_delay_ms() + fill_ms + cable_ms;
                             let glitches = stats.cable_underruns.load(Ordering::Relaxed);
-                            let badge = format!("Ch {} · {delay:.0} ms · {glitches} glitches", self.s.input_channel);
+                            let badge = format!("CH {} · {delay:.0} ms · {glitches} gl", self.s.input_channel);
                             egui::Frame::new()
-                                .fill(pal.surface)
+                                .fill(pal.recessed)
                                 .stroke(Stroke::new(1.0, pal.border))
                                 .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(8, 3))
+                                .inner_margin(Margin::symmetric(7, 2))
                                 .show(ui, |ui| {
                                     ui.label(RichText::new(badge).monospace().size(11.0).color(pal.muted));
                                 });
                         }
                     }
                     EngineState::Starting { .. } => {
-                        ui.label(RichText::new("Loading models…").monospace().size(11.5).color(pal.amber));
+                        ui.label(RichText::new("LOADING…").monospace().size(11.0).color(pal.amber));
                     }
                     EngineState::Failed(e) => {
                         ui.colored_label(pal.red, e);
                     }
                     EngineState::Stopped => {
-                        ui.label(RichText::new("STOPPED").monospace().size(11.5).color(pal.muted));
+                        ui.label(RichText::new("STANDBY").monospace().size(11.0).color(pal.muted));
                     }
                 }
 
+                // Right-side transport + window controls, with middle draggable spacer
+                let right_controls_w = 395.0;
+                let drag_w = (ui.available_width() - right_controls_w).max(20.0);
+                let drag_resp = ui.allocate_response(egui::vec2(drag_w, 24.0), egui::Sense::drag());
+                if drag_resp.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("×").monospace().size(13.0))).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.add(egui::Button::new(RichText::new("—").monospace().size(12.0))).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
                     egui::ComboBox::from_id_salt("theme")
                         .selected_text(match self.s.theme {
                             Theme::Auto => "Auto",
                             Theme::Light => "Stone",
                             Theme::Dark => "Obsidian",
                         })
-                        .width(82.0)
+                        .width(74.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.s.theme, Theme::Dark, "Obsidian Dark");
                             ui.selectable_value(&mut self.s.theme, Theme::Light, "Stone Light");
@@ -562,10 +788,11 @@ impl eframe::App for VoiceApp {
                         });
 
                     let dev_active = self.view == InspectorView::Devices;
-                    let dev_btn = egui::Button::new(RichText::new("DEVICES").monospace().size(11.5))
-                        .selected(dev_active);
-                    if ui.add(dev_btn).clicked() {
-                        self.view = if dev_active { InspectorView::Denoise } else { InspectorView::Devices };
+                    if ui
+                        .add(egui::Button::new(RichText::new("DEVICES").monospace().size(11.0)).selected(dev_active))
+                        .clicked()
+                    {
+                        self.view = if dev_active { InspectorView::Eq } else { InspectorView::Devices };
                     }
 
                     let rec_active = self.view == InspectorView::Record;
@@ -577,51 +804,31 @@ impl eframe::App for VoiceApp {
                         Some(t) => format!("● {:02}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32),
                         None => "REC".to_string(),
                     };
-                    let rec_btn = egui::Button::new(
-                        RichText::new(rec_txt).monospace().size(11.5).color(if rec_running.is_some() {
-                            Color32::WHITE
-                        } else {
-                            pal.text
-                        }),
-                    )
-                    .fill(if rec_running.is_some() { pal.accent } else { pal.surface })
-                    .selected(rec_active);
-                    if ui.add(rec_btn).clicked() {
-                        self.view = if rec_active { InspectorView::Denoise } else { InspectorView::Record };
-                    }
-
-                    let bypass_btn = egui::Button::new(
-                        RichText::new("BYPASS").monospace().size(11.5).color(if self.s.bypass {
-                            Color32::BLACK
-                        } else {
-                            pal.text
-                        }),
-                    )
-                    .fill(if self.s.bypass { pal.amber } else { pal.surface });
-                    if ui.add(bypass_btn).clicked() {
-                        self.s.bypass = !self.s.bypass;
-                    }
-
-                    let mute_btn = egui::Button::new(
-                        RichText::new(if self.s.muted { "MUTED" } else { "MUTE" })
-                            .monospace()
-                            .size(11.5)
-                            .color(if self.s.muted { Color32::WHITE } else { pal.text }),
-                    )
-                    .fill(if self.s.muted { pal.red } else { pal.surface });
-                    if ui.add(mute_btn).clicked() {
-                        self.s.muted = !self.s.muted;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(rec_txt)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(if rec_running.is_some() { Color32::WHITE } else { pal.text }),
+                            )
+                            .fill(if rec_running.is_some() { pal.accent } else { pal.surface })
+                            .selected(rec_active),
+                        )
+                        .clicked()
+                    {
+                        self.view = if rec_active { InspectorView::Eq } else { InspectorView::Record };
                     }
 
                     let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
                     if running {
-                        if ui.add(egui::Button::new(RichText::new("STOP").monospace().size(11.5))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("STOP").monospace().size(11.0))).clicked() {
                             self.stop();
                         }
                     } else if ui
                         .add_enabled(
                             self.devices_ready(),
-                            egui::Button::new(RichText::new("START").monospace().size(11.5).color(Color32::BLACK))
+                            egui::Button::new(RichText::new("START").monospace().size(11.0).color(Color32::BLACK))
                                 .fill(pal.green),
                         )
                         .clicked()
@@ -630,59 +837,184 @@ impl eframe::App for VoiceApp {
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         });
 
-        // --- Central Field Console -------------------------------------------
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("SIGNAL CHAIN — CLICK TO INSPECT · DOUBLE-CLICK TO BYPASS")
-                        .monospace()
-                        .size(11.0)
-                        .color(pal.muted),
-                );
-                ui.add_space(6.0);
+        // --- 3-Column Hardware Deck (No Outer Scroll) -----------------------
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(10)))
+            .show(ui, |ui| {
+                let total_w = ui.available_width();
+                let total_h = ui.available_height();
+                let gap = 10.0;
+                let left_w = 132.0;
+                let right_w = 138.0;
+                let center_w = (total_w - left_w - right_w - gap * 2.0).max(360.0);
 
-                // 8-Node Signal Chain (2 rows of 4)
-                self.signal_chain_grid(ui, pal);
-                ui.add_space(10.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
 
-                // Inspector Stage + Always-Visible Telemetry/Presets
-                hardware_frame(pal, pal.inspector, pal.border).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    let total_w = ui.available_width();
-                    let gap = 12.0;
-                    let right_w = (total_w * 0.36).clamp(240.0, 300.0).min((total_w - gap) * 0.45);
-                    let left_w = (total_w - right_w - gap).max(200.0);
+                    // LEFT RAIL: INPUT STRIP
+                    chassis_panel(pal, pal.surface).show(ui, |ui| {
+                        ui.set_width(left_w - 18.0);
+                        ui.set_min_height(total_h - 18.0);
+                        self.input_rail_ui(ui, pal, total_h);
+                    });
 
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(left_w, 0.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_min_width(left_w);
-                                self.inspector_left(ui, pal);
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(right_w, 0.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_min_width(right_w);
-                                self.telemetry_right(ui, pal);
-                            },
-                        );
+                    // CENTER DECK: SIGNAL CHAIN + INSTRUMENT STAGE + PRESETS
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(center_w, total_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(center_w);
+                            self.center_deck_ui(ui, pal, total_h);
+                        },
+                    );
+
+                    // RIGHT RAIL: OUTPUT & TRANSPORT STRIP
+                    chassis_panel(pal, pal.surface).show(ui, |ui| {
+                        ui.set_width(right_w - 18.0);
+                        ui.set_min_height(total_h - 18.0);
+                        self.output_rail_ui(ui, pal, total_h);
                     });
                 });
             });
-        });
+
+        // Crisp 1px hardware chassis edge around the frameless window.
+        let vp_rect = ctx.content_rect();
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chassis_edge")))
+            .rect_stroke(vp_rect, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
     }
 }
 
 impl VoiceApp {
+    fn input_rail_ui(&mut self, ui: &mut egui::Ui, pal: Palette, total_h: f32) {
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("INPUT").monospace().strong().size(11.0).color(pal.muted));
+            ui.add_space(4.0);
+            let meter_h = (total_h - 210.0).clamp(150.0, 260.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                led_ladder_meter(ui, pal, self.meter_in, self.peak_hold_in, false, meter_h);
+                ui.add_space(10.0);
+                vertical_fader(ui, pal, &mut self.s.input_gain_db, -12.0..=24.0, 0.0, meter_h);
+            });
+            ui.add_space(4.0);
+            let db_txt = if self.meter_in <= -59.0 {
+                "silent".to_string()
+            } else {
+                format!("{:.0} dB", self.meter_in)
+            };
+            ui.label(RichText::new(format!("GAIN {:+.1}", self.s.input_gain_db)).monospace().size(10.5).color(pal.text));
+            ui.label(RichText::new(db_txt).monospace().size(10.5).color(pal.muted));
+            ui.add_space(6.0);
+
+            let ch_count = match &self.state {
+                EngineState::Running { stats, .. } => (stats.input_channels.load(Ordering::Relaxed) as usize).clamp(2, 4),
+                _ => 2,
+            };
+            ui.label(RichText::new("CHANNEL").monospace().size(10.0).color(pal.muted));
+            ui.add_space(2.0);
+            for row in (1..=ch_count).collect::<Vec<_>>().chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for &ch in row {
+                        let active = self.s.input_channel == ch;
+                        let cp = ((self.ch_meters[ch - 1] + 60.0) / 60.0).clamp(0.0, 1.0);
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(54.0, 24.0), egui::Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(rect, 4.0, if active { pal.knob_cap } else { pal.recessed });
+                        p.rect_stroke(
+                            rect,
+                            4.0,
+                            Stroke::new(if active { 1.5 } else { 1.0 }, if active { pal.accent } else { pal.border }),
+                            egui::StrokeKind::Inside,
+                        );
+                        if cp > 0.02 {
+                            p.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(rect.left() + 4.0, rect.bottom() - 4.0),
+                                    Pos2::new(rect.left() + 4.0 + (rect.width() - 8.0) * cp, rect.bottom() - 2.0),
+                                ),
+                                1.0,
+                                pal.green,
+                            );
+                        }
+                        p.text(
+                            Pos2::new(rect.center().x, rect.top() + 10.0),
+                            egui::Align2::CENTER_CENTER,
+                            format!("CH {ch}"),
+                            egui::FontId::monospace(10.5),
+                            if active { pal.text } else { pal.muted },
+                        );
+                        if resp.clicked() {
+                            self.s.input_channel = ch;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn output_rail_ui(&mut self, ui: &mut egui::Ui, pal: Palette, total_h: f32) {
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("OUTPUT").monospace().strong().size(11.0).color(pal.muted));
+            ui.add_space(4.0);
+            let meter_h = (total_h - 230.0).clamp(140.0, 240.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                led_ladder_meter(ui, pal, self.meter_out, self.peak_hold_out, self.s.muted, meter_h);
+                ui.add_space(10.0);
+                vertical_fader(ui, pal, &mut self.s.output_gain_db, -12.0..=12.0, 0.0, meter_h);
+            });
+            ui.add_space(4.0);
+            let out_txt = if self.s.muted {
+                "MUTED".to_string()
+            } else if self.meter_out <= -59.0 {
+                "silent".to_string()
+            } else {
+                format!("{:.0} dB", self.meter_out)
+            };
+            ui.label(RichText::new(format!("OUT {:+.1}", self.s.output_gain_db)).monospace().size(10.5).color(pal.text));
+            ui.label(RichText::new(out_txt).monospace().size(10.5).color(if self.s.muted { pal.red } else { pal.muted }));
+            ui.add_space(6.0);
+
+            if hw_switch(ui, pal, "MON", self.s.monitor_on, pal.green) {
+                self.s.monitor_on = !self.s.monitor_on;
+            }
+            ui.add_space(4.0);
+            if hw_switch(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, self.s.muted, pal.red) {
+                self.s.muted = !self.s.muted;
+            }
+            ui.add_space(4.0);
+            if hw_switch(ui, pal, "BYPASS", self.s.bypass, pal.amber) {
+                self.s.bypass = !self.s.bypass;
+            }
+            ui.add_space(4.0);
+            let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
+            if hw_switch(ui, pal, if recording { "● REC" } else { "REC" }, recording, pal.accent) {
+                self.view = InspectorView::Record;
+            }
+        });
+    }
+
+    fn center_deck_ui(&mut self, ui: &mut egui::Ui, pal: Palette, total_h: f32) {
+        self.signal_chain_grid(ui, pal);
+        ui.add_space(6.0);
+
+        let stage_h = (total_h - 178.0).max(250.0);
+        chassis_panel(pal, pal.recessed).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(stage_h);
+            egui::ScrollArea::vertical().max_height(stage_h).show(ui, |ui| {
+                self.instrument_stage_ui(ui, pal);
+            });
+        });
+
+        ui.add_space(6.0);
+        self.presets_strip_ui(ui, pal);
+    }
+
     fn signal_chain_grid(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let ns_name = match NsMode::from_u32(self.s.ns_mode) {
             NsMode::Off => "Off",
@@ -697,7 +1029,7 @@ impl VoiceApp {
         };
 
         let cards = [
-            (InspectorView::Mic, "MIC", true, format!("Ch {} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db)),
+            (InspectorView::Mic, "MIC", true, format!("Ch {} · {:+.1}", self.s.input_channel, self.s.input_gain_db)),
             (InspectorView::Hpf, "HPF", self.s.lowcut_on, format!("{:.0} Hz", self.s.lowcut_hz)),
             (
                 InspectorView::Denoise,
@@ -713,12 +1045,12 @@ impl VoiceApp {
             (InspectorView::Eq, "EQ", self.s.eq_on, "5-Band".to_string()),
             (InspectorView::DeEss, "DE-ESS", self.s.deesser_on, format!("{:.0} dB", self.s.deesser_threshold_db)),
             (InspectorView::Comp, "COMP", self.s.comp_on, format!("{:.1}:1", self.s.comp_ratio)),
-            (InspectorView::Out, "OUT", !self.s.muted, format!("{:.1} dB ceil", self.s.limiter_ceiling_db)),
+            (InspectorView::Out, "OUT", !self.s.muted, format!("{:.1} dB", self.s.limiter_ceiling_db)),
         ];
 
         let cols = 4;
         let gap = ui.spacing().item_spacing.x;
-        let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(110.0);
+        let tile_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(95.0);
 
         for row in cards.chunks(cols) {
             ui.horizontal(|ui| {
@@ -731,27 +1063,31 @@ impl VoiceApp {
                         pal.surface
                     };
 
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, 54.0), egui::Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, 46.0), egui::Sense::click());
                     let p = ui.painter();
-                    p.rect_filled(rect, 7.0, fill);
-                    p.rect_stroke(rect, 7.0, Stroke::new(if selected { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
+                    p.rect_filled(rect, 5.0, fill);
+                    p.rect_stroke(rect, 5.0, Stroke::new(if selected { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
 
-                    let led_col = if *active { pal.green } else { pal.muted };
-                    p.circle_filled(egui::pos2(rect.right() - 12.0, rect.top() + 14.0), 4.0, led_col);
+                    // Top glowing LED bar when active
+                    if *active {
+                        p.line_segment(
+                            [Pos2::new(rect.left() + 8.0, rect.top() + 3.0), Pos2::new(rect.right() - 8.0, rect.top() + 3.0)],
+                            Stroke::new(2.0, if selected { pal.accent } else { pal.green }),
+                        );
+                    }
 
-                    let title_col = if *active { pal.text } else { pal.muted };
                     p.text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 14.0),
+                        Pos2::new(rect.left() + 8.0, rect.top() + 16.0),
                         egui::Align2::LEFT_CENTER,
                         *title,
-                        egui::FontId::monospace(12.5),
-                        title_col,
+                        egui::FontId::monospace(11.5),
+                        if *active { pal.text } else { pal.muted },
                     );
                     p.text(
-                        egui::pos2(rect.left() + 10.0, rect.top() + 36.0),
+                        Pos2::new(rect.left() + 8.0, rect.top() + 34.0),
                         egui::Align2::LEFT_CENTER,
                         if *active { summary.as_str() } else { "Bypassed" },
-                        egui::FontId::monospace(11.5),
+                        egui::FontId::monospace(10.5),
                         pal.muted,
                     );
 
@@ -771,317 +1107,347 @@ impl VoiceApp {
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         }
     }
 
-    fn channel_picker_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let ch_count = match &self.state {
-            EngineState::Running { stats, .. } => (stats.input_channels.load(Ordering::Relaxed) as usize).clamp(2, 4),
-            _ => 2,
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Input channel").size(12.5));
-            for ch in 1..=ch_count {
-                let active = self.s.input_channel == ch;
-                let db = self.ch_meters[ch - 1];
-                let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(64.0, 28.0), egui::Sense::click());
-                let p = ui.painter();
-                p.rect_filled(rect, 5.0, if active { pal.surface } else { pal.bg });
-                p.rect_stroke(
-                    rect,
-                    5.0,
-                    Stroke::new(if active { 1.5 } else { 1.0 }, if active { pal.accent } else { pal.border }),
-                    egui::StrokeKind::Inside,
-                );
-                if frac > 0.02 {
-                    let bar = egui::Rect::from_min_max(
-                        egui::pos2(rect.left() + 4.0, rect.bottom() - 5.0),
-                        egui::pos2(rect.left() + 4.0 + (rect.width() - 8.0) * frac, rect.bottom() - 2.0),
-                    );
-                    p.rect_filled(bar, 1.5, pal.green);
-                }
-                p.text(
-                    egui::pos2(rect.center().x, rect.top() + 11.0),
-                    egui::Align2::CENTER_CENTER,
-                    format!("Ch {ch}"),
-                    egui::FontId::monospace(11.5),
-                    if active { pal.text } else { pal.muted },
-                );
-                if resp.clicked() {
-                    self.s.input_channel = ch;
-                }
-            }
-        });
-        ui.label(
-            RichText::new("Scarlett Solo Gen 4: Ch 2 = XLR · Gen 3 / USB mics: Ch 1 (switches live)")
-                .size(11.5)
-                .color(pal.muted),
-        );
-    }
-
-    fn inspector_left(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    fn instrument_stage_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         match self.view {
-            InspectorView::Mic => {
+            InspectorView::Eq => self.eq_stage_ui(ui, pal),
+            InspectorView::Comp => self.comp_stage_ui(ui, pal),
+            InspectorView::Denoise => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("MIC // INPUT STAGE").monospace().strong().color(pal.text));
+                    ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong().color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Open Devices").clicked() {
-                            self.view = InspectorView::Devices;
+                        if let EngineState::Running { stats, .. } = &self.state {
+                            let ms = stats.proc_frame_us_last.load(Ordering::Relaxed) as f32 / 1000.0;
+                            ui.label(RichText::new(format!("{ms:.1} ms / 10 ms frame")).monospace().size(11.0).color(pal.muted));
                         }
                     });
                 });
-                ui.add_space(6.0);
-                ui.add(egui::Slider::new(&mut self.s.input_gain_db, -12.0..=24.0).text("Input gain").suffix(" dB"));
-                ui.add_space(6.0);
-                self.channel_picker_ui(ui, pal);
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Talk normally: Mic In should hit yellow on loud words. Set hardware knob first, then Input gain.")
-                        .size(11.5)
-                        .color(pal.muted),
-                );
+                ui.add_space(8.0);
+                let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add_enabled_ui(!recording, |ui| {
+                            ui.horizontal(|ui| {
+                                for m in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best] {
+                                    let name = match m {
+                                        NsMode::Off => "OFF",
+                                        NsMode::Light => "LIGHT",
+                                        NsMode::Fast => "FAST",
+                                        NsMode::Best => "BEST",
+                                    };
+                                    ui.selectable_value(&mut self.s.ns_mode, m as u32, RichText::new(name).monospace());
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let m = NsMode::from_u32(self.s.ns_mode);
+                        let hint = match m {
+                            NsMode::Off => "No AI denoiser (0 ms added). Gate still quiets room tone.",
+                            NsMode::Light => "RNNoise (~20 ms). Lowest CPU; good for steady fans & hum.",
+                            NsMode::Fast => "DeepFilterNet3 low-latency (~20 ms). Best for live Discord/OBS.",
+                            NsMode::Best => "DeepFilterNet3 standard (~40 ms). Cleanest for recording.",
+                        };
+                        ui.label(RichText::new(hint).size(12.0).color(pal.muted));
+                        if recording {
+                            ui.colored_label(pal.amber, "Locked while recording so raw/processed stay sample-aligned.");
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let m = NsMode::from_u32(self.s.ns_mode);
+                        if matches!(m, NsMode::Fast | NsMode::Best) {
+                            let mut strength = self.s.ns_strength_db.min(60.0);
+                            rotary_knob(ui, pal, "ns_str", "MAX REMOVAL", &mut strength, 6.0..=60.0, 60.0, " dB", 26.0);
+                            self.s.ns_strength_db = if strength >= 60.0 { 100.0 } else { strength };
+                        }
+                    });
+                });
+            }
+            InspectorView::Gate => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("GATE // DOWNWARD EXPANDER").monospace().strong().color(pal.text));
+                    ui.checkbox(&mut self.s.gate_on, "ACTIVE");
+                });
+                ui.add_space(8.0);
+                let gate_open = match &self.state {
+                    EngineState::Running { stats, .. } => stats.gate_gain.get() > 0.5,
+                    _ => true,
+                };
+                ui.horizontal(|ui| {
+                    rotary_knob(ui, pal, "gate_th", "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=-20.0, -55.0, " dB", 26.0);
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        let status = if !self.s.gate_on { "BYPASSED" } else if gate_open { "GATE OPEN" } else { "GATE CLOSED" };
+                        let col = if !self.s.gate_on { pal.muted } else if gate_open { pal.green } else { pal.amber };
+                        ui.label(RichText::new(status).monospace().strong().size(13.0).color(col));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("80 ms hold prevents choppy word tails between phrases.").size(11.5).color(pal.muted));
+                    });
+                });
+            }
+            InspectorView::DeEss => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("DE-ESS // SIBILANCE CONTROL").monospace().strong().color(pal.text));
+                    ui.checkbox(&mut self.s.deesser_on, "ACTIVE");
+                });
+                ui.add_space(8.0);
+                let gr = match &self.state {
+                    EngineState::Running { stats, .. } => stats.deesser_gr_db.get(),
+                    _ => 0.0,
+                };
+                ui.horizontal(|ui| {
+                    rotary_knob(ui, pal, "de_th", "THRESHOLD", &mut self.s.deesser_threshold_db, -40.0..=-6.0, -24.0, " dB", 26.0);
+                    ui.add_space(18.0);
+                    rotary_knob(ui, pal, "de_cut", "MAX CUT", &mut self.s.deesser_amount_db, -12.0..=0.0, -6.0, " dB", 26.0);
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("REDUCTION").monospace().size(10.5).color(pal.muted));
+                        ui.label(RichText::new(format!("{gr:.1} dB")).monospace().strong().size(16.0).color(if gr < -0.5 { pal.amber } else { pal.text }));
+                        ui.label(RichText::new("5.5 kHz sidechain · 5 kHz dynamic shelf").size(11.0).color(pal.muted));
+                    });
+                });
             }
             InspectorView::Hpf => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("HPF // LOW-CUT FILTER").monospace().strong().color(pal.text));
-                    ui.checkbox(&mut self.s.lowcut_on, "Active");
+                    ui.checkbox(&mut self.s.lowcut_on, "ACTIVE");
                 });
-                ui.add_space(6.0);
-                ui.add_enabled(
-                    self.s.lowcut_on,
-                    egui::Slider::new(&mut self.s.lowcut_hz, 40.0..=200.0).text("Cutoff").suffix(" Hz"),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("24 dB/oct Butterworth high-pass removes desk rumble, pops, and AC hum.")
-                        .size(11.5)
-                        .color(pal.muted),
-                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    rotary_knob(ui, pal, "hpf_hz", "CUTOFF", &mut self.s.lowcut_hz, 40.0..=200.0, 80.0, " Hz", 26.0);
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("24 dB/octave Butterworth high-pass.").size(12.0).color(pal.text));
+                        ui.label(RichText::new("Removes desk thumps, plosives, and room rumble.").size(11.5).color(pal.muted));
+                    });
+                });
             }
-            InspectorView::Denoise => {
-                ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong().color(pal.text));
-                ui.add_space(6.0);
-                let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
-                ui.add_enabled_ui(!recording, |ui| {
-                    ui.horizontal(|ui| {
-                        for m in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best] {
-                            let name = match m {
-                                NsMode::Off => "Off",
-                                NsMode::Light => "Light",
-                                NsMode::Fast => "Fast",
-                                NsMode::Best => "Best",
-                            };
-                            ui.selectable_value(&mut self.s.ns_mode, m as u32, name);
+            InspectorView::Mic => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("MIC // INPUT PREAMP & CHANNEL").monospace().strong().color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Devices…").clicked() {
+                            self.view = InspectorView::Devices;
                         }
                     });
                 });
-                if recording {
-                    ui.colored_label(pal.amber, "Locked while recording so raw and processed takes stay sample-aligned.");
-                }
-                let m = NsMode::from_u32(self.s.ns_mode);
-                let hint = match m {
-                    NsMode::Off => "No noise removal (0 ms extra delay). Gate still quiets the room between words.",
-                    NsMode::Light => "RNNoise (~20 ms). Lowest CPU; good on steady fans and hum.",
-                    NsMode::Fast => "DeepFilterNet3 low-latency (~20 ms). Best balance for live chat.",
-                    NsMode::Best => "DeepFilterNet3 standard (~40 ms). Cleanest; ideal for recording and streaming.",
-                };
-                ui.label(RichText::new(hint).size(11.5).color(pal.muted));
-                if matches!(m, NsMode::Fast | NsMode::Best) {
-                    ui.add_space(6.0);
-                    let mut strength = self.s.ns_strength_db.min(60.0);
-                    ui.add(
-                        egui::Slider::new(&mut strength, 6.0..=60.0)
-                            .text("Max noise removal")
-                            .custom_formatter(|v, _| if v >= 60.0 { "Full".into() } else { format!("{v:.0} dB") }),
-                    );
-                    self.s.ns_strength_db = if strength >= 60.0 { 100.0 } else { strength };
-                }
-            }
-            InspectorView::Gate => {
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("GATE // EXPANDER").monospace().strong().color(pal.text));
-                    ui.checkbox(&mut self.s.gate_on, "Active");
-                });
-                ui.add_space(6.0);
-                ui.add_enabled(
-                    self.s.gate_on,
-                    egui::Slider::new(&mut self.s.gate_threshold_db, -80.0..=-20.0).text("Threshold").suffix(" dB"),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Downward expander with 80 ms hold attenuates background room tone between phrases.")
-                        .size(11.5)
-                        .color(pal.muted),
-                );
-            }
-            InspectorView::Eq => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("EQ // 5-BAND TONE").monospace().strong().color(pal.text));
-                    ui.checkbox(&mut self.s.eq_on, "Active");
-                    if ui.small_button("Flat").clicked() {
-                        self.s.eq_gain_db = [0.0; EQ_BANDS];
-                    }
-                });
-                ui.add_space(4.0);
-                // Mini EQ curve preview
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(rect, 5.0, pal.bg);
-                p.rect_stroke(rect, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                let mid_y = rect.center().y;
-                p.line_segment([egui::pos2(rect.left(), mid_y), egui::pos2(rect.right(), mid_y)], Stroke::new(1.0, pal.border));
-                let pts: Vec<egui::Pos2> = (0..EQ_BANDS)
-                    .map(|i| {
-                        let x = rect.left() + ((i as f32 + 0.5) / EQ_BANDS as f32) * rect.width();
-                        let g = if self.s.eq_on { self.s.eq_gain_db[i] } else { 0.0 };
-                        let y = mid_y - (g / 12.0) * (rect.height() * 0.38);
-                        egui::pos2(x, y)
-                    })
-                    .collect();
-                for w in pts.windows(2) {
-                    p.line_segment([w[0], w[1]], Stroke::new(2.0, pal.accent));
-                }
-                for pt in &pts {
-                    p.circle_filled(*pt, 3.5, pal.text);
-                }
-                ui.add_space(6.0);
-                for i in 0..EQ_BANDS {
-                    let f = EQ_FREQS[i];
-                    let label = if f >= 1000.0 { format!("{} kHz", f / 1000.0) } else { format!("{f} Hz") };
-                    ui.add_enabled(
-                        self.s.eq_on,
-                        egui::Slider::new(&mut self.s.eq_gain_db[i], -12.0..=12.0).text(label).suffix(" dB"),
-                    );
-                }
-            }
-            InspectorView::DeEss => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("DE-ESS // SIBILANCE").monospace().strong().color(pal.text));
-                    ui.checkbox(&mut self.s.deesser_on, "Active");
-                });
-                ui.add_space(6.0);
-                ui.add_enabled(
-                    self.s.deesser_on,
-                    egui::Slider::new(&mut self.s.deesser_threshold_db, -40.0..=-6.0).text("Threshold").suffix(" dB"),
-                );
-                ui.add_enabled(
-                    self.s.deesser_on,
-                    egui::Slider::new(&mut self.s.deesser_amount_db, -12.0..=0.0).text("Max cut").suffix(" dB"),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Dynamic 5 kHz high-shelf tames harsh 's' and 'sh' sibilance.")
-                        .size(11.5)
-                        .color(pal.muted),
-                );
-            }
-            InspectorView::Comp => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("COMP // DYNAMICS").monospace().strong().color(pal.text));
-                    ui.checkbox(&mut self.s.comp_on, "Active");
-                });
-                ui.add_space(6.0);
-                ui.add_enabled_ui(self.s.comp_on, |ui| {
-                    ui.add(egui::Slider::new(&mut self.s.comp_threshold_db, -50.0..=0.0).text("Threshold").suffix(" dB"));
-                    ui.add(egui::Slider::new(&mut self.s.comp_ratio, 1.0..=10.0).text("Ratio"));
-                    ui.add(egui::Slider::new(&mut self.s.comp_attack_ms, 0.5..=50.0).text("Attack").suffix(" ms"));
-                    ui.add(egui::Slider::new(&mut self.s.comp_release_ms, 20.0..=500.0).text("Release").suffix(" ms"));
-                    ui.add(egui::Slider::new(&mut self.s.comp_makeup_db, 0.0..=24.0).text("Makeup").suffix(" dB"));
+                    rotary_knob(ui, pal, "mic_gain", "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", 26.0);
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Scarlett Solo Gen 4: Ch 2 = XLR · Gen 3 / USB mics: Ch 1").size(11.5).color(pal.muted));
+                        ui.label(RichText::new("Select active channel on the left INPUT rail — switches live.").size(11.5).color(pal.muted));
+                    });
                 });
             }
             InspectorView::Out => {
-                ui.label(RichText::new("OUT // LIMITER & MONITOR").monospace().strong().color(pal.text));
-                ui.add_space(6.0);
-                ui.add(egui::Slider::new(&mut self.s.output_gain_db, -12.0..=12.0).text("Output volume").suffix(" dB"));
-                ui.add(egui::Slider::new(&mut self.s.limiter_ceiling_db, -12.0..=0.0).text("Limiter ceiling").suffix(" dB"));
-                ui.separator();
+                ui.label(RichText::new("OUT // LIMITER & HEADPHONES").monospace().strong().color(pal.text));
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.s.monitor_on, "Listen to myself");
-                    ui.add_enabled(
-                        self.s.monitor_on,
-                        egui::Slider::new(&mut self.s.monitor_gain_db, -30.0..=6.0).text("vol").suffix(" dB"),
-                    );
+                    rotary_knob(ui, pal, "out_vol", "OUT GAIN", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", 24.0);
+                    ui.add_space(14.0);
+                    rotary_knob(ui, pal, "lim_ceil", "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", 24.0);
+                    ui.add_space(14.0);
+                    rotary_knob(ui, pal, "mon_vol", "MON VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", 24.0);
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.checkbox(&mut self.s.monitor_on, "Listen to myself (pre-NS)");
+                        if self.s.monitor_device.is_empty() {
+                            ui.colored_label(pal.amber, "Set Headphones in DEVICES");
+                        }
+                        ui.add_space(8.0);
+                        if ui.button("Reset tone defaults").clicked() {
+                            let old = std::mem::take(&mut self.s);
+                            self.s = Settings {
+                                theme: old.theme,
+                                input_device: old.input_device,
+                                input_channel: old.input_channel,
+                                input_mode: old.input_mode,
+                                output_device: old.output_device,
+                                monitor_device: old.monitor_device,
+                                asio_device: old.asio_device,
+                                asio_buffer: old.asio_buffer,
+                                start_on_launch: old.start_on_launch,
+                                custom_presets: old.custom_presets,
+                                ..Settings::default()
+                            };
+                        }
+                    });
                 });
-                if self.s.monitor_device.is_empty() {
-                    ui.colored_label(pal.amber, "Pick a Headphones device in DEVICES to use monitoring.");
-                } else {
-                    ui.label(RichText::new("Pre-NS low-latency headphone feed (~ms).").size(11.5).color(pal.muted));
-                }
-                ui.add_space(6.0);
-                if ui.button("Reset tone to defaults").clicked() {
-                    let old = std::mem::take(&mut self.s);
-                    self.s = Settings {
-                        theme: old.theme,
-                        input_device: old.input_device,
-                        input_channel: old.input_channel,
-                        input_mode: old.input_mode,
-                        output_device: old.output_device,
-                        monitor_device: old.monitor_device,
-                        asio_device: old.asio_device,
-                        asio_buffer: old.asio_buffer,
-                        start_on_launch: old.start_on_launch,
-                        custom_presets: old.custom_presets,
-                        ..Settings::default()
-                    };
-                }
             }
             InspectorView::Devices => self.devices_ui(ui, pal),
             InspectorView::Record => self.record_ui(ui, pal),
         }
     }
 
-    fn telemetry_right(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        hardware_frame(pal, pal.surface, pal.border).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            draw_meter_bar(ui, pal, "MIC IN", self.meter_in, self.peak_hold_in, false);
-            ui.add_space(6.0);
-            draw_meter_bar(ui, pal, "VOICE OUT", self.meter_out, self.peak_hold_out, self.s.muted);
-            ui.add_space(8.0);
-
-            let (gate_open, deess_gr, comp_gr) = match &self.state {
-                EngineState::Running { stats, .. } => (
-                    stats.gate_gain.get() > 0.5,
-                    stats.deesser_gr_db.get(),
-                    stats.comp_gr_db.get(),
-                ),
-                _ => (true, 0.0, 0.0),
-            };
-
-            let gap = 6.0;
-            let avail = ui.available_width();
-            let card_outer_w = ((avail - gap * 2.0) / 3.0).floor().max(56.0);
-            let card_inner_w = (card_outer_w - 14.0).max(40.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (title, val, col) in [
-                    ("GATE", if gate_open { "OPEN".to_string() } else { "CLOSED".to_string() }, if gate_open { pal.green } else { pal.muted }),
-                    ("DE-ESS", format!("{deess_gr:.1} dB"), if deess_gr < -0.5 { pal.amber } else { pal.text }),
-                    ("COMP GR", format!("{comp_gr:.1} dB"), if comp_gr < -1.0 { pal.accent } else { pal.text }),
-                ] {
-                    egui::Frame::new()
-                        .fill(pal.bg)
-                        .stroke(Stroke::new(1.0, pal.border))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(card_inner_w);
-                                ui.label(RichText::new(title).monospace().size(10.5).color(pal.muted));
-                                ui.label(RichText::new(val).monospace().strong().size(11.5).color(col));
-                            });
-                        });
+    fn eq_stage_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("EQ // 5-BAND PARAMETRIC").monospace().strong().color(pal.text));
+            ui.checkbox(&mut self.s.eq_on, "ACTIVE");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Flat").clicked() {
+                    self.s.eq_gain_db = [0.0; EQ_BANDS];
                 }
+                ui.label(RichText::new("Drag nodes · Double-click to zero").size(11.0).color(pal.muted));
             });
         });
+        ui.add_space(4.0);
 
-        ui.add_space(8.0);
-        hardware_frame(pal, pal.surface, pal.border).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new("PRESETS").monospace().strong().size(11.5).color(pal.muted));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+        let w = ui.available_width().max(240.0);
+        let h = 132.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
+        let p = ui.painter();
+        p.rect_filled(rect, 5.0, pal.bg);
+        p.rect_stroke(rect, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+
+        // Gridlines (+6, 0, -6 dB)
+        for db in [-6.0f32, 0.0, 6.0] {
+            let y = rect.center().y - (db / 12.0) * (rect.height() * 0.40);
+            let col = if db == 0.0 { pal.border } else { pal.border.linear_multiply(0.45) };
+            p.line_segment([Pos2::new(rect.left() + 4.0, y), Pos2::new(rect.right() - 4.0, y)], Stroke::new(1.0, col));
+        }
+
+        let band_x = |i: usize| -> f32 {
+            rect.left() + ((i as f32 + 0.5) / EQ_BANDS as f32) * rect.width()
+        };
+        let db_to_y = |db: f32| -> f32 {
+            rect.center().y - (db / 12.0) * (rect.height() * 0.40)
+        };
+        let y_to_db = |y: f32| -> f32 {
+            (((rect.center().y - y) / (rect.height() * 0.40)) * 12.0).clamp(-12.0, 12.0)
+        };
+
+        // Interactive dragging
+        if resp.drag_started() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.drag_eq_band = (0..EQ_BANDS)
+                    .min_by(|&a, &b| (pos.x - band_x(a)).abs().partial_cmp(&(pos.x - band_x(b)).abs()).unwrap());
+            }
+        }
+        if resp.dragged() {
+            if let (Some(b), Some(pos)) = (self.drag_eq_band, resp.interact_pointer_pos()) {
+                let db = (y_to_db(pos.y) * 2.0).round() / 2.0;
+                self.s.eq_gain_db[b] = db;
+            }
+        } else if !resp.dragged() {
+            self.drag_eq_band = None;
+        }
+        if resp.double_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some(b) = (0..EQ_BANDS)
+                    .min_by(|&a, &b| (pos.x - band_x(a)).abs().partial_cmp(&(pos.x - band_x(b)).abs()).unwrap())
+                {
+                    self.s.eq_gain_db[b] = 0.0;
+                }
+            }
+        }
+
+        // Smooth spline curve
+        let pts: Vec<Pos2> = (0..EQ_BANDS)
+            .map(|i| {
+                let g = if self.s.eq_on { self.s.eq_gain_db[i] } else { 0.0 };
+                Pos2::new(band_x(i), db_to_y(g))
+            })
+            .collect();
+        let curve_col = if self.s.eq_on { pal.accent } else { pal.muted };
+        for seg in pts.windows(2) {
+            let p0 = seg[0];
+            let p3 = seg[1];
+            let mx = (p0.x + p3.x) * 0.5;
+            let p1 = Pos2::new(mx, p0.y);
+            let p2 = Pos2::new(mx, p3.y);
+            let mut prev = p0;
+            for s in 1..=14 {
+                let t = s as f32 / 14.0;
+                let u = 1.0 - t;
+                let cur = Pos2::new(
+                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
+                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+                );
+                p.line_segment([prev, cur], Stroke::new(2.0, curve_col));
+                prev = cur;
+            }
+        }
+
+        for (i, pt) in pts.iter().enumerate() {
+            p.circle_filled(*pt, 6.0, pal.bg);
+            p.circle_stroke(*pt, 6.0, Stroke::new(2.0, curve_col));
+            let f = EQ_FREQS[i];
+            let lbl = if f >= 1000.0 { format!("{:.1}k", f / 1000.0) } else { format!("{f:.0}") };
+            p.text(
+                Pos2::new(pt.x, rect.bottom() - 10.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{lbl} ({:+.1})", self.s.eq_gain_db[i]),
+                egui::FontId::monospace(10.0),
+                pal.muted,
+            );
+        }
+    }
+
+    fn comp_stage_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("COMP // DYNAMICS").monospace().strong().color(pal.text));
+            ui.checkbox(&mut self.s.comp_on, "ACTIVE");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let gr = match &self.state {
+                    EngineState::Running { stats, .. } => stats.comp_gr_db.get(),
+                    _ => 0.0,
+                };
+                ui.label(RichText::new(format!("GR {gr:.1} dB")).monospace().strong().color(if gr < -1.0 { pal.accent } else { pal.muted }));
+            });
+        });
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            // Live Transfer Curve
+            let size = 128.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 5.0, pal.bg);
+            p.rect_stroke(rect, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+
+            // 1:1 unity reference
+            p.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, pal.border));
+
+            // Transfer curve (-60..0 dB)
+            let map_pt = |in_db: f32, out_db: f32| -> Pos2 {
+                let nx = ((in_db + 60.0) / 60.0).clamp(0.0, 1.0);
+                let ny = ((out_db + 60.0) / 60.0).clamp(0.0, 1.0);
+                Pos2::new(rect.left() + nx * rect.width(), rect.bottom() - ny * rect.height())
+            };
+            let mut prev = map_pt(-60.0, -60.0);
+            let th = self.s.comp_threshold_db;
+            let ratio = self.s.comp_ratio.max(1.0);
+            for step in 1..=30 {
+                let x = -60.0 + (step as f32 / 30.0) * 60.0;
+                let y = if !self.s.comp_on || x <= th { x } else { th + (x - th) / ratio };
+                let cur = map_pt(x, y);
+                p.line_segment([prev, cur], Stroke::new(2.0, if self.s.comp_on { pal.accent } else { pal.muted }));
+                prev = cur;
+            }
+            if matches!(self.state, EngineState::Running { .. }) {
+                let lvl = self.meter_in.clamp(-60.0, 0.0);
+                let out_lvl = if !self.s.comp_on || lvl <= th { lvl } else { th + (lvl - th) / ratio };
+                p.circle_filled(map_pt(lvl, out_lvl), 4.0, pal.green);
+            }
+
+            ui.add_space(10.0);
+            rotary_knob(ui, pal, "c_th", "THRESH", &mut self.s.comp_threshold_db, -50.0..=0.0, -24.0, " dB", 19.0);
+            rotary_knob(ui, pal, "c_ra", "RATIO", &mut self.s.comp_ratio, 1.0..=10.0, 3.0, ":1", 19.0);
+            rotary_knob(ui, pal, "c_at", "ATTACK", &mut self.s.comp_attack_ms, 0.5..=50.0, 5.0, " ms", 19.0);
+            rotary_knob(ui, pal, "c_re", "RELEASE", &mut self.s.comp_release_ms, 20.0..=500.0, 120.0, " ms", 19.0);
+            rotary_knob(ui, pal, "c_mk", "MAKEUP", &mut self.s.comp_makeup_db, 0.0..=24.0, 6.0, " dB", 19.0);
+        });
+    }
+
+    fn presets_strip_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        chassis_panel(pal, pal.surface).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("PRESETS").monospace().strong().size(11.0).color(pal.muted));
                 for (key, name) in [("natural", "Natural"), ("broadcast", "Broadcast"), ("noisy", "Noisy Room")] {
                     if ui.selectable_label(self.s.preset == key, name).clicked() {
                         self.s.load_preset(key);
@@ -1097,34 +1463,32 @@ impl VoiceApp {
                         self.s.delete_custom_preset(&name);
                     }
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let edit_w = (ui.available_width() - 56.0).max(80.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_preset_name)
-                        .hint_text("Save tone as…")
-                        .desired_width(edit_w),
-                );
-                let can_save = !self.new_preset_name.trim().is_empty();
-                if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
-                    let name = self.new_preset_name.trim().to_string();
-                    self.s.save_custom_preset(&name);
-                    self.new_preset_name.clear();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_save = !self.new_preset_name.trim().is_empty();
+                    if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
+                        let name = self.new_preset_name.trim().to_string();
+                        self.s.save_custom_preset(&name);
+                        self.new_preset_name.clear();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_preset_name)
+                            .hint_text("Save tone as…")
+                            .desired_width(110.0),
+                    );
+                });
             });
         });
     }
 
     fn devices_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        ui.label(RichText::new("DEVICES // ROUTING & DRIVERS").monospace().strong().color(pal.text));
-        ui.add_space(6.0);
+        ui.label(RichText::new("DEVICES // AUDIO INTERFACE & ROUTING").monospace().strong().color(pal.text));
+        ui.add_space(4.0);
         let inputs = self.inputs.clone();
         let outputs = self.outputs.clone();
         let asio = self.asio_drivers.clone();
 
         ui.horizontal(|ui| {
-            ui.add_sized([110.0, 18.0], egui::Label::new("Mic mode"));
+            ui.add_sized([100.0, 18.0], egui::Label::new("Mic mode"));
             if !asio.is_empty() {
                 ui.selectable_value(&mut self.s.input_mode, InputMode::Asio, "ASIO");
             }
@@ -1132,48 +1496,25 @@ impl VoiceApp {
             ui.selectable_value(&mut self.s.input_mode, InputMode::Exclusive, "Exclusive");
             ui.selectable_value(&mut self.s.input_mode, InputMode::Standard, "Standard");
         });
-        if asio.is_empty() {
-            ui.label(
-                RichText::new(if devices::ASIO_BUILD {
-                    "No ASIO drivers detected. USB mics work in Low latency or Exclusive."
-                } else {
-                    "WASAPI build (ASIO disabled). USB mics work in Low latency or Exclusive."
-                })
-                .size(11.5)
-                .color(pal.muted),
-            );
-        }
-
         if self.s.input_mode == InputMode::Asio {
             combo(ui, "asio", "ASIO driver", &mut self.s.asio_device, &asio, false);
             ui.horizontal(|ui| {
-                ui.add_sized([110.0, 18.0], egui::Label::new("ASIO buffer"));
+                ui.add_sized([100.0, 18.0], egui::Label::new("ASIO buffer"));
                 ui.selectable_value(&mut self.s.asio_buffer, 0, "Driver");
                 for n in [32u32, 64, 128, 256] {
-                    ui.selectable_value(&mut self.s.asio_buffer, n, n.to_string())
-                        .on_hover_text(format!("{:.1} ms", n as f32 / 48.0));
+                    ui.selectable_value(&mut self.s.asio_buffer, n, n.to_string());
                 }
             });
         } else {
             combo(ui, "in", "Microphone", &mut self.s.input_device, &inputs, false);
         }
-
-        ui.add_space(4.0);
-        self.channel_picker_ui(ui, pal);
-        ui.add_space(4.0);
-
         combo(ui, "out", "Send to", &mut self.s.output_device, &outputs, false);
         combo(ui, "mon", "Headphones", &mut self.s.monitor_device, &outputs, true);
 
         let has_cable = outputs.iter().any(|o| o.to_lowercase().contains("cable"));
-        if has_cable {
-            ui.label(RichText::new("In Discord / OBS, pick \"CABLE Output\" as your microphone.").size(11.5).color(pal.muted));
-        } else {
-            ui.colored_label(pal.amber, "VB-Cable isn't installed yet. Install it, restart Windows, then Refresh.");
-            ui.hyperlink_to("Get VB-Cable from vb-audio.com", "https://vb-audio.com/Cable/");
+        if !has_cable {
+            ui.colored_label(pal.amber, "VB-Cable not detected. Install from vb-audio.com/Cable/ and restart.");
         }
-
-        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let changed = match &self.state {
                 EngineState::Running { devices, .. } => *devices != self.device_choice(),
@@ -1185,9 +1526,7 @@ impl VoiceApp {
             if ui.button("Refresh devices").clicked() {
                 self.refresh_devices();
             }
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.s.start_on_launch, "Go live when the app opens");
+            ui.checkbox(&mut self.s.start_on_launch, "Go live on launch");
             if cfg!(windows) {
                 let before = self.start_with_windows;
                 ui.checkbox(&mut self.start_with_windows, "Start with Windows");
@@ -1196,16 +1535,11 @@ impl VoiceApp {
                 }
             }
         });
-        if let EngineState::Running { info, .. } = &self.state {
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("Active In: {} [{}]", info.input_name, info.input_config)).size(11.0).color(pal.muted));
-            ui.label(RichText::new(format!("Active Out: {} [{}]", info.cable_name, info.cable_config)).size(11.0).color(pal.muted));
-        }
     }
 
     fn record_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.label(RichText::new("RECORD // TAKES & ACX CHECK").monospace().strong().color(pal.text));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
             _ => None,
@@ -1243,29 +1577,19 @@ impl VoiceApp {
                 ui.label(RichText::new("Press START first.").size(11.5).color(pal.muted));
             }
         });
-        if recording && self.meter_in > -1.0 {
-            ui.colored_label(pal.red, "Clipping! Lower your interface gain knob slightly.");
-        }
 
-        ui.add_space(4.0);
         ui.add_enabled_ui(!recording, |ui| {
             ui.horizontal(|ui| {
-                ui.add_sized([80.0, 18.0], egui::Label::new("Save"));
                 ui.checkbox(&mut self.s.rec_raw, "Raw mic (dry)");
                 ui.checkbox(&mut self.s.rec_processed, "Processed voice");
-            });
-            ui.horizontal(|ui| {
-                ui.add_sized([80.0, 18.0], egui::Label::new("Format"));
                 for f in [RecFormat::Int24, RecFormat::Float32] {
                     ui.selectable_value(&mut self.s.rec_format, f, f.label());
                 }
-                ui.label(RichText::new("48 kHz mono").size(11.5).color(pal.muted));
             });
             ui.horizontal(|ui| {
-                ui.add_sized([80.0, 18.0], egui::Label::new("Folder"));
                 let hint = settings::default_rec_dir().display().to_string();
-                ui.add(egui::TextEdit::singleline(&mut self.s.rec_dir).hint_text(hint).desired_width(220.0));
-                if ui.button("Open").clicked() {
+                ui.add(egui::TextEdit::singleline(&mut self.s.rec_dir).hint_text(hint).desired_width(280.0));
+                if ui.button("Open folder").clicked() {
                     let d = self.rec_dir();
                     let _ = std::fs::create_dir_all(&d);
                     open_folder(&d);
@@ -1273,70 +1597,28 @@ impl VoiceApp {
             });
         });
 
-        match self.last_take.clone() {
-            Some(Ok(rep)) => {
-                ui.separator();
-                let l = &rep.loudness;
-                ui.label(format!("{}  ·  {:.1} s  ·  {:.1} LUFS", rep.name, l.seconds, l.lufs));
-                let acx = l.acx();
-                let mark = |ok: bool| if ok { "OK:" } else { "Fix:" };
+        if let Some(Ok(rep)) = self.last_take.clone() {
+            let l = &rep.loudness;
+            let acx = l.acx();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} · {:.1}s · {:.1} LUFS", rep.name, l.seconds, l.lufs));
                 let col = |ok: bool| if ok { pal.green } else { pal.amber };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("ACX:").color(pal.muted));
-                    ui.colored_label(col(acx.rms_ok), format!("{} RMS {:.1} dB", mark(acx.rms_ok), l.rms_db));
-                    ui.colored_label(col(acx.peak_ok), format!("{} Peak {:.1} dB", mark(acx.peak_ok), l.peak_db));
-                    ui.colored_label(col(acx.noise_ok), format!("{} Floor {:.1} dB", mark(acx.noise_ok), l.noise_floor_db));
-                });
-                let src = rep.processed_path.clone().or_else(|| rep.raw_path.clone());
-                ui.horizontal(|ui| {
-                    if let Some(src) = src {
-                        let busy = self.master_rx.is_some();
-                        if ui
-                            .add_enabled(!busy && !acx.all_ok(), egui::Button::new("Make ACX-ready copy"))
-                            .clicked()
-                        {
-                            let out = src.with_file_name(format!("{} - ACX.wav", rep.name));
-                            let (tx, rx) = bounded(1);
-                            std::thread::spawn(move || {
-                                let r = record::master_acx(&src, &out).map(|l| (out, l)).map_err(|e| format!("{e:#}"));
-                                let _ = tx.send(r);
-                            });
-                            self.master_rx = Some(rx);
-                        }
-                        if busy {
-                            ui.spinner();
-                        }
-                    }
-                    if ui.button("Show files").clicked() {
-                        open_folder(&self.rec_dir());
-                    }
-                });
-                if let Some(res) = self.master_result.clone() {
-                    match res {
-                        Ok((p, ml)) => {
-                            let ok = ml.acx().all_ok();
-                            ui.label(
-                                RichText::new(format!(
-                                    "Saved {}: RMS {:.1} dB, peak {:.1} dB{}",
-                                    p.file_name().unwrap_or_default().to_string_lossy(),
-                                    ml.rms_db,
-                                    ml.peak_db,
-                                    if ok { " (Passes ACX)" } else { "" }
-                                ))
-                                .size(11.5)
-                                .color(if ok { pal.green } else { pal.amber }),
-                            );
-                        }
-                        Err(e) => {
-                            ui.colored_label(pal.red, e);
-                        }
+                ui.colored_label(col(acx.rms_ok), format!("RMS {:.1}dB", l.rms_db));
+                ui.colored_label(col(acx.peak_ok), format!("Peak {:.1}dB", l.peak_db));
+                ui.colored_label(col(acx.noise_ok), format!("Floor {:.1}dB", l.noise_floor_db));
+                if let Some(src) = rep.processed_path.clone().or_else(|| rep.raw_path.clone()) {
+                    let busy = self.master_rx.is_some();
+                    if ui.add_enabled(!busy && !acx.all_ok(), egui::Button::new("Make ACX copy")).clicked() {
+                        let out = src.with_file_name(format!("{} - ACX.wav", rep.name));
+                        let (tx, rx) = bounded(1);
+                        std::thread::spawn(move || {
+                            let r = record::master_acx(&src, &out).map(|l| (out, l)).map_err(|e| format!("{e:#}"));
+                            let _ = tx.send(r);
+                        });
+                        self.master_rx = Some(rx);
                     }
                 }
-            }
-            Some(Err(e)) => {
-                ui.colored_label(pal.red, e);
-            }
-            None => {}
+            });
         }
     }
 }
@@ -1345,8 +1627,9 @@ pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Voice")
-            .with_inner_size([880.0, 520.0])
-            .with_min_inner_size([760.0, 460.0]),
+            .with_decorations(false)
+            .with_inner_size([920.0, 540.0])
+            .with_min_inner_size([840.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native("Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))
