@@ -25,6 +25,42 @@ fn time_coef(ms: f32, sr: f32) -> f32 {
     }
 }
 
+/// Per-sample one-pole parameter smoother to prevent zipper noise.
+#[derive(Clone, Copy, Debug)]
+pub struct Smoother {
+    current: f32,
+    target: f32,
+    coef: f32,
+    primed: bool,
+}
+
+impl Smoother {
+    pub fn new(ms: f32, sr: f32, initial: f32) -> Self {
+        Smoother {
+            current: initial,
+            target: initial,
+            coef: time_coef(ms, sr),
+            primed: false,
+        }
+    }
+
+    pub fn set_target(&mut self, v: f32) {
+        if !self.primed {
+            self.current = v;
+            self.target = v;
+            self.primed = true;
+        } else {
+            self.target = v;
+        }
+    }
+
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        self.current = self.target + self.coef * (self.current - self.target);
+        self.current
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Biquad (RBJ Audio EQ Cookbook), transposed direct form II.
 // ---------------------------------------------------------------------------
@@ -133,7 +169,7 @@ pub struct InputStage {
     sr: f32,
     hp: [Biquad; 2],
     cached_hz: f32,
-    gain: f32,
+    gain: Smoother,
 }
 
 impl InputStage {
@@ -142,13 +178,13 @@ impl InputStage {
             sr,
             hp: [Biquad::passthrough(); 2],
             cached_hz: -1.0,
-            gain: 1.0,
+            gain: Smoother::new(8.0, sr, 1.0),
         }
     }
 
     /// Read settings; call once per buffer.
     pub fn update(&mut self, p: &Params) {
-        self.gain = db_to_lin(p.input_gain_db.get());
+        self.gain.set_target(db_to_lin(p.input_gain_db.get()));
         let hz = if p.lowcut_on.load(Ordering::Relaxed) {
             p.lowcut_hz.get()
         } else {
@@ -168,7 +204,7 @@ impl InputStage {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let y = x * self.gain;
+        let y = x * self.gain.next();
         let y = self.hp[0].process(y);
         self.hp[1].process(y)
     }
@@ -242,6 +278,7 @@ pub struct Gate {
     rel: f32,
     env_rel: f32,
     hold: u32,
+    pub last_gain: f32,
 }
 
 impl Gate {
@@ -258,6 +295,7 @@ impl Gate {
             rel: time_coef(150.0, sr),
             env_rel: time_coef(30.0, sr),
             hold: (0.08 * sr) as u32,
+            last_gain: 1.0,
         }
     }
 
@@ -271,6 +309,7 @@ impl Gate {
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         if !self.on {
+            self.last_gain = 1.0;
             return x;
         }
         let a = x.abs();
@@ -291,7 +330,84 @@ impl Gate {
         };
         let c = if target > self.gain { self.att } else { self.rel };
         self.gain = target + c * (self.gain - target);
+        self.last_gain = self.gain;
         x * self.gain
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic High-Shelf De-Esser (tames harsh sibilance around 5.5 kHz+).
+// ---------------------------------------------------------------------------
+
+pub struct DeEsser {
+    sr: f32,
+    sidechain_hp: Biquad,
+    shelf: Biquad,
+    env: f32,
+    gr_db: f32,
+    cached_gr_db: f32,
+    on: bool,
+    threshold_db: f32,
+    max_cut_db: f32,
+    att: f32,
+    rel: f32,
+    pub last_gr_db: f32,
+}
+
+impl DeEsser {
+    pub fn new(sr: f32) -> Self {
+        let mut sidechain_hp = Biquad::passthrough();
+        sidechain_hp.set(FilterKind::HighPass, sr, 5500.0, 0.707, 0.0);
+        DeEsser {
+            sr,
+            sidechain_hp,
+            shelf: Biquad::passthrough(),
+            env: 0.0,
+            gr_db: 0.0,
+            cached_gr_db: 0.0,
+            on: false,
+            threshold_db: -24.0,
+            max_cut_db: -6.0,
+            att: time_coef(1.0, sr),
+            rel: time_coef(35.0, sr),
+            last_gr_db: 0.0,
+        }
+    }
+
+    pub fn update(&mut self, p: &Params) {
+        self.on = p.deesser_on.load(Ordering::Relaxed);
+        self.threshold_db = p.deesser_threshold_db.get();
+        self.max_cut_db = p.deesser_amount_db.get().min(0.0);
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        if !self.on {
+            self.last_gr_db = 0.0;
+            return x;
+        }
+        let hi = self.sidechain_hp.process(x);
+        let a = hi.abs();
+        let ec = if a > self.env { self.att } else { self.rel };
+        self.env = a + ec * (self.env - a);
+        let env_db = lin_to_db(self.env);
+        let target_gr = if env_db > self.threshold_db {
+            ((self.threshold_db - env_db) * 0.75).max(self.max_cut_db)
+        } else {
+            0.0
+        };
+        let gc = if target_gr < self.gr_db { self.att } else { self.rel };
+        self.gr_db = target_gr + gc * (self.gr_db - target_gr);
+        self.last_gr_db = self.gr_db;
+        if (self.gr_db - self.cached_gr_db).abs() > 0.2 {
+            self.cached_gr_db = self.gr_db;
+            if self.gr_db > -0.05 {
+                self.shelf = Biquad::passthrough();
+            } else {
+                self.shelf.set(FilterKind::HighShelf, self.sr, 5000.0, 0.707, self.gr_db);
+            }
+        }
+        self.shelf.process(x)
     }
 }
 
@@ -308,7 +424,7 @@ pub struct Compressor {
     knee: f32,
     att: f32,
     rel: f32,
-    makeup: f32,
+    makeup: Smoother,
     /// Last gain reduction in dB (for meters).
     pub last_gr_db: f32,
 }
@@ -324,7 +440,7 @@ impl Compressor {
             knee: 6.0,
             att: time_coef(5.0, sr),
             rel: time_coef(120.0, sr),
-            makeup: 1.0,
+            makeup: Smoother::new(8.0, sr, 1.0),
             last_gr_db: 0.0,
         }
     }
@@ -335,7 +451,7 @@ impl Compressor {
         self.ratio = p.comp_ratio.get().max(1.0);
         self.att = time_coef(p.comp_attack_ms.get(), self.sr);
         self.rel = time_coef(p.comp_release_ms.get(), self.sr);
-        self.makeup = db_to_lin(p.comp_makeup_db.get());
+        self.makeup.set_target(db_to_lin(p.comp_makeup_db.get()));
     }
 
     #[inline]
@@ -354,6 +470,7 @@ impl Compressor {
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         if !self.on {
+            self.last_gr_db = 0.0;
             return x;
         }
         let level = lin_to_db(x.abs());
@@ -361,19 +478,22 @@ impl Compressor {
         self.env_db = level + c * (self.env_db - level);
         let gr = self.gain_reduction_db(self.env_db);
         self.last_gr_db = gr;
-        x * db_to_lin(gr) * self.makeup
+        x * db_to_lin(gr) * self.makeup.next()
     }
 }
 
 // ---------------------------------------------------------------------------
-// Output stage: output gain + zero-latency peak limiter + safety clip.
+// Output stage: output gain + soft mute + zero-latency peak limiter + safety clip.
 // ---------------------------------------------------------------------------
 
 pub struct Limiter {
     gain: f32,
     ceiling: f32,
-    out_gain: f32,
+    out_gain: Smoother,
+    mute_gain: Smoother,
+    pub apply_mute: bool,
     rel: f32,
+    pub last_gr_db: f32,
 }
 
 impl Limiter {
@@ -381,19 +501,28 @@ impl Limiter {
         Limiter {
             gain: 1.0,
             ceiling: db_to_lin(-1.0),
-            out_gain: 1.0,
+            out_gain: Smoother::new(8.0, sr, 1.0),
+            mute_gain: Smoother::new(5.0, sr, 1.0),
+            apply_mute: true,
             rel: time_coef(80.0, sr),
+            last_gr_db: 0.0,
         }
     }
 
     pub fn update(&mut self, p: &Params) {
         self.ceiling = db_to_lin(p.limiter_ceiling_db.get().min(0.0));
-        self.out_gain = db_to_lin(p.output_gain_db.get());
+        self.out_gain.set_target(db_to_lin(p.output_gain_db.get()));
+        let mute_target = if self.apply_mute && p.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            1.0
+        };
+        self.mute_gain.set_target(mute_target);
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let x = x * self.out_gain;
+        let x = x * self.out_gain.next() * self.mute_gain.next();
         let a = x.abs();
         // Instant attack so nothing ever passes the ceiling, smooth release.
         let needed = if a * self.gain > self.ceiling {
@@ -406,18 +535,20 @@ impl Limiter {
         } else {
             1.0 + self.rel * (self.gain - 1.0)
         };
+        self.last_gr_db = lin_to_db(self.gain);
         (x * self.gain).clamp(-self.ceiling, self.ceiling)
     }
 }
 
 // ---------------------------------------------------------------------------
-// The post-noise-suppression chain: gate -> EQ -> compressor -> limiter.
+// The post-noise-suppression chain: gate -> EQ -> de-esser -> compressor -> limiter.
 // Also used (as a separate instance) for the headphone monitor path.
 // ---------------------------------------------------------------------------
 
 pub struct ToneChain {
     pub gate: Gate,
     pub eq: Eq,
+    pub deesser: DeEsser,
     pub comp: Compressor,
     pub limiter: Limiter,
     use_gate: bool,
@@ -425,11 +556,14 @@ pub struct ToneChain {
 
 impl ToneChain {
     pub fn new(sr: f32, use_gate: bool) -> Self {
+        let mut limiter = Limiter::new(sr);
+        limiter.apply_mute = use_gate;
         ToneChain {
             gate: Gate::new(sr),
             eq: Eq::new(sr),
+            deesser: DeEsser::new(sr),
             comp: Compressor::new(sr),
-            limiter: Limiter::new(sr),
+            limiter,
             use_gate,
         }
     }
@@ -437,6 +571,7 @@ impl ToneChain {
     pub fn update(&mut self, p: &Params) {
         self.gate.update(p);
         self.eq.update(p);
+        self.deesser.update(p);
         self.comp.update(p);
         self.limiter.update(p);
     }
@@ -448,6 +583,7 @@ impl ToneChain {
             y = self.gate.process(y);
         }
         y = self.eq.process(y);
+        y = self.deesser.process(y);
         y = self.comp.process(y);
         self.limiter.process(y)
     }
@@ -516,5 +652,78 @@ mod tests {
             y = g.process(1e-4);
         }
         assert!((y - 1e-4 * db_to_lin(-20.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn deesser_attenuates_sibilance_not_lows() {
+        let p = Params::default();
+        p.deesser_on.store(true, Ordering::Relaxed);
+        p.deesser_threshold_db.set(-24.0);
+        p.deesser_amount_db.set(-10.0);
+
+        let mut d_hi = DeEsser::new(48_000.0);
+        d_hi.update(&p);
+        let mut peak_hi = 0.0f32;
+        for i in 0..9_600 {
+            let x = 0.5 * (2.0 * PI * 7000.0 * (i as f32) / 48_000.0).sin();
+            let y = d_hi.process(x);
+            if i > 4_800 {
+                peak_hi = peak_hi.max(y.abs());
+            }
+        }
+        assert!(lin_to_db(peak_hi / 0.5) <= -2.0, "7 kHz peak was not attenuated enough: {peak_hi}");
+
+        let mut d_lo = DeEsser::new(48_000.0);
+        d_lo.update(&p);
+        let mut peak_lo = 0.0f32;
+        for i in 0..9_600 {
+            let x = 0.5 * (2.0 * PI * 200.0 * (i as f32) / 48_000.0).sin();
+            let y = d_lo.process(x);
+            if i > 4_800 {
+                peak_lo = peak_lo.max(y.abs());
+            }
+        }
+        assert!(lin_to_db(peak_lo / 0.5).abs() < 0.2, "200 Hz signal was altered: {peak_lo}");
+    }
+
+    #[test]
+    fn limiter_soft_mute_silences_smoothly() {
+        let p = Params::default();
+        let mut l = Limiter::new(48_000.0);
+        l.update(&p);
+        let _ = l.process(0.5);
+
+        p.muted.store(true, Ordering::Relaxed);
+        l.update(&p);
+        // First sample should still be non-zero (ramping smoothly down, not hard-cut).
+        let first = l.process(0.5);
+        assert!(first > 0.3, "expected smooth mute ramp, got {first}");
+        let mut last = first;
+        for _ in 0..2_400 {
+            last = l.process(0.5);
+        }
+        assert!(last.abs() < 1e-3, "expected silence after 50ms, got {last}");
+    }
+
+    #[test]
+    fn input_stage_gain_smoothing() {
+        let p = Params::default();
+        p.lowcut_on.store(false, Ordering::Relaxed);
+        p.input_gain_db.set(0.0);
+        let mut s = InputStage::new(48_000.0);
+        s.update(&p);
+        let baseline = s.process(0.1);
+        assert!((baseline - 0.1).abs() < 1e-5);
+
+        p.input_gain_db.set(12.0);
+        s.update(&p);
+        let first = s.process(0.1);
+        let target = 0.1 * db_to_lin(12.0);
+        assert!(first < target * 0.5, "gain jumped immediately to {first} (target {target})");
+        let mut end = first;
+        for _ in 0..4_800 {
+            end = s.process(0.1);
+        }
+        assert!((end - target).abs() < 1e-3, "gain did not converge: {end} vs {target}");
     }
 }

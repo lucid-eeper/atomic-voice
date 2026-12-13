@@ -31,6 +31,10 @@ impl AtomicF32 {
     pub fn set(&self, v: f32) {
         self.0.store(v.to_bits(), Ordering::Relaxed)
     }
+    #[inline]
+    pub fn swap(&self, v: f32) -> f32 {
+        f32::from_bits(self.0.swap(v.to_bits(), Ordering::Relaxed))
+    }
 }
 
 /// Noise suppression choices offered to the user.
@@ -100,6 +104,7 @@ pub const EQ_Q: [f32; EQ_BANDS] = [0.7, 1.0, 1.0, 1.0, 0.7];
 #[derive(Debug)]
 pub struct Params {
     pub bypass: AtomicBool,
+    pub muted: AtomicBool,
 
     pub input_gain_db: AtomicF32,
     pub lowcut_on: AtomicBool,
@@ -115,6 +120,10 @@ pub struct Params {
 
     pub eq_on: AtomicBool,
     pub eq_gain_db: [AtomicF32; EQ_BANDS],
+
+    pub deesser_on: AtomicBool,
+    pub deesser_threshold_db: AtomicF32,
+    pub deesser_amount_db: AtomicF32,
 
     pub comp_on: AtomicBool,
     pub comp_threshold_db: AtomicF32,
@@ -134,6 +143,7 @@ impl Default for Params {
     fn default() -> Self {
         let p = Params {
             bypass: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
             input_gain_db: AtomicF32::new(0.0),
             lowcut_on: AtomicBool::new(true),
             lowcut_hz: AtomicF32::new(80.0),
@@ -150,6 +160,9 @@ impl Default for Params {
                 AtomicF32::zero(),
                 AtomicF32::zero(),
             ],
+            deesser_on: AtomicBool::new(false),
+            deesser_threshold_db: AtomicF32::new(-24.0),
+            deesser_amount_db: AtomicF32::new(-6.0),
             comp_on: AtomicBool::new(true),
             comp_threshold_db: AtomicF32::new(-24.0),
             comp_ratio: AtomicF32::new(3.0),
@@ -180,6 +193,7 @@ impl Params {
             // Flat tone, gentle levelling.
             "natural" => {
                 eq = [0.0, 0.0, 0.0, 0.0, 0.0];
+                self.deesser_on.store(false, Ordering::Relaxed);
                 self.comp_threshold_db.set(-22.0);
                 self.comp_ratio.set(2.5);
                 self.comp_makeup_db.set(4.0);
@@ -188,6 +202,9 @@ impl Params {
             // firmer compression. A starting point for a dynamic mic like the MV7X.
             "broadcast" => {
                 eq = [2.0, -3.0, 0.0, 3.0, 2.5];
+                self.deesser_on.store(true, Ordering::Relaxed);
+                self.deesser_threshold_db.set(-24.0);
+                self.deesser_amount_db.set(-6.0);
                 self.comp_threshold_db.set(-26.0);
                 self.comp_ratio.set(4.0);
                 self.comp_makeup_db.set(8.0);
@@ -195,6 +212,9 @@ impl Params {
             // Thinner low end and stronger gate for loud rooms.
             "noisy" | "noisy-room" => {
                 eq = [-2.0, -2.0, 0.0, 3.0, 1.0];
+                self.deesser_on.store(true, Ordering::Relaxed);
+                self.deesser_threshold_db.set(-22.0);
+                self.deesser_amount_db.set(-6.0);
                 self.gate_threshold_db.set(-45.0);
                 self.comp_threshold_db.set(-24.0);
                 self.comp_ratio.set(3.0);

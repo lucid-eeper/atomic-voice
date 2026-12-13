@@ -16,6 +16,28 @@ pub enum Theme {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CustomPreset {
+    pub name: String,
+    pub lowcut_on: bool,
+    pub lowcut_hz: f32,
+    pub gate_on: bool,
+    pub gate_threshold_db: f32,
+    pub eq_on: bool,
+    pub eq_gain_db: [f32; EQ_BANDS],
+    pub deesser_on: bool,
+    pub deesser_threshold_db: f32,
+    pub deesser_amount_db: f32,
+    pub comp_on: bool,
+    pub comp_threshold_db: f32,
+    pub comp_ratio: f32,
+    pub comp_attack_ms: f32,
+    pub comp_release_ms: f32,
+    pub comp_makeup_db: f32,
+    pub limiter_ceiling_db: f32,
+    pub output_gain_db: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
@@ -37,6 +59,7 @@ pub struct Settings {
     pub preset: String,
 
     pub bypass: bool,
+    pub muted: bool,
     pub input_gain_db: f32,
     pub lowcut_on: bool,
     pub lowcut_hz: f32,
@@ -46,6 +69,9 @@ pub struct Settings {
     pub gate_threshold_db: f32,
     pub eq_on: bool,
     pub eq_gain_db: [f32; EQ_BANDS],
+    pub deesser_on: bool,
+    pub deesser_threshold_db: f32,
+    pub deesser_amount_db: f32,
     pub comp_on: bool,
     pub comp_threshold_db: f32,
     pub comp_ratio: f32,
@@ -56,6 +82,7 @@ pub struct Settings {
     pub output_gain_db: f32,
     pub monitor_on: bool,
     pub monitor_gain_db: f32,
+    pub custom_presets: Vec<CustomPreset>,
 }
 
 impl Default for Settings {
@@ -93,6 +120,7 @@ impl Settings {
             start_on_launch: true,
             preset: String::new(),
             bypass: r(&p.bypass),
+            muted: r(&p.muted),
             input_gain_db: p.input_gain_db.get(),
             lowcut_on: r(&p.lowcut_on),
             lowcut_hz: p.lowcut_hz.get(),
@@ -102,6 +130,9 @@ impl Settings {
             gate_threshold_db: p.gate_threshold_db.get(),
             eq_on: r(&p.eq_on),
             eq_gain_db: std::array::from_fn(|i| p.eq_gain_db[i].get()),
+            deesser_on: r(&p.deesser_on),
+            deesser_threshold_db: p.deesser_threshold_db.get(),
+            deesser_amount_db: p.deesser_amount_db.get(),
             comp_on: r(&p.comp_on),
             comp_threshold_db: p.comp_threshold_db.get(),
             comp_ratio: p.comp_ratio.get(),
@@ -112,6 +143,7 @@ impl Settings {
             output_gain_db: p.output_gain_db.get(),
             monitor_on: r(&p.monitor_on),
             monitor_gain_db: p.monitor_gain_db.get(),
+            custom_presets: Vec::new(),
         }
     }
 
@@ -119,6 +151,7 @@ impl Settings {
     pub fn apply_to(&self, p: &Params) {
         let w = |b: &std::sync::atomic::AtomicBool, v: bool| b.store(v, Ordering::Relaxed);
         w(&p.bypass, self.bypass);
+        w(&p.muted, self.muted);
         p.input_gain_db.set(self.input_gain_db);
         w(&p.lowcut_on, self.lowcut_on);
         p.lowcut_hz.set(self.lowcut_hz);
@@ -130,6 +163,9 @@ impl Settings {
         for i in 0..EQ_BANDS {
             p.eq_gain_db[i].set(self.eq_gain_db[i]);
         }
+        w(&p.deesser_on, self.deesser_on);
+        p.deesser_threshold_db.set(self.deesser_threshold_db);
+        p.deesser_amount_db.set(self.deesser_amount_db);
         w(&p.comp_on, self.comp_on);
         p.comp_threshold_db.set(self.comp_threshold_db);
         p.comp_ratio.set(self.comp_ratio);
@@ -149,12 +185,80 @@ impl Settings {
         if p.apply_preset(name) {
             let fresh = Settings::from_params(&p);
             self.eq_gain_db = fresh.eq_gain_db;
+            self.deesser_on = fresh.deesser_on;
+            self.deesser_threshold_db = fresh.deesser_threshold_db;
+            self.deesser_amount_db = fresh.deesser_amount_db;
             self.comp_threshold_db = fresh.comp_threshold_db;
             self.comp_ratio = fresh.comp_ratio;
             self.comp_makeup_db = fresh.comp_makeup_db;
             self.gate_threshold_db = fresh.gate_threshold_db;
-            self.ns_mode = fresh.ns_mode;
             self.preset = name.to_string();
+        }
+    }
+
+    /// Save the current tone/dynamics settings as a named custom preset (overwrites if name exists).
+    pub fn save_custom_preset(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let cp = CustomPreset {
+            name: trimmed.to_string(),
+            lowcut_on: self.lowcut_on,
+            lowcut_hz: self.lowcut_hz,
+            gate_on: self.gate_on,
+            gate_threshold_db: self.gate_threshold_db,
+            eq_on: self.eq_on,
+            eq_gain_db: self.eq_gain_db,
+            deesser_on: self.deesser_on,
+            deesser_threshold_db: self.deesser_threshold_db,
+            deesser_amount_db: self.deesser_amount_db,
+            comp_on: self.comp_on,
+            comp_threshold_db: self.comp_threshold_db,
+            comp_ratio: self.comp_ratio,
+            comp_attack_ms: self.comp_attack_ms,
+            comp_release_ms: self.comp_release_ms,
+            comp_makeup_db: self.comp_makeup_db,
+            limiter_ceiling_db: self.limiter_ceiling_db,
+            output_gain_db: self.output_gain_db,
+        };
+        if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
+            *existing = cp;
+        } else {
+            self.custom_presets.push(cp);
+        }
+        self.preset = format!("custom:{trimmed}");
+    }
+
+    pub fn load_custom_preset(&mut self, name: &str) -> bool {
+        let Some(cp) = self.custom_presets.iter().find(|p| p.name == name).cloned() else {
+            return false;
+        };
+        self.lowcut_on = cp.lowcut_on;
+        self.lowcut_hz = cp.lowcut_hz;
+        self.gate_on = cp.gate_on;
+        self.gate_threshold_db = cp.gate_threshold_db;
+        self.eq_on = cp.eq_on;
+        self.eq_gain_db = cp.eq_gain_db;
+        self.deesser_on = cp.deesser_on;
+        self.deesser_threshold_db = cp.deesser_threshold_db;
+        self.deesser_amount_db = cp.deesser_amount_db;
+        self.comp_on = cp.comp_on;
+        self.comp_threshold_db = cp.comp_threshold_db;
+        self.comp_ratio = cp.comp_ratio;
+        self.comp_attack_ms = cp.comp_attack_ms;
+        self.comp_release_ms = cp.comp_release_ms;
+        self.comp_makeup_db = cp.comp_makeup_db;
+        self.limiter_ceiling_db = cp.limiter_ceiling_db;
+        self.output_gain_db = cp.output_gain_db;
+        self.preset = format!("custom:{}", cp.name);
+        true
+    }
+
+    pub fn delete_custom_preset(&mut self, name: &str) {
+        self.custom_presets.retain(|p| p.name != name);
+        if self.preset == format!("custom:{name}") {
+            self.preset.clear();
         }
     }
 }

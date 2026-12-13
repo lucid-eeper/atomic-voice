@@ -14,7 +14,7 @@
 
 use crate::devices::{self, Backend};
 use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
-use crate::dsp::{db_to_lin, InputStage, ToneChain};
+use crate::dsp::{db_to_lin, InputStage, Smoother, ToneChain};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{AtomicF32, NsMode, Params};
 use anyhow::{Context, Result};
@@ -58,11 +58,15 @@ pub struct EngineConfig {
     pub with_dfn: bool,
 }
 
-#[derive(Default)]
 pub struct Stats {
     pub input_peak: AtomicF32,
+    pub input_rms: AtomicF32,
     pub output_peak: AtomicF32,
+    pub output_rms: AtomicF32,
+    pub gate_gain: AtomicF32,
+    pub deesser_gr_db: AtomicF32,
     pub comp_gr_db: AtomicF32,
+    pub limiter_gr_db: AtomicF32,
     pub cable_underruns: AtomicU64,
     pub cable_dropped: AtomicU64,
     pub monitor_underruns: AtomicU64,
@@ -73,6 +77,33 @@ pub struct Stats {
     pub input_cb_frames: AtomicU64,
     pub cable_cb_frames: AtomicU64,
     pub input_callbacks: AtomicU64,
+    pub stream_error: std::sync::Mutex<Option<String>>,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Stats {
+            input_peak: AtomicF32::zero(),
+            input_rms: AtomicF32::zero(),
+            output_peak: AtomicF32::zero(),
+            output_rms: AtomicF32::zero(),
+            gate_gain: AtomicF32::new(1.0),
+            deesser_gr_db: AtomicF32::zero(),
+            comp_gr_db: AtomicF32::zero(),
+            limiter_gr_db: AtomicF32::zero(),
+            cable_underruns: AtomicU64::new(0),
+            cable_dropped: AtomicU64::new(0),
+            monitor_underruns: AtomicU64::new(0),
+            proc_overruns: AtomicU64::new(0),
+            proc_frame_us_max: AtomicU64::new(0),
+            proc_frame_us_last: AtomicU64::new(0),
+            cable_fill: AtomicU64::new(0),
+            input_cb_frames: AtomicU64::new(0),
+            cable_cb_frames: AtomicU64::new(0),
+            input_callbacks: AtomicU64::new(0),
+            stream_error: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 fn peak_hold(a: &AtomicF32, v: f32) {
@@ -252,6 +283,7 @@ impl Engine {
         let input_state = InputState {
             pre: InputStage::new(sr),
             mon_chain: ToneChain::new(sr, false),
+            mon_gain: Smoother::new(8.0, sr, 1.0),
             params: params.clone(),
             stats: stats.clone(),
             proc_tx,
@@ -335,6 +367,7 @@ fn set_time_critical() {}
 pub(crate) struct InputState {
     pre: InputStage,
     mon_chain: ToneChain,
+    mon_gain: Smoother,
     params: Arc<Params>,
     stats: Arc<Stats>,
     proc_tx: Producer<f32>,
@@ -353,28 +386,32 @@ impl InputState {
         self.pre.update(p);
         let monitor_on = p.monitor_on.load(Ordering::Relaxed);
         let bypass = p.bypass.load(Ordering::Relaxed);
-        let mon_gain = db_to_lin(p.monitor_gain_db.get());
+        self.mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
         if monitor_on {
             self.mon_chain.update(p);
         }
         let mut peak = 0f32;
+        let mut sum_sq = 0f32;
         let mut overrun = 0u64;
         for f in 0..frames {
             let x = sample(f);
             self.rec_raw.push(x);
             peak = peak.max(x.abs());
+            sum_sq += x * x;
             let y = if bypass { x } else { self.pre.process(x) };
             if self.proc_tx.push(y).is_err() {
                 overrun += 1;
             }
+            let mg = self.mon_gain.next();
             if let Some(tx) = self.mon_tx.as_mut() {
                 if monitor_on {
-                    let m = if bypass { x } else { self.mon_chain.process(y) } * mon_gain;
+                    let m = if bypass { x } else { self.mon_chain.process(y) } * mg;
                     let _ = tx.push(m);
                 }
             }
         }
         peak_hold(&self.stats.input_peak, peak);
+        self.stats.input_rms.set((sum_sq / frames.max(1) as f32).sqrt());
         if overrun > 0 {
             self.stats.proc_overruns.fetch_add(overrun, Ordering::Relaxed);
         }
@@ -389,6 +426,7 @@ where
     T: SizedSample + Sample,
     f32: FromSample<T>,
 {
+    let err_stats = st.stats.clone();
     let stream = dev.build_input_stream::<T, _, _>(
         cfg.clone(),
         move |data: &[T], _info| {
@@ -396,7 +434,12 @@ where
             let idx = st.ch_idx;
             st.process_block(data.len() / ch, |f| data[f * ch + idx].to_sample::<f32>());
         },
-        |e| eprintln!("[input] stream error: {e}"),
+        move |e| {
+            eprintln!("[input] stream error: {e}");
+            if let Ok(mut guard) = err_stats.stream_error.lock() {
+                *guard = Some(format!("Mic stream error: {e}"));
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -419,6 +462,8 @@ where
 {
     let channels = cfg.channels as usize;
     let mut primed = false;
+    let cb_stats = stats.clone();
+    let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
         cfg.clone(),
         move |out: &mut [T], _info| {
@@ -433,7 +478,7 @@ where
                     c.commit_all();
                 }
                 if is_cable {
-                    stats.cable_dropped.fetch_add(drop as u64, Ordering::Relaxed);
+                    cb_stats.cable_dropped.fetch_add(drop as u64, Ordering::Relaxed);
                 }
             }
             // Wait until a little cushion is queued before playing (and after any underrun).
@@ -448,6 +493,7 @@ where
                 }
             }
             let mut peak = 0f32;
+            let mut sum_sq = 0f32;
             let mut missing = 0u64;
             for f in 0..frames {
                 let v = match rx.pop() {
@@ -458,6 +504,7 @@ where
                     }
                 };
                 peak = peak.max(v.abs());
+                sum_sq += v * v;
                 let s = T::from_sample(v);
                 for c in 0..channels {
                     out[f * channels + c] = s;
@@ -466,18 +513,25 @@ where
             if missing > 0 {
                 primed = false;
                 if is_cable {
-                    stats.cable_underruns.fetch_add(1, Ordering::Relaxed);
+                    cb_stats.cable_underruns.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    stats.monitor_underruns.fetch_add(1, Ordering::Relaxed);
+                    cb_stats.monitor_underruns.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if is_cable {
-                peak_hold(&stats.output_peak, peak);
-                stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
-                stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
+                peak_hold(&cb_stats.output_peak, peak);
+                cb_stats.output_rms.set((sum_sq / frames.max(1) as f32).sqrt());
+                cb_stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
+                cb_stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
             }
         },
-        move |e| eprintln!("[{}] stream error: {e}", if is_cable { "cable" } else { "monitor" }),
+        move |e| {
+            let label = if is_cable { "cable" } else { "monitor" };
+            eprintln!("[{label}] stream error: {e}");
+            if let Ok(mut guard) = err_stats.stream_error.lock() {
+                *guard = Some(format!("{label} stream error: {e}"));
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -553,7 +607,10 @@ fn processing_thread(
                 let _ = tx.push(s);
                 rec.push(s);
             }
+            stats.gate_gain.set(tone.gate.last_gain);
+            stats.deesser_gr_db.set(tone.deesser.last_gr_db);
             stats.comp_gr_db.set(tone.comp.last_gr_db);
+            stats.limiter_gr_db.set(tone.limiter.last_gr_db);
             let us = t0.elapsed().as_micros() as u64;
             stats.proc_frame_us_last.store(us, Ordering::Relaxed);
             stats.proc_frame_us_max.fetch_max(us, Ordering::Relaxed);

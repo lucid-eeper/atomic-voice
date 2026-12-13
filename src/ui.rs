@@ -48,6 +48,7 @@ pub struct VoiceApp {
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
+    new_preset_name: String,
 }
 
 impl VoiceApp {
@@ -81,6 +82,7 @@ impl VoiceApp {
             last_take: None,
             master_rx: None,
             master_result: None,
+            new_preset_name: String::new(),
             minimize_once: std::env::args().any(|a| a == "--minimized"),
         };
         app.refresh_devices();
@@ -308,7 +310,11 @@ impl eframe::App for VoiceApp {
         }
         self.apply_theme(&ctx);
         self.poll_engine();
-        ctx.request_repaint_after(Duration::from_millis(33));
+        if matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. })
+            || self.master_rx.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
 
         // --- Top bar: name, status, theme --------------------------------
         egui::Panel::top("top").show(ui, |ui| {
@@ -316,6 +322,7 @@ impl eframe::App for VoiceApp {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("Voice").strong());
                 let (dot, txt) = match &self.state {
+                    EngineState::Running { .. } if self.s.muted => (Color32::from_rgb(220, 70, 60), "Muted"),
                     EngineState::Running { .. } => (Color32::from_rgb(60, 180, 100), "Live"),
                     EngineState::Starting { .. } => (Color32::from_rgb(230, 180, 40), "Starting…"),
                     EngineState::Failed(_) => (Color32::from_rgb(220, 70, 60), "Error"),
@@ -348,16 +355,27 @@ impl eframe::App for VoiceApp {
             ui.add_space(4.0);
             match &self.state {
                 EngineState::Running { stats, .. } => {
-                    let mode = self.params.ns_mode();
-                    let in_ms = stats.input_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
-                    let cable_ms = stats.cable_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
-                    let fill_ms = stats.cable_fill.load(Ordering::Relaxed) as f32 / 48.0;
-                    let delay = in_ms + mode.nominal_delay_ms() + fill_ms + cable_ms;
-                    let cpu_ms = stats.proc_frame_us_last.load(Ordering::Relaxed) as f32 / 1000.0;
-                    let glitches = stats.cable_underruns.load(Ordering::Relaxed);
-                    ui.label(format!(
-                        "Voice Mic is live  ·  about {delay:.0} ms to VB-Cable  ·  noise suppression {cpu_ms:.1} ms per 10 ms  ·  {glitches} glitches"
-                    ));
+                    let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
+                    if let Some(err) = stream_err {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(Color32::from_rgb(220, 70, 60), err);
+                            if ui.button("Reconnect").clicked() {
+                                self.start();
+                            }
+                        });
+                    } else {
+                        let mode = self.params.ns_mode();
+                        let in_ms = stats.input_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
+                        let cable_ms = stats.cable_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
+                        let fill_ms = stats.cable_fill.load(Ordering::Relaxed) as f32 / 48.0;
+                        let delay = in_ms + mode.nominal_delay_ms() + fill_ms + cable_ms;
+                        let cpu_ms = stats.proc_frame_us_last.load(Ordering::Relaxed) as f32 / 1000.0;
+                        let glitches = stats.cable_underruns.load(Ordering::Relaxed);
+                        ui.label(format!(
+                            "Voice Mic is {}  ·  about {delay:.0} ms to VB-Cable  ·  noise suppression {cpu_ms:.1} ms per 10 ms  ·  {glitches} glitches",
+                            if self.s.muted { "muted" } else { "live" }
+                        ));
+                    }
                 }
                 EngineState::Failed(e) => {
                     ui.colored_label(Color32::from_rgb(220, 70, 60), e);
@@ -644,10 +662,8 @@ impl VoiceApp {
 
         // --- Meters ----------------------------------------------------------
         if let EngineState::Running { stats, .. } = &self.state {
-            let pin = lin_to_db(stats.input_peak.get());
-            let pout = lin_to_db(stats.output_peak.get());
-            stats.input_peak.set(0.0);
-            stats.output_peak.set(0.0);
+            let pin = lin_to_db(stats.input_peak.swap(0.0));
+            let pout = lin_to_db(stats.output_peak.swap(0.0));
             // Fast rise, slow fall so the bar is readable.
             self.meter_in = if pin > self.meter_in { pin } else { (self.meter_in - 1.5).max(pin) };
             self.meter_out = if pout > self.meter_out { pout } else { (self.meter_out - 1.5).max(pout) };
@@ -710,12 +726,35 @@ impl VoiceApp {
         // --- Presets + simple controls --------------------------------------
         ui.add_space(6.0);
         section(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sound").strong());
                 for (key, name) in [("natural", "Natural"), ("broadcast", "Broadcast"), ("noisy", "Noisy room")] {
                     if ui.selectable_label(self.s.preset == key, name).clicked() {
                         self.s.load_preset(key);
                     }
+                }
+                let custom_names: Vec<String> = self.s.custom_presets.iter().map(|p| p.name.clone()).collect();
+                for name in custom_names {
+                    let active = self.s.preset == format!("custom:{name}");
+                    if ui.selectable_label(active, &name).clicked() {
+                        self.s.load_custom_preset(&name);
+                    }
+                    if ui.small_button("×").on_hover_text("Delete preset").clicked() {
+                        self.s.delete_custom_preset(&name);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_preset_name)
+                        .hint_text("Save current tone as preset…")
+                        .desired_width(180.0),
+                );
+                let can_save = !self.new_preset_name.trim().is_empty();
+                if ui.add_enabled(can_save, egui::Button::new("Save preset")).clicked() {
+                    let name = self.new_preset_name.trim().to_string();
+                    self.s.save_custom_preset(&name);
+                    self.new_preset_name.clear();
                 }
             });
             ui.add(egui::Slider::new(&mut self.s.input_gain_db, -12.0..=24.0).text("Input gain").suffix(" dB"));
@@ -758,7 +797,15 @@ impl VoiceApp {
             } else {
                 ui.weak("Heard before noise suppression, so you hear yourself with only a few ms of delay.");
             }
-            ui.checkbox(&mut self.s.bypass, "Bypass (send the raw mic, to compare)");
+            ui.horizontal(|ui| {
+                let mute_label = if self.s.muted {
+                    RichText::new("Unmute mic").color(Color32::from_rgb(220, 70, 60)).strong()
+                } else {
+                    RichText::new("Mute mic")
+                };
+                if ui.toggle_value(&mut self.s.muted, mute_label).clicked() {}
+                ui.checkbox(&mut self.s.bypass, "Bypass (send the raw mic, to compare)");
+            });
         });
 
         // --- Advanced ----------------------------------------------------------
@@ -780,6 +827,26 @@ impl VoiceApp {
                         self.s.eq_on,
                         egui::Slider::new(&mut self.s.eq_gain_db[i], -12.0..=12.0).text(label).suffix(" dB"),
                     );
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("De-Esser").strong());
+                    ui.checkbox(&mut self.s.deesser_on, "on");
+                });
+                ui.add_enabled(
+                    self.s.deesser_on,
+                    egui::Slider::new(&mut self.s.deesser_threshold_db, -40.0..=-6.0)
+                        .text("Threshold")
+                        .suffix(" dB"),
+                );
+                ui.add_enabled(
+                    self.s.deesser_on,
+                    egui::Slider::new(&mut self.s.deesser_amount_db, -12.0..=0.0)
+                        .text("Max cut")
+                        .suffix(" dB"),
+                );
+                if let EngineState::Running { stats, .. } = &self.state {
+                    ui.weak(format!("De-Esser reduction: {:.1} dB", -stats.deesser_gr_db.get()));
                 }
                 ui.separator();
                 ui.label(RichText::new("Compressor").strong());
