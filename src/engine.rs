@@ -56,6 +56,7 @@ pub struct EngineConfig {
     pub cable_target_ms: f32,
     pub monitor_target_ms: f32,
     pub with_dfn: bool,
+    pub speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
 }
 
 pub struct Stats {
@@ -196,20 +197,26 @@ macro_rules! with_sample_type {
 
 impl Engine {
     pub fn start(cfg: EngineConfig, params: Arc<Params>) -> Result<Engine> {
-        // The mic can come from ASIO; VB-Cable and headphones always go through normal Windows audio.
-        let in_backend = if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend };
-        let host = devices::host(in_backend)?;
         let out_host = devices::host(Backend::Wasapi)?;
         let sr = SAMPLE_RATE as f32;
         let stats = Arc::new(Stats::default());
         let stop = Arc::new(AtomicBool::new(false));
+        let native_asio = cfg!(windows) && cfg.input_mode == InputMode::Asio;
 
         // --- Devices --------------------------------------------------------
-        let in_dev = devices::find(&host, &cfg.input, true)?;
-        let in_sup = devices::pick_config(&in_dev, true)?;
-        let in_cfg = devices::stream_config(&in_sup, cfg.buffer);
-        let in_ch = in_cfg.channels as usize;
-        let ch_idx = cfg.input_channel.saturating_sub(1).min(in_ch - 1);
+        let (in_dev_opt, in_sup_opt, in_cfg_opt, in_name, in_ch) = if native_asio {
+            (None, None, None, cfg.input.clone(), 2usize)
+        } else {
+            let in_backend = if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend };
+            let host = devices::host(in_backend)?;
+            let in_dev = devices::find(&host, &cfg.input, true)?;
+            let in_sup = devices::pick_config(&in_dev, true)?;
+            let in_cfg = devices::stream_config(&in_sup, cfg.buffer);
+            let in_ch = in_cfg.channels as usize;
+            let name = devices::device_name(&in_dev);
+            (Some(in_dev), Some(in_sup), Some(in_cfg), name, in_ch)
+        };
+        let ch_idx = cfg.input_channel.saturating_sub(1).min(in_ch.saturating_sub(1));
         let _ = ch_idx;
 
         let cable_dev = devices::find(&out_host, &cfg.cable, false)?;
@@ -244,6 +251,7 @@ impl Engine {
             let stats = stats.clone();
             let stop = stop.clone();
             let with_dfn = cfg.with_dfn;
+            let speech_tx = cfg.speech_tx.clone();
             thread::Builder::new()
                 .name("voice-processing".into())
                 .spawn(move || {
@@ -258,14 +266,14 @@ impl Engine {
                             return;
                         }
                     };
-                    processing_thread(sr, ns, proc_rx, cable_tx, rec_proc, params, stats, stop)
+                    processing_thread(sr, ns, proc_rx, cable_tx, rec_proc, params, stats, stop, speech_tx)
                 })?
         };
         let (dfn_loaded, dfn_lookahead) = ready_rx
             .recv()
             .context("processing thread stopped while loading models")??;
         let info = EngineInfo {
-            input_name: devices::device_name(&in_dev),
+            input_name: in_name.clone(),
             input_config: String::new(),
             cable_name: devices::device_name(&cable_dev),
             cable_config: describe(&cable_cfg, cable_sup.sample_format()),
@@ -309,13 +317,23 @@ impl Engine {
         #[allow(unused_mut)]
         let mut capture_thread = None;
         #[allow(unused_mut)]
-        let mut input_desc = describe(&in_cfg, in_sup.sample_format());
-        if in_backend == Backend::Wasapi && cfg.input_mode != InputMode::Standard {
+        let mut input_desc = if let (Some(sup), Some(cfg_in)) = (&in_sup_opt, &in_cfg_opt) {
+            describe(cfg_in, sup.sample_format())
+        } else {
+            "ASIO".to_string()
+        };
+        if native_asio {
             #[cfg(windows)]
             {
-                let name = devices::device_name(&in_dev);
+                let (h, desc) = crate::asio_in::spawn(&cfg.input, cfg.buffer, input_state, stop.clone())?;
+                capture_thread = Some(h);
+                input_desc = desc;
+            }
+        } else if cfg.input_mode != InputMode::Standard {
+            #[cfg(windows)]
+            {
                 let (h, desc) =
-                    crate::wasapi_in::spawn(&name, cfg.input_mode, input_state, stop.clone())?;
+                    crate::wasapi_in::spawn(&in_name, cfg.input_mode, input_state, stop.clone())?;
                 capture_thread = Some(h);
                 input_desc = desc;
             }
@@ -324,9 +342,9 @@ impl Engine {
                 let _ = input_state;
                 anyhow::bail!("low-latency and exclusive input modes are Windows-only");
             }
-        } else {
+        } else if let (Some(in_dev), Some(in_sup), Some(in_cfg)) = (&in_dev_opt, &in_sup_opt, &in_cfg_opt) {
             let in_stream = with_sample_type!(in_sup.sample_format(), T => build_input::<T>(
-                &in_dev, &in_cfg, input_state,
+                in_dev, in_cfg, input_state,
             )?);
             streams.push(in_stream);
         }
@@ -382,7 +400,7 @@ pub(crate) struct InputState {
     mon_chain: ToneChain,
     mon_gain: Smoother,
     params: Arc<Params>,
-    stats: Arc<Stats>,
+    pub(crate) stats: Arc<Stats>,
     proc_tx: Producer<f32>,
     mon_tx: Option<Producer<f32>>,
     rec_raw: Tap,
@@ -591,6 +609,7 @@ fn processing_thread(
     params: Arc<Params>,
     stats: Arc<Stats>,
     stop: Arc<AtomicBool>,
+    speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
 ) {
     set_time_critical();
     let mut tone = ToneChain::new(sr, true);
@@ -602,6 +621,10 @@ fn processing_thread(
     let mut frame_in = [0f32; FRAME];
     let mut frame_out = [0f32; FRAME];
     let mut last_mode = params.ns_mode();
+    let mut decim_buf = [0.0f32; 3];
+    let mut decim_i = 0usize;
+    let mut pcm_chunk = [0i16; 480];
+    let mut pcm_i = 0usize;
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -659,6 +682,20 @@ fn processing_thread(
                     ns.process(mode, &frame_in, &mut frame_out, atten);
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
+                        if let Some(stx) = &speech_tx {
+                            decim_buf[decim_i] = pre_spec;
+                            decim_i += 1;
+                            if decim_i >= 3 {
+                                decim_i = 0;
+                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
+                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                                pcm_i += 1;
+                                if pcm_i >= 480 {
+                                    pcm_i = 0;
+                                    let _ = stx.try_send(pcm_chunk);
+                                }
+                            }
+                        }
                         let mut post_spec = pre_spec;
                         for st in active_stages.iter().flatten() {
                             match st {
@@ -694,6 +731,20 @@ fn processing_thread(
                 if !bypass {
                     for s in frame_out[..n].iter_mut() {
                         let pre_spec = *s;
+                        if let Some(stx) = &speech_tx {
+                            decim_buf[decim_i] = pre_spec;
+                            decim_i += 1;
+                            if decim_i >= 3 {
+                                decim_i = 0;
+                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
+                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                                pcm_i += 1;
+                                if pcm_i >= 480 {
+                                    pcm_i = 0;
+                                    let _ = stx.try_send(pcm_chunk);
+                                }
+                            }
+                        }
                         let mut post_spec = pre_spec;
                         for st in active_stages.iter().flatten() {
                             match st {
@@ -725,6 +776,20 @@ fn processing_thread(
                     }
                 } else {
                     for &s in &frame_out[..n] {
+                        if let Some(stx) = &speech_tx {
+                            decim_buf[decim_i] = s;
+                            decim_i += 1;
+                            if decim_i >= 3 {
+                                decim_i = 0;
+                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
+                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                                pcm_i += 1;
+                                if pcm_i >= 480 {
+                                    pcm_i = 0;
+                                    let _ = stx.try_send(pcm_chunk);
+                                }
+                            }
+                        }
                         if spec_pre_ana.push_sample(s) {
                             for b in 0..SPECTRUM_BINS {
                                 peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);

@@ -31,16 +31,17 @@ pub fn host(backend: Backend) -> Result<Host> {
 }
 
 /// True when this build can talk to ASIO drivers.
-pub const ASIO_BUILD: bool = cfg!(all(windows, feature = "asio"));
+pub const ASIO_BUILD: bool = cfg!(windows);
 
-/// Installed ASIO drivers (e.g. "Focusrite USB ASIO"). Empty when ASIO isn't built in.
+/// Installed ASIO drivers (e.g. "Focusrite USB ASIO").
 pub fn asio_drivers() -> Vec<String> {
-    if !ASIO_BUILD {
-        return vec![];
+    #[cfg(windows)]
+    {
+        return crate::asio_in::list_drivers();
     }
-    match host(Backend::Asio) {
-        Ok(h) => names(&h, true),
-        Err(_) => vec![],
+    #[cfg(not(windows))]
+    {
+        vec![]
     }
 }
 

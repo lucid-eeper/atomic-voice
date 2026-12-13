@@ -10,6 +10,7 @@ use crate::params::{NsMode, Params, EQ_BANDS, EQ_FREQS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
+use crate::speech::SpeechRecognizer;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
 use std::collections::VecDeque;
@@ -111,6 +112,12 @@ enum ZenPop {
     Routing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveWire {
+    FromOut(u32),
+    FromIn(u32),
+}
+
 enum EngineState {
     Stopped,
     Starting {
@@ -139,7 +146,8 @@ pub struct VoiceApp {
     studio_mode: StudioMode,
     singing_show_lyrics: bool,
     selected_node_id: u32,
-    wiring_from: Option<u32>,
+    active_wire: Option<ActiveWire>,
+    wire_click_mode: bool,
     spawn_menu_pos: Option<Pos2>,
     zen_pop: Option<ZenPop>,
     anim_t: f32,
@@ -182,13 +190,15 @@ pub struct VoiceApp {
     new_preset_name: String,
     drag_eq_band: Option<usize>,
 
-    // Audiobook / Script Reader
+    // Audiobook / Script Reader + Live Speech Recognizer
+    speech: SpeechRecognizer,
     reader_doc: ReaderDoc,
     reader_follower: VoiceFollower,
     reader_edit_mode: bool,
     reader_edit_buf: String,
     reader_status: Option<(String, bool)>,
     file_pick_rx: Option<Receiver<Option<PathBuf>>>,
+    scroll_to_active_word: bool,
 }
 
 impl VoiceApp {
@@ -203,7 +213,7 @@ impl VoiceApp {
         if s.reader_font_size < 12.0 {
             s.reader_font_size = 18.5;
         }
-        if s.reader_text.trim().is_empty() {
+        if s.reader_text.trim().is_empty() || s.reader_title == "Narration Check — Sample Passage" {
             s.reader_title = reader::DEFAULT_SAMPLE_TITLE.to_string();
             s.reader_text = reader::DEFAULT_SAMPLE_TEXT.to_string();
             s.reader_word_idx = 0;
@@ -217,7 +227,9 @@ impl VoiceApp {
         let params = Arc::new(Params::default());
         s.apply_to(&params);
 
+        let speech = SpeechRecognizer::start();
         let reader_doc = ReaderDoc::from_text(s.reader_title.clone(), s.reader_text.clone());
+        speech.update_script_vocabulary(&reader_doc.vocabulary_words());
         let mut reader_follower = VoiceFollower::default();
         reader_follower.jump_to(&reader_doc, s.reader_word_idx);
 
@@ -233,7 +245,8 @@ impl VoiceApp {
             studio_mode: StudioMode::Audiobook,
             singing_show_lyrics: false,
             selected_node_id: 3,
-            wiring_from: None,
+            active_wire: None,
+            wire_click_mode: false,
             spawn_menu_pos: None,
             zen_pop: None,
             anim_t: 0.0,
@@ -259,7 +272,7 @@ impl VoiceApp {
             spectrogram: VecDeque::from(vec![[0.0; SPECTRUM_BINS]; 36]),
             eq_expanded: false,
             eq_show_waterfall: true,
-            snap_grid: true,
+            snap_grid: false,
             session_takes: Vec::new(),
             selected_take: None,
             start_with_windows: crate::startup::is_enabled(),
@@ -269,12 +282,14 @@ impl VoiceApp {
             master_result: None,
             new_preset_name: String::new(),
             drag_eq_band: None,
+            speech,
             reader_doc,
             reader_follower,
             reader_edit_mode: false,
             reader_edit_buf: String::new(),
             reader_status: None,
             file_pick_rx: None,
+            scroll_to_active_word: false,
         };
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
@@ -289,8 +304,10 @@ impl VoiceApp {
         self.s.reader_path = path;
         self.s.reader_word_idx = 0;
         self.reader_doc = ReaderDoc::from_text(title, text);
+        self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, 0);
         self.reader_edit_mode = false;
+        self.scroll_to_active_word = true;
         self.reader_status = Some((
             format!(
                 "Loaded {} ({} words · {} pages)",
@@ -394,6 +411,7 @@ impl VoiceApp {
             cable_target_ms: 3.0,
             monitor_target_ms: 1.0,
             with_dfn: true,
+            speech_tx: Some(self.speech.audio_sender()),
         };
         let params = self.params.clone();
         let (tx, rx) = bounded(1);
@@ -1169,23 +1187,21 @@ impl eframe::App for VoiceApp {
             }
             self.wave_history.push_back((in_norm, out_norm));
 
-            // Advance Audiobook / Lyrics voice-follow cursor from speech formant band (300 Hz..3.5 kHz)
-            let formant_db = self.spec_pre_db[14..34]
-                .iter()
-                .copied()
-                .fold(-90.0f32, f32::max);
+            // Poll offline Windows spoken-word recognizer and align against the active book/script
             let follower_active = self.s.reader_follow_voice
                 && !self.reader_edit_mode
                 && self.page == AppPage::Studio
                 && (self.studio_mode == StudioMode::Audiobook || self.singing_show_lyrics);
-            self.reader_follower.step(
-                &self.reader_doc,
-                dt,
-                self.meter_in,
-                formant_db,
-                self.s.reader_wpm,
-                follower_active,
-            );
+            self.reader_follower.tick(dt, self.meter_in);
+            for ev in self.speech.poll() {
+                if follower_active
+                    && self
+                        .reader_follower
+                        .ingest_speech(&self.reader_doc, ev.utterance_id, ev.is_final, &ev.text)
+                {
+                    self.scroll_to_active_word = true;
+                }
+            }
             self.s.reader_word_idx = self.reader_follower.cursor;
         } else {
             self.meter_in = -90.0;
@@ -1205,6 +1221,14 @@ impl eframe::App for VoiceApp {
                 self.spec_post_db[b] = (self.spec_post_db[b] - 2.5).max(-72.0);
             }
             self.reader_follower.speaking = false;
+            let _ = self.speech.poll();
+        }
+
+        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer
+        if let EngineState::Running { devices, .. } = &self.state {
+            if *devices != self.device_choice() && self.devices_ready() {
+                self.start();
+            }
         }
 
         // --- Zero-Jitter Frameless Top Bar -----------------------------------
@@ -1528,24 +1552,12 @@ impl VoiceApp {
         for w in &self.s.graph_wires {
             let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
-            if nb.kind == BlueprintKind::Studio {
-                continue;
-            }
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let p0 = Pos2::new(ra.right(), ra.center().y);
-            let p3 = Pos2::new(rb.left(), rb.center().y);
-            let mx = (p0.x + p3.x) * 0.5;
-            let p1 = Pos2::new(mx, p0.y);
-            let p2 = Pos2::new(mx, p3.y);
-            for s in 1..=15 {
-                let t = s as f32 / 16.0;
-                let u = 1.0 - t;
-                let cur = Pos2::new(
-                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
-                );
-                if cur.distance(pt) < 22.0 {
+            let pts = ue5_bezier_points(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
+            for s in 1..=28 {
+                let cur = eval_bezier(pts, s as f32 / 28.0);
+                if cur.distance(pt) < 12.0 {
                     return Some(*w);
                 }
             }
@@ -1572,28 +1584,7 @@ impl VoiceApp {
         self.spawn_menu_pos = None;
     }
 
-    fn insert_after_selected(&mut self, kind: BlueprintKind) {
-        if kind == BlueprintKind::Studio {
-            self.spawn_node(kind, 0.82, 0.68, None);
-            return;
-        }
-        let anchor_id = self.selected_node_id;
-        let anchor = self.s.graph_nodes.iter().find(|n| n.id == anchor_id).cloned();
-        let (nx, ny, splice) = if let Some(a) = anchor {
-            let outgoing = self
-                .s
-                .graph_wires
-                .iter()
-                .find(|w| w.from == a.id)
-                .copied();
-            ((a.x + 0.14).clamp(0.04, 0.88), a.y, outgoing)
-        } else {
-            (0.45, 0.35, None)
-        };
-        self.spawn_node(kind, nx, ny, splice);
-    }
-
-    fn delete_node(&mut self, id: u32) {
+    fn delete_node(&mut self, id: u32, heal_chain: bool) {
         let deletable = self
             .s
             .graph_nodes
@@ -1603,15 +1594,16 @@ impl VoiceApp {
         if !deletable {
             return;
         }
-        // Auto-heal linear bypass A -> id -> B becomes A -> B
         let incoming = self.s.graph_wires.iter().find(|w| w.to == id).map(|w| w.from);
         let outgoing: Vec<u32> = self.s.graph_wires.iter().filter(|w| w.from == id).map(|w| w.to).collect();
         self.s.graph_nodes.retain(|n| n.id != id);
         self.s.graph_wires.retain(|w| w.from != id && w.to != id);
-        if let Some(prev) = incoming {
-            for nxt in outgoing {
-                if !self.would_create_cycle(prev, nxt) && !self.s.graph_wires.iter().any(|w| w.to == nxt) {
-                    self.s.graph_wires.push(BlueprintWire { from: prev, to: nxt });
+        if heal_chain {
+            if let Some(prev) = incoming {
+                for nxt in outgoing {
+                    if !self.would_create_cycle(prev, nxt) && !self.s.graph_wires.iter().any(|w| w.to == nxt) {
+                        self.s.graph_wires.push(BlueprintWire { from: prev, to: nxt });
+                    }
                 }
             }
         }
@@ -1729,16 +1721,50 @@ impl VoiceApp {
 
         let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
         let canvas_rect = snap_rect(raw_canvas_rect);
+        let pointer_pos = ui.ctx().pointer_latest_pos();
+        let pointer_released = ui.input(|i| i.pointer.any_released());
+        let pointer_clicked = ui.input(|i| i.pointer.primary_clicked());
+        let shift_held = ui.input(|i| i.modifiers.shift);
+        let alt_held = ui.input(|i| i.modifiers.alt);
+
+        let card_w = 158.0;
+        let card_h = 72.0;
+        let node_rect = |x: f32, y: f32| -> Rect {
+            let px = (canvas_rect.left() + x * (canvas_rect.width() - card_w - 24.0) + 12.0).round();
+            let py = (canvas_rect.top() + y * (canvas_rect.height() - card_h - 24.0) + 12.0).round();
+            Rect::from_min_size(Pos2::new(px, py), egui::vec2(card_w, card_h))
+        };
+
+        let hovered_wire = if self.active_wire.is_none() {
+            pointer_pos.and_then(|pt| {
+                let over_node = self.s.graph_nodes.iter().any(|n| node_rect(n.x, n.y).expand(12.0).contains(pt));
+                if over_node { None } else { self.wire_near_point(pt, &node_rect) }
+            })
+        } else {
+            None
+        };
+
         if canvas_resp.secondary_clicked() {
             self.spawn_menu_pos = canvas_resp.interact_pointer_pos();
+            self.active_wire = None;
+            self.wire_click_mode = false;
         }
         if canvas_resp.clicked() {
             self.spawn_menu_pos = None;
+            if let Some(hw) = hovered_wire {
+                if alt_held {
+                    self.s.graph_wires.retain(|w| *w != hw);
+                }
+            }
+            if self.wire_click_mode {
+                self.active_wire = None;
+                self.wire_click_mode = false;
+            }
         }
         if !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         {
-            self.delete_node(self.selected_node_id);
+            self.delete_node(self.selected_node_id, shift_held);
         }
 
         let p = ui.painter();
@@ -1746,91 +1772,105 @@ impl VoiceApp {
         p.rect_stroke(canvas_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
         draw_cad_dots(p, canvas_rect, pal);
 
-        let card_w = 146.0;
-        let card_h = 64.0;
-        let node_rect = |x: f32, y: f32| -> Rect {
-            let px = (canvas_rect.left() + x * (canvas_rect.width() - card_w - 24.0) + 12.0).round();
-            let py = (canvas_rect.top() + y * (canvas_rect.height() - card_h - 24.0) + 12.0).round();
-            Rect::from_min_size(Pos2::new(px, py), egui::vec2(card_w, card_h))
-        };
-
         let active_path = self.active_path_ids();
         let running = matches!(self.state, EngineState::Running { .. });
-        let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 3.0;
+        let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 2.5;
+        let shadow_col = if pal.dark { Color32::from_black_alpha(185) } else { Color32::from_black_alpha(60) };
 
-        // Draw existing wires
+        // Draw UE5-style Bezier wires (under-shadow casing + directional arrowheads + 3 signal beads)
         for (w_idx, w) in self.s.graph_wires.iter().enumerate() {
             let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let p0 = Pos2::new(ra.right(), ra.center().y);
-            let p3 = Pos2::new(rb.left(), rb.center().y);
-            let mx = (p0.x + p3.x) * 0.5;
-            let p1 = Pos2::new(mx, p0.y);
-            let p2 = Pos2::new(mx, p3.y);
+            let pts = ue5_bezier_points(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
 
+            let is_hovered = hovered_wire == Some(*w);
+            let is_sel_in = w.to == self.selected_node_id;
+            let is_sel_out = w.from == self.selected_node_id;
             let on_active_path = active_path.contains(&w.from) && (active_path.contains(&w.to) || nb.kind == BlueprintKind::Studio);
-            let wire_col = if on_active_path && !self.s.muted {
-                pal.ink.linear_multiply(0.85)
+
+            let (wire_col, stroke_w) = if is_hovered {
+                (pal.accent, 3.4)
+            } else if is_sel_in {
+                (pal.ok, 3.0)
+            } else if is_sel_out {
+                (pal.accent, 3.0)
+            } else if on_active_path && !self.s.muted {
+                (pal.ink.linear_multiply(0.9), 2.4)
             } else {
-                pal.border
+                (pal.border, 1.8)
             };
-            let mut prev = p0;
-            for s in 1..=16 {
-                let t = s as f32 / 16.0;
-                let u = 1.0 - t;
-                let cur = Pos2::new(
-                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
-                );
-                p.line_segment([prev, cur], Stroke::new(1.5, wire_col));
+
+            let mut prev = pts[0];
+            for s in 1..=32 {
+                let cur = eval_bezier(pts, s as f32 / 32.0);
+                p.line_segment([prev, cur], Stroke::new(stroke_w + 2.6, shadow_col));
                 prev = cur;
             }
-            if running && on_active_path && !self.s.muted {
-                let t = (self.anim_t * 0.45 + w_idx as f32 * 0.19) % 1.0;
-                let u = 1.0 - t;
-                let pt = Pos2::new(
-                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
-                );
-                p.circle_filled(pt, pulse_r, pal.accent);
+            prev = pts[0];
+            for s in 1..=32 {
+                let cur = eval_bezier(pts, s as f32 / 32.0);
+                if on_active_path || is_sel_in || is_sel_out || is_hovered || s % 2 == 1 {
+                    p.line_segment([prev, cur], Stroke::new(stroke_w, wire_col));
+                }
+                prev = cur;
             }
-        }
 
-        // Draw live drag-wiring preview
-        if let Some(from_id) = self.wiring_from {
-            if let (Some(na), Some(ptr)) = (
-                self.s.graph_nodes.iter().find(|n| n.id == from_id),
-                ui.ctx().pointer_latest_pos(),
-            ) {
-                let ra = node_rect(na.x, na.y);
-                let p0 = Pos2::new(ra.right(), ra.center().y);
-                let mx = (p0.x + ptr.x) * 0.5;
-                let p1 = Pos2::new(mx, p0.y);
-                let p2 = Pos2::new(mx, ptr.y);
-                let mut prev = p0;
-                for s in 1..=16 {
-                    let t = s as f32 / 16.0;
-                    let u = 1.0 - t;
-                    let cur = Pos2::new(
-                        u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * ptr.x,
-                        u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * ptr.y,
-                    );
-                    p.line_segment([prev, cur], Stroke::new(2.0, pal.accent));
-                    prev = cur;
+            // Directional arrowheads at midpoint (t = 0.52) and pin entry (t = 0.96)
+            let mid_pt = eval_bezier(pts, 0.52);
+            let mid_dir = eval_bezier_tangent(pts, 0.52);
+            draw_arrowhead(p, mid_pt, mid_dir, 6.5, wire_col);
+            let end_pt = eval_bezier(pts, 0.95);
+            let end_dir = eval_bezier_tangent(pts, 0.95);
+            draw_arrowhead(p, end_pt, end_dir, 5.0, wire_col);
+
+            if running && on_active_path && !self.s.muted {
+                for bead in 0..3 {
+                    let t = (self.anim_t * 0.42 + w_idx as f32 * 0.17 + bead as f32 * 0.333) % 1.0;
+                    let pt = eval_bezier(pts, t);
+                    p.circle_filled(pt, pulse_r, pal.accent);
                 }
             }
         }
 
-        // Render Nodes + Pins + Embedded Live Telemetry
+        // Draw live drag/click wiring preview
+        if let Some(aw) = self.active_wire {
+            if let Some(ptr) = pointer_pos {
+                let (p0, p3) = match aw {
+                    ActiveWire::FromOut(id) => {
+                        let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == id) else { return; };
+                        let ra = node_rect(na.x, na.y);
+                        (Pos2::new(ra.right(), ra.center().y), ptr)
+                    }
+                    ActiveWire::FromIn(id) => {
+                        let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == id) else { return; };
+                        let rb = node_rect(nb.x, nb.y);
+                        (ptr, Pos2::new(rb.left(), rb.center().y))
+                    }
+                };
+                let pts = ue5_bezier_points(p0, p3);
+                let mut prev = pts[0];
+                for s in 1..=28 {
+                    let cur = eval_bezier(pts, s as f32 / 28.0);
+                    p.line_segment([prev, cur], Stroke::new(5.0, shadow_col));
+                    p.line_segment([prev, cur], Stroke::new(2.5, pal.accent));
+                    prev = cur;
+                }
+                draw_arrowhead(p, eval_bezier(pts, 0.55), eval_bezier_tangent(pts, 0.55), 6.5, pal.accent);
+            }
+        }
+
+        // Paint Node Visuals first, then register interactive hitboxes in strict Z-order:
+        // 1) Node body (shrunk horizontally so pins stay clear)
+        // 2) Delete × button
+        // 3) Input & Output pins (highest Z-order — never stolen by node drag!)
         let mut to_delete: Option<u32> = None;
         let mut connect_pair: Option<(u32, u32)> = None;
         let mut unlink_in: Option<u32> = None;
         let mut unlink_out: Option<u32> = None;
-        let pointer_released = ui.input(|i| i.pointer.any_released());
-        let pointer_pos = ui.ctx().pointer_latest_pos();
-        let shift_held = ui.input(|i| i.modifiers.shift);
+        let mut new_wire_start: Option<(ActiveWire, bool)> = None;
+        let mut finish_wire = false;
 
         let nodes_snapshot = self.s.graph_nodes.clone();
         for (idx, n) in nodes_snapshot.iter().enumerate() {
@@ -1845,84 +1885,27 @@ impl VoiceApp {
 
             let in_pin_pos = Pos2::new(rect.left(), rect.center().y);
             let out_pin_pos = Pos2::new(rect.right(), rect.center().y);
+            let in_wired = self.s.graph_wires.iter().any(|w| w.to == n.id);
+            let out_wired = self.s.graph_wires.iter().any(|w| w.from == n.id);
 
-            if has_out {
-                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(16.0, 16.0));
-                let out_resp = ui.interact(out_rect, ui.scope_id().with(("out_pin", n.id)), egui::Sense::click_and_drag());
-                if out_resp.drag_started() {
-                    self.wiring_from = Some(n.id);
+            let (can_drop_here, would_cycle) = match self.active_wire {
+                Some(ActiveWire::FromOut(f)) if has_in && f != n.id => {
+                    let cyc = self.would_create_cycle(f, n.id);
+                    (!cyc, cyc)
                 }
-                if out_resp.secondary_clicked() {
-                    unlink_out = Some(n.id);
+                Some(ActiveWire::FromIn(t)) if has_out && t != n.id => {
+                    let cyc = self.would_create_cycle(n.id, t);
+                    (!cyc, cyc)
                 }
-            }
-            if has_in {
-                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(16.0, 16.0));
-                let in_resp = ui.interact(in_rect, ui.scope_id().with(("in_pin", n.id)), egui::Sense::click());
-                if in_resp.secondary_clicked() {
-                    unlink_in = Some(n.id);
-                }
-            }
+                _ => (false, false),
+            };
+            let pointer_inside = pointer_pos.is_some_and(|pos| rect.expand(10.0).contains(pos));
 
-            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 18.0, rect.top() + 4.0), egui::vec2(14.0, 14.0));
-            if can_delete {
-                let del_resp = ui.interact(del_rect, ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
-                if del_resp.clicked() {
-                    to_delete = Some(n.id);
-                }
-            }
-
-            let resp = ui.interact(rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
-            if resp.dragged() && self.wiring_from.is_none() {
-                let d = resp.drag_delta();
-                let dx = d.x / (canvas_rect.width() - card_w - 24.0).max(1.0);
-                let dy = d.y / (canvas_rect.height() - card_h - 24.0).max(1.0);
-                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
-                    node.x = (node.x + dx).clamp(0.0, 1.0);
-                    node.y = (node.y + dy).clamp(0.0, 1.0);
-                }
-            }
-            if resp.drag_stopped() && self.wiring_from.is_none() && self.snap_grid && !shift_held {
-                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
-                    node.x = (node.x * 50.0).round() / 50.0;
-                    node.y = (node.y * 50.0).round() / 50.0;
-                }
-            }
-            if resp.clicked() {
-                if n.kind == BlueprintKind::Studio {
-                    self.page = AppPage::Studio;
-                } else {
-                    self.selected_node_id = n.id;
-                }
-            }
-            if resp.double_clicked() {
-                match n.kind {
-                    BlueprintKind::Hpf => self.s.lowcut_on = !self.s.lowcut_on,
-                    BlueprintKind::Gate => self.s.gate_on = !self.s.gate_on,
-                    BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
-                    BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
-                    BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
-                    BlueprintKind::Output => self.s.muted = !self.s.muted,
-                    _ => {}
-                }
-            }
-
-            let wire_hover_valid = self.wiring_from.is_some_and(|f| has_in && f != n.id && !self.would_create_cycle(f, n.id));
-            let wire_hover_cycle = self.wiring_from.is_some_and(|f| has_in && f != n.id && self.would_create_cycle(f, n.id));
-            let pointer_inside = pointer_pos.is_some_and(|pos| rect.expand(8.0).contains(pos));
-
-            if pointer_released {
-                if let (Some(from_id), Some(pos)) = (self.wiring_from, pointer_pos) {
-                    if has_in && from_id != n.id && rect.expand(8.0).contains(pos) {
-                        connect_pair = Some((from_id, n.id));
-                    }
-                }
-            }
-
+            // Paint UE5-style Node Card
             let fill = if sel { pal.surface } else { pal.bg };
-            let border = if pointer_inside && wire_hover_cycle {
+            let border = if pointer_inside && would_cycle {
                 pal.accent
-            } else if pointer_inside && wire_hover_valid {
+            } else if pointer_inside && can_drop_here {
                 pal.ok
             } else if sel || n.kind == BlueprintKind::Studio {
                 pal.accent
@@ -1933,12 +1916,11 @@ impl VoiceApp {
             };
             p.rect_filled(rect, 0.0, fill);
             p.rect_stroke(rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.5 }, border), egui::StrokeKind::Inside);
-            p.rect_filled(
-                Rect::from_min_size(rect.min, egui::vec2(card_w, 3.0)),
-                0.0,
-                if on_path && active { pal.accent } else if active { pal.ok } else { pal.border },
-            );
 
+            // Colored UE5 Category Header Bar (19px)
+            let hdr_rect = Rect::from_min_size(rect.min, egui::vec2(card_w, 19.0));
+            let hdr_col = node_header_color(n.kind, active, pal);
+            p.rect_filled(hdr_rect, 0.0, hdr_col);
             let title_lbl = if let Some(ord) = path_order {
                 if n.kind.as_stage().is_some() {
                     format!("#{ord} {title}")
@@ -1949,43 +1931,43 @@ impl VoiceApp {
                 title.to_string()
             };
             p.text(
-                Pos2::new(rect.left() + 8.0, rect.top() + 16.0),
+                Pos2::new(hdr_rect.left() + 7.0, hdr_rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 title_lbl,
-                egui::FontId::monospace(10.0),
-                if on_path || active { pal.ink } else { pal.muted },
-            );
-            p.text(
-                Pos2::new(rect.left() + 8.0, rect.top() + 34.0),
-                egui::Align2::LEFT_CENTER,
-                if active { val.as_str() } else { "BYPASSED" },
                 egui::FontId::monospace(9.5),
-                if active { pal.accent } else { pal.muted },
+                Color32::WHITE,
             );
 
-            // Live miniature telemetry bar / curve inside each node card
+            // Pin labels inside card body + main parameter value
+            if has_in {
+                p.text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, "IN", egui::FontId::monospace(8.5), pal.muted);
+            }
+            if has_out {
+                p.text(Pos2::new(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, "OUT", egui::FontId::monospace(8.5), pal.muted);
+            }
+            p.text(
+                Pos2::new(rect.center().x, rect.center().y + 1.0),
+                egui::Align2::CENTER_CENTER,
+                if active { val.as_str() } else { "BYPASSED" },
+                egui::FontId::monospace(9.5),
+                if active { pal.ink } else { pal.muted },
+            );
+
+            // Bottom live telemetry strip
             let bar_rect = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 12.0),
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 11.0),
                 Pos2::new(rect.right() - 8.0, rect.bottom() - 5.0),
             );
             match n.kind {
                 BlueprintKind::Input => {
                     let lvl = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
                     p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    p.rect_filled(
-                        Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())),
-                        0.0,
-                        pal.ok,
-                    );
+                    p.rect_filled(Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())), 0.0, pal.ok);
                 }
                 BlueprintKind::Output => {
                     let lvl = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
                     p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    p.rect_filled(
-                        Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())),
-                        0.0,
-                        if self.s.muted { pal.border } else { pal.ink },
-                    );
+                    p.rect_filled(Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())), 0.0, if self.s.muted { pal.border } else { pal.ink });
                 }
                 BlueprintKind::Gate => {
                     p.rect_filled(bar_rect, 0.0, pal.recessed);
@@ -2007,28 +1989,18 @@ impl VoiceApp {
                     p.rect_filled(bar_rect, 0.0, pal.recessed);
                     if gr_n > 0.01 {
                         let w = bar_rect.width() * gr_n;
-                        p.rect_filled(
-                            Rect::from_min_size(Pos2::new(bar_rect.right() - w, bar_rect.top()), egui::vec2(w, bar_rect.height())),
-                            0.0,
-                            pal.accent,
-                        );
+                        p.rect_filled(Rect::from_min_size(Pos2::new(bar_rect.right() - w, bar_rect.top()), egui::vec2(w, bar_rect.height())), 0.0, pal.accent);
                     }
                 }
                 BlueprintKind::Eq => {
-                    let mini = Rect::from_min_max(
-                        Pos2::new(rect.left() + 8.0, rect.bottom() - 18.0),
-                        Pos2::new(rect.right() - 8.0, rect.bottom() - 4.0),
-                    );
+                    let mini = Rect::from_min_max(Pos2::new(rect.left() + 8.0, rect.bottom() - 16.0), Pos2::new(rect.right() - 8.0, rect.bottom() - 4.0));
                     p.rect_filled(mini, 0.0, pal.recessed);
                     let mut prev = None;
                     for s in 0..16 {
                         let nx = s as f32 / 15.0;
                         let freq = norm_x_to_freq(nx);
                         let db = composite_eq_response_db(48_000.0, false, 80.0, self.s.eq_on, &self.s.eq_gain_db, false, 0.0, freq);
-                        let pt = Pos2::new(
-                            mini.left() + nx * mini.width(),
-                            (mini.center().y - (db / 14.0) * (mini.height() * 0.45)).clamp(mini.top() + 1.0, mini.bottom() - 1.0),
-                        );
+                        let pt = Pos2::new(mini.left() + nx * mini.width(), (mini.center().y - (db / 14.0) * (mini.height() * 0.45)).clamp(mini.top() + 1.0, mini.bottom() - 1.0));
                         if let Some(pr) = prev {
                             p.line_segment([pr, pt], Stroke::new(1.2, if self.s.eq_on { pal.accent } else { pal.muted }));
                         }
@@ -2038,37 +2010,161 @@ impl VoiceApp {
                 _ => {}
             }
 
-            if can_delete {
-                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace(11.0), pal.muted);
+            // 1) Node body hitbox (shrunk left/right by 11px so pins are completely unobstructed)
+            let body_rect = rect.shrink2(egui::vec2(11.0, 0.0));
+            let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
+            if resp.dragged() && self.active_wire.is_none() {
+                let d = resp.drag_delta();
+                let dx = d.x / (canvas_rect.width() - card_w - 24.0).max(1.0);
+                let dy = d.y / (canvas_rect.height() - card_h - 24.0).max(1.0);
+                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
+                    node.x = (node.x + dx).clamp(0.0, 1.0);
+                    node.y = (node.y + dy).clamp(0.0, 1.0);
+                }
+            }
+            if resp.drag_stopped() && self.active_wire.is_none() && self.snap_grid && !shift_held {
+                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
+                    node.x = (node.x * 50.0).round() / 50.0;
+                    node.y = (node.y * 50.0).round() / 50.0;
+                }
+            }
+            if resp.clicked() {
+                if let Some(aw) = self.active_wire {
+                    if can_drop_here {
+                        match aw {
+                            ActiveWire::FromOut(f) => connect_pair = Some((f, n.id)),
+                            ActiveWire::FromIn(t) => connect_pair = Some((n.id, t)),
+                        }
+                        finish_wire = true;
+                    }
+                } else if n.kind == BlueprintKind::Studio {
+                    self.page = AppPage::Studio;
+                } else {
+                    self.selected_node_id = n.id;
+                }
+            }
+            if resp.double_clicked() {
+                match n.kind {
+                    BlueprintKind::Hpf => self.s.lowcut_on = !self.s.lowcut_on,
+                    BlueprintKind::Gate => self.s.gate_on = !self.s.gate_on,
+                    BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
+                    BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
+                    BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
+                    BlueprintKind::Output => self.s.muted = !self.s.muted,
+                    _ => {}
+                }
             }
 
-            if has_in {
-                let pin_r = if wire_hover_valid && pointer_inside { 7.5 } else { 5.0 };
-                p.circle_filled(in_pin_pos, pin_r, pal.bg);
-                p.circle_stroke(
-                    in_pin_pos,
-                    pin_r,
-                    Stroke::new(
-                        1.5,
-                        if pointer_inside && wire_hover_cycle {
-                            pal.accent
-                        } else if wire_hover_valid {
-                            pal.ok
-                        } else if on_path {
-                            pal.accent
-                        } else {
-                            pal.ink
-                        },
-                    ),
-                );
+            // 2) Delete × hitbox (AFTER body_rect so it wins Z-order)
+            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 21.0, rect.top() + 2.0), egui::vec2(18.0, 16.0));
+            if can_delete {
+                let del_resp = ui.interact(del_rect, ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
+                if del_resp.hovered() {
+                    p.rect_filled(del_rect, 0.0, pal.accent);
+                }
+                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace(11.5), Color32::WHITE);
+                if del_resp.clicked() {
+                    to_delete = Some(n.id);
+                }
             }
+
+            // 3) Input & Output Wedge Pins (HIGHEST Z-order — drag OR click-to-wire!)
+            if has_in {
+                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(24.0, 24.0));
+                let in_resp = ui.interact(in_rect, ui.scope_id().with(("in_pin", n.id)), egui::Sense::click_and_drag());
+                let hot = in_resp.hovered() || (can_drop_here && pointer_inside);
+                if in_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if in_resp.drag_started() {
+                    new_wire_start = Some((ActiveWire::FromIn(n.id), false));
+                }
+                if in_resp.clicked() {
+                    if let Some(ActiveWire::FromOut(f)) = self.active_wire {
+                        if f != n.id && !self.would_create_cycle(f, n.id) {
+                            connect_pair = Some((f, n.id));
+                            finish_wire = true;
+                        }
+                    } else if alt_held {
+                        unlink_in = Some(n.id);
+                    } else {
+                        new_wire_start = Some((ActiveWire::FromIn(n.id), true));
+                    }
+                }
+                if in_resp.secondary_clicked() {
+                    unlink_in = Some(n.id);
+                }
+                let pin_col = if pointer_inside && would_cycle {
+                    pal.accent
+                } else if hot || (self.active_wire == Some(ActiveWire::FromIn(n.id))) {
+                    pal.ok
+                } else if on_path || in_wired {
+                    pal.accent
+                } else {
+                    pal.ink
+                };
+                draw_ue5_exec_pin(p, in_pin_pos, if hot { 8.0 } else { 6.5 }, in_wired, pin_col, pal.bg);
+            }
+
             if has_out {
-                p.circle_filled(out_pin_pos, 5.0, if on_path { pal.accent } else { pal.ink });
+                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(24.0, 24.0));
+                let out_resp = ui.interact(out_rect, ui.scope_id().with(("out_pin", n.id)), egui::Sense::click_and_drag());
+                let hot = out_resp.hovered() || (can_drop_here && pointer_inside);
+                if out_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if out_resp.drag_started() {
+                    new_wire_start = Some((ActiveWire::FromOut(n.id), false));
+                }
+                if out_resp.clicked() {
+                    if let Some(ActiveWire::FromIn(t)) = self.active_wire {
+                        if t != n.id && !self.would_create_cycle(n.id, t) {
+                            connect_pair = Some((n.id, t));
+                            finish_wire = true;
+                        }
+                    } else if alt_held {
+                        unlink_out = Some(n.id);
+                    } else {
+                        new_wire_start = Some((ActiveWire::FromOut(n.id), true));
+                    }
+                }
+                if out_resp.secondary_clicked() {
+                    unlink_out = Some(n.id);
+                }
+                let pin_col = if pointer_inside && would_cycle {
+                    pal.accent
+                } else if hot || (self.active_wire == Some(ActiveWire::FromOut(n.id))) {
+                    pal.ok
+                } else if on_path || out_wired {
+                    pal.accent
+                } else {
+                    pal.ink
+                };
+                draw_ue5_exec_pin(p, out_pin_pos, if hot { 8.0 } else { 6.5 }, out_wired, pin_col, pal.bg);
+            }
+
+            // Drag-release drop onto pin or node card
+            if pointer_released && !self.wire_click_mode {
+                if let Some(pos) = pointer_pos {
+                    match self.active_wire {
+                        Some(ActiveWire::FromOut(f)) if has_in && f != n.id && rect.expand(10.0).contains(pos) => {
+                            connect_pair = Some((f, n.id));
+                        }
+                        Some(ActiveWire::FromIn(t)) if has_out && t != n.id && rect.expand(10.0).contains(pos) => {
+                            connect_pair = Some((n.id, t));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
 
-        if pointer_released {
-            self.wiring_from = None;
+        if let Some((aw, click_mode)) = new_wire_start {
+            self.active_wire = Some(aw);
+            self.wire_click_mode = click_mode;
+        } else if finish_wire || (pointer_released && !self.wire_click_mode) || (pointer_clicked && self.wire_click_mode && connect_pair.is_none()) {
+            self.active_wire = None;
+            self.wire_click_mode = false;
         }
         if let Some((f, t)) = connect_pair {
             self.add_wire(f, t);
@@ -2080,7 +2176,7 @@ impl VoiceApp {
             self.s.graph_wires.retain(|w| w.from != id);
         }
         if let Some(id) = to_delete {
-            self.delete_node(id);
+            self.delete_node(id, shift_held);
         }
 
         // Canvas Overlay Toolbar
@@ -2088,7 +2184,7 @@ impl VoiceApp {
             .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new("DRAG PINS TO WIRE · RIGHT-CLICK CANVAS TO SPAWN/SPLICE · DEL AUTO-HEALS CHAIN")
+                    RichText::new("DRAG OR CLICK PINS TO WIRE · ALT+CLICK WIRE TO CUT · RIGHT-CLICK CANVAS TO SPAWN · ×/DEL TO DELETE")
                         .monospace()
                         .size(9.5)
                         .color(pal.muted),
@@ -2105,7 +2201,10 @@ impl VoiceApp {
                         self.auto_align_graph();
                     }
                     if ink_button_w(ui, pal, "+ ADD NODE", true, true, 90.0, 22.0) {
-                        self.spawn_menu_pos = Some(canvas_rect.center());
+                        let k = self.s.graph_nodes.len();
+                        let fx = canvas_rect.left() + canvas_rect.width() * (0.22 + (k % 5) as f32 * 0.12);
+                        let fy = canvas_rect.top() + canvas_rect.height() * (0.30 + (k % 3) as f32 * 0.14);
+                        self.spawn_menu_pos = Some(Pos2::new(fx, fy));
                     }
                     if ink_button_w(ui, pal, "RESET", false, true, 60.0, 22.0) {
                         let (n, w) = Settings::default_graph();
@@ -2115,26 +2214,30 @@ impl VoiceApp {
                 });
             });
 
-        // Blueprint Spawn Menu (Right-click auto-splices onto nearby wire, or + INSERT)
+        // Blueprint Spawn Menu (spawns at exact right-click position, or cuts/splices if clicked on wire)
         if let Some(pos) = self.spawn_menu_pos {
-            let nx = ((pos.x - canvas_rect.left()) / canvas_rect.width().max(1.0)).clamp(0.05, 0.85);
-            let ny = ((pos.y - canvas_rect.top()) / canvas_rect.height().max(1.0)).clamp(0.08, 0.80);
+            let nx = ((pos.x - canvas_rect.left() - card_w * 0.5) / (canvas_rect.width() - card_w - 24.0).max(1.0)).clamp(0.02, 0.94);
+            let ny = ((pos.y - canvas_rect.top() - card_h * 0.5) / (canvas_rect.height() - card_h - 24.0).max(1.0)).clamp(0.04, 0.88);
             let near_wire = self.wire_near_point(pos, &node_rect);
             egui::Area::new(egui::Id::unique("bp_spawn_menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(Pos2::new(
-                    pos.x.min(canvas_rect.right() - 184.0).max(canvas_rect.left() + 8.0),
-                    pos.y.min(canvas_rect.bottom() - 252.0).max(canvas_rect.top() + 8.0),
+                    pos.x.min(canvas_rect.right() - 188.0).max(canvas_rect.left() + 8.0),
+                    pos.y.min(canvas_rect.bottom() - 275.0).max(canvas_rect.top() + 8.0),
                 ))
                 .show(ui.ctx(), |ui| {
                     ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(164.0);
-                        let hdr = if near_wire.is_some() {
-                            "SPLICE INTO WIRE"
+                        ui.set_width(168.0);
+                        if let Some(w) = near_wire {
+                            if ink_button_w(ui, pal, "✂ CUT THIS WIRE", true, true, 166.0, 22.0) {
+                                self.s.graph_wires.retain(|x| *x != w);
+                                self.spawn_menu_pos = None;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("SPLICE INTO WIRE").monospace().strong().size(10.0).color(pal.ok));
                         } else {
-                            "INSERT AFTER SEL"
-                        };
-                        ui.label(RichText::new(hdr).monospace().strong().size(10.0).color(pal.accent));
+                            ui.label(RichText::new("SPAWN NODE HERE").monospace().strong().size(10.0).color(pal.accent));
+                        }
                         ui.add_space(4.0);
                         for (kind, lbl) in [
                             (BlueprintKind::Hpf, "HPF (Low-Cut)"),
@@ -2146,12 +2249,8 @@ impl VoiceApp {
                             (BlueprintKind::Limiter, "Limiter"),
                             (BlueprintKind::Studio, "Studio Rec"),
                         ] {
-                            if ink_button_w(ui, pal, lbl, false, true, 162.0, 22.0) {
-                                if near_wire.is_some() {
-                                    self.spawn_node(kind, nx, ny, near_wire);
-                                } else {
-                                    self.insert_after_selected(kind);
-                                }
+                            if ink_button_w(ui, pal, lbl, false, true, 166.0, 22.0) {
+                                self.spawn_node(kind, nx, ny, near_wire);
                             }
                         }
                     });
@@ -2202,13 +2301,26 @@ impl VoiceApp {
             .map(|n| n.kind)
             .unwrap_or(BlueprintKind::Denoise);
 
+        let sel_id = self.selected_node_id;
+        let can_del_sel = !matches!(sel_kind, BlueprintKind::Input | BlueprintKind::Output);
+
+        if can_del_sel {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ink_button_w(ui, pal, "DELETE NODE", false, true, 96.0, 20.0) {
+                        self.delete_node(sel_id, false);
+                    }
+                });
+            });
+        }
+
         match sel_kind {
             BlueprintKind::Input => {
                 ui.label(RichText::new("SCARLETT IN // INTERFACE & CHANNEL").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let mut modes = Vec::new();
-                    if !asio.is_empty() {
+                    if cfg!(windows) {
                         modes.push((InputMode::Asio, "ASIO"));
                     }
                     modes.push((InputMode::LowLatency, "LOW LAT"));
@@ -2218,17 +2330,25 @@ impl VoiceApp {
                     if ink_button(ui, pal, "REFRESH", false, true, 26.0) {
                         self.refresh_devices();
                     }
-                    let changed = match &self.state {
-                        EngineState::Running { devices, .. } => *devices != self.device_choice(),
-                        _ => false,
-                    };
-                    if changed && ink_button(ui, pal, "APPLY", true, true, 26.0) {
-                        self.start();
+                    if self.s.input_mode == InputMode::Asio {
+                        #[cfg(windows)]
+                        if ink_button(ui, pal, "ASIO PANEL", false, !self.s.asio_device.is_empty(), 26.0) {
+                            crate::asio_in::request_control_panel(&self.s.asio_device);
+                        }
                     }
                 });
                 ui.add_space(4.0);
                 if self.s.input_mode == InputMode::Asio {
-                    combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
+                    ui.horizontal(|ui| {
+                        combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
+                        ink_segmented(
+                            ui,
+                            pal,
+                            &mut self.s.asio_buffer,
+                            &[(0, "AUTO"), (32, "32"), (64, "64"), (128, "128"), (256, "256")],
+                            true,
+                        );
+                    });
                 } else {
                     combo(ui, "p_in", "MICROPHONE", &mut self.s.input_device, &inputs, false);
                 }
@@ -2655,15 +2775,15 @@ impl VoiceApp {
 }
 
 // ---------------------------------------------------------------------------
-// Page 2: 02 // STUDIO (Zero-Jitter Transport + Voice-Highlighted Page Reader)
+// Page 2: 02 // STUDIO (64% Full-Height Editorial Book Stage + 36% Studio Rack)
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
     fn studio_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let left_w = (total_w * 0.60).max(380.0);
-        let right_w = (total_w - left_w - 10.0).max(280.0);
+        let left_w = (total_w * 0.64).max(460.0);
+        let right_w = (total_w - left_w - 10.0).max(270.0);
 
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -2675,153 +2795,56 @@ impl VoiceApp {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
 
-            // Left 60%: Audiobook Page Reader OR Singing Waveform / Lyrics
+            // Left 64%: Full-Height Editorial Audiobook / Lyrics Stage (or Full Bayer Wave in Singing)
             ink_frame(pal, pal.recessed).show(ui, |ui| {
                 ui.set_width(left_w - 18.0);
                 ui.set_min_height(total_h - 18.0);
 
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("STUDIO // CH {}", self.s.input_channel)).monospace().strong());
-                    if self.studio_mode == StudioMode::Singing {
-                        ink_toggle_w(ui, pal, "LYRICS", &mut self.singing_show_lyrics, 78.0, 22.0);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ink_button_w(ui, pal, "FOLDER", false, true, 66.0, 24.0) {
-                            let d = self.rec_dir();
-                            let _ = std::fs::create_dir_all(&d);
-                            open_folder(&d);
-                        }
-                        if !recording {
-                            ink_segmented(
-                                ui,
-                                pal,
-                                &mut self.s.rec_format,
-                                &[(RecFormat::Int24, "24-BIT"), (RecFormat::Float32, "32F")],
-                                true,
-                            );
-                            ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 68.0, 24.0);
-                            ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 60.0, 24.0);
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-
                 let show_reader = self.studio_mode == StudioMode::Audiobook || self.singing_show_lyrics;
-                let hero_h = (total_h - 166.0).clamp(200.0, 520.0);
                 if show_reader {
-                    self.audiobook_reader_ui(ui, pal, hero_h);
+                    self.audiobook_reader_ui(ui, pal, total_h - 28.0);
                 } else {
-                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), hero_h), egui::Sense::hover());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("SINGING // CH {}", self.s.input_channel)).monospace().strong());
+                        ink_toggle_w(ui, pal, "LYRICS", &mut self.singing_show_lyrics, 78.0, 22.0);
+                    });
+                    ui.add_space(6.0);
+                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), (total_h - 80.0).max(220.0)), egui::Sense::hover());
                     let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
                     draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
                     ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
                 }
-
-                ui.add_space(8.0);
-
-                // Fixed-Width Studio Transport Bar (Zero Shift on Any Digit or State Change)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (disp_r, _) = ui.allocate_exact_size(egui::vec2(168.0, 34.0), egui::Sense::hover());
-                    let disp_r = snap_rect(disp_r);
-                    let dp = ui.painter();
-                    dp.rect_filled(disp_r, 0.0, pal.surface);
-                    dp.rect_stroke(disp_r, 0.0, Stroke::new(1.5, if recording { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-
-                    let big_txt = if let Some(r) = &rec {
-                        if recording {
-                            let t = r.seconds();
-                            format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
-                        } else if self.s.muted {
-                            "MUTED".to_string()
-                        } else if self.out_is_silent {
-                            "00:00.0".to_string()
-                        } else {
-                            format!("{:+.0} dB", self.shown_out_db)
-                        }
-                    } else {
-                        "STANDBY".to_string()
-                    };
-                    dp.text(
-                        disp_r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        big_txt,
-                        egui::FontId::monospace(20.0),
-                        if recording { pal.accent } else { pal.ink },
-                    );
-
-                    if recording {
-                        if ink_button_w(ui, pal, "■ STOP TAKE", true, true, 138.0, 34.0) {
-                            self.toggle_recording();
-                        }
-                    } else if ink_button_w(ui, pal, "● RECORD TAKE", rec.is_some(), rec.is_some(), 138.0, 34.0) {
-                        self.toggle_recording();
-                    }
-
-                    // Latching Click-to-Clear CLIP Badge (58 x 34)
-                    let clipping = self.anim_t < self.clip_hold_until;
-                    let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(58.0, 34.0), egui::Sense::click());
-                    let clip_r = snap_rect(clip_r);
-                    let cp = ui.painter();
-                    cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.surface });
-                    cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                    cp.text(clip_r.center(), egui::Align2::CENTER_CENTER, "CLIP", egui::FontId::monospace(10.5), if clipping { Color32::WHITE } else { pal.muted });
-                    if clip_resp.clicked() {
-                        self.clip_hold_until = -10.0;
-                    }
-                });
-
-                ui.add_space(6.0);
-                // Fixed-Width 4-Cell Live Meter Strip
-                let cell_w = ((ui.available_width() - 18.0) / 4.0).max(80.0).floor();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let cells = [
-                        ("IN PEAK", if !running || self.shown_in_db <= -65.0 { "-∞ dB".to_string() } else { format!("{:+.0} dB", self.shown_in_db) }, pal.ok),
-                        ("OUT RMS", if !running || self.out_is_silent { "-∞ dB".to_string() } else { format!("{:+.0} dB", self.shown_out_db) }, pal.ink),
-                        ("GATE", if !self.s.gate_on { "OFF".to_string() } else if self.gate_open { "OPEN".to_string() } else { "SHUT".to_string() }, if self.gate_open { pal.ok } else { pal.amber }),
-                        ("COMP GR", format!("{:.1} dB", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
-                    ];
-                    for (lbl, val, col) in cells {
-                        let (cr, _) = ui.allocate_exact_size(egui::vec2(cell_w, 26.0), egui::Sense::hover());
-                        let cr = snap_rect(cr);
-                        let cp = ui.painter();
-                        cp.rect_filled(cr, 0.0, pal.surface);
-                        cp.rect_stroke(cr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                        cp.text(Pos2::new(cr.left() + 6.0, cr.center().y), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(9.5), pal.muted);
-                        cp.text(Pos2::new(cr.right() - 6.0, cr.center().y), egui::Align2::RIGHT_CENTER, val, egui::FontId::monospace(10.5), col);
-                    }
-                });
             });
 
-            // Right 40%: Asymmetric Bento Tiles
+            // Right 36%: Studio Engineer Rack (Mode, Transport + Wave, ACX, Monitor, Takes)
             ui.allocate_ui_with_layout(egui::vec2(right_w, total_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(right_w);
 
-                // Bento 1: Singing vs Audiobook Mode
+                // Bento 1: Audiobook vs Singing Mode + 1-Click Preset
                 ink_frame(pal, pal.surface).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ink_segmented(
-                        ui,
-                        pal,
-                        &mut self.studio_mode,
-                        &[(StudioMode::Audiobook, "▤ AUDIOBOOK ACX"), (StudioMode::Singing, "♪ SINGING")],
-                        true,
-                    );
-                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ink_segmented(
+                            ui,
+                            pal,
+                            &mut self.studio_mode,
+                            &[(StudioMode::Audiobook, "▤ AUDIOBOOK ACX"), (StudioMode::Singing, "♪ SINGING")],
+                            true,
+                        );
+                        if self.studio_mode == StudioMode::Singing {
+                            ink_toggle_w(ui, pal, "LYRICS", &mut self.singing_show_lyrics, 72.0, 26.0);
+                        }
+                    });
+                    ui.add_space(4.0);
                     match self.studio_mode {
                         StudioMode::Singing => {
-                            ui.label(RichText::new("Natural tone + Denoise OFF preserves vibrato & air.").size(11.5).color(pal.muted));
-                            ui.add_space(4.0);
-                            if ink_button(ui, pal, "APPLY SINGING SETUP", false, !recording, 26.0) {
+                            if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL + DFN OFF)", false, !recording, 24.0) {
                                 self.s.load_preset("natural");
                                 self.s.ns_mode = NsMode::Off as u32;
                             }
                         }
                         StudioMode::Audiobook => {
-                            ui.label(RichText::new("Broadcast + Best NS + 24-bit WAV for ACX specs.").size(11.5).color(pal.muted));
-                            ui.add_space(4.0);
-                            if ink_button(ui, pal, "APPLY AUDIOBOOK SETUP", false, !recording, 26.0) {
+                            if ink_button(ui, pal, "APPLY AUDIOBOOK SETUP (BROADCAST + 24B)", false, !recording, 24.0) {
                                 self.s.load_preset("broadcast");
                                 self.s.ns_mode = NsMode::Best as u32;
                                 self.s.rec_format = RecFormat::Int24;
@@ -2831,9 +2854,100 @@ impl VoiceApp {
                         }
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
-                // Bento 2: ACX Take Compliance
+                // Bento 2: Transport + Compact Live Bayer Waveform + 4-Cell Meters
+                ink_frame(pal, pal.surface).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let w = ui.available_width();
+                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(w, 64.0), egui::Sense::hover());
+                    let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
+                    draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
+                    ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (disp_r, _) = ui.allocate_exact_size(egui::vec2(130.0, 32.0), egui::Sense::hover());
+                        let disp_r = snap_rect(disp_r);
+                        let dp = ui.painter();
+                        dp.rect_filled(disp_r, 0.0, pal.recessed);
+                        dp.rect_stroke(disp_r, 0.0, Stroke::new(1.5, if recording { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+                        let big_txt = if let Some(r) = &rec {
+                            if recording {
+                                let t = r.seconds();
+                                format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+                            } else if self.s.muted {
+                                "MUTED".to_string()
+                            } else if self.out_is_silent {
+                                "00:00.0".to_string()
+                            } else {
+                                format!("{:+.0} dB", self.shown_out_db)
+                            }
+                        } else {
+                            "STANDBY".to_string()
+                        };
+                        dp.text(disp_r.center(), egui::Align2::CENTER_CENTER, big_txt, egui::FontId::monospace(17.5), if recording { pal.accent } else { pal.ink });
+
+                        if recording {
+                            if ink_button_w(ui, pal, "■ STOP", true, true, 108.0, 32.0) {
+                                self.toggle_recording();
+                            }
+                        } else if ink_button_w(ui, pal, "● RECORD", rec.is_some(), rec.is_some(), 108.0, 32.0) {
+                            self.toggle_recording();
+                        }
+
+                        let clipping = self.anim_t < self.clip_hold_until;
+                        let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(52.0, 32.0), egui::Sense::click());
+                        let clip_r = snap_rect(clip_r);
+                        let cp = ui.painter();
+                        cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
+                        cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+                        cp.text(clip_r.center(), egui::Align2::CENTER_CENTER, "CLIP", egui::FontId::monospace(10.0), if clipping { Color32::WHITE } else { pal.muted });
+                        if clip_resp.clicked() {
+                            self.clip_hold_until = -10.0;
+                        }
+                    });
+
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if !recording {
+                            ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 56.0, 22.0);
+                            ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 62.0, 22.0);
+                            ink_segmented(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true);
+                        }
+                        if ink_button_w(ui, pal, "FOLDER", false, true, 62.0, 22.0) {
+                            let d = self.rec_dir();
+                            let _ = std::fs::create_dir_all(&d);
+                            open_folder(&d);
+                        }
+                    });
+
+                    ui.add_space(5.0);
+                    let cell_w = ((w - 12.0) / 4.0).max(58.0).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let cells = [
+                            ("IN", if !running || self.shown_in_db <= -65.0 { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_in_db) }, pal.ok),
+                            ("OUT", if !running || self.out_is_silent { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_out_db) }, pal.ink),
+                            ("GATE", if !self.s.gate_on { "OFF".to_string() } else if self.gate_open { "OPEN".to_string() } else { "SHUT".to_string() }, if self.gate_open { pal.ok } else { pal.amber }),
+                            ("GR", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
+                        ];
+                        for (lbl, val, col) in cells {
+                            let (cr, _) = ui.allocate_exact_size(egui::vec2(cell_w, 22.0), egui::Sense::hover());
+                            let cr = snap_rect(cr);
+                            let cp = ui.painter();
+                            cp.rect_filled(cr, 0.0, pal.recessed);
+                            cp.rect_stroke(cr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                            cp.text(Pos2::new(cr.left() + 4.0, cr.center().y), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(9.0), pal.muted);
+                            cp.text(Pos2::new(cr.right() - 4.0, cr.center().y), egui::Align2::RIGHT_CENTER, val, egui::FontId::monospace(9.5), col);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                // Bento 3: ACX Take Compliance
                 let shown_take = self
                     .selected_take
                     .and_then(|i| self.session_takes.get(i).cloned())
@@ -2845,19 +2959,19 @@ impl VoiceApp {
                         let l = &rep.loudness;
                         let acx = l.acx();
                         ui.label(RichText::new(format!("{} · {:.1}s · {:.1} LUFS", rep.name, l.seconds, l.lufs)).monospace().strong());
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("RMS {:.1} dB", l.rms_db)).monospace().color(if acx.rms_ok { pal.ok } else { pal.amber }));
+                            ui.label(RichText::new(format!("RMS {:.1}dB", l.rms_db)).monospace().size(10.5).color(if acx.rms_ok { pal.ok } else { pal.amber }));
                             ui.separator();
-                            ui.label(RichText::new(format!("PEAK {:.1} dB", l.peak_db)).monospace().color(if acx.peak_ok { pal.ok } else { pal.amber }));
+                            ui.label(RichText::new(format!("PK {:.1}dB", l.peak_db)).monospace().size(10.5).color(if acx.peak_ok { pal.ok } else { pal.amber }));
                             ui.separator();
-                            ui.label(RichText::new(format!("FLOOR {:.1} dB", l.noise_floor_db)).monospace().color(if acx.noise_ok { pal.ok } else { pal.amber }));
+                            ui.label(RichText::new(format!("FLR {:.1}dB", l.noise_floor_db)).monospace().size(10.5).color(if acx.noise_ok { pal.ok } else { pal.amber }));
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             if let Some(src) = rep.processed_path.clone().or_else(|| rep.raw_path.clone()) {
                                 let busy = self.master_rx.is_some();
-                                if ink_button(ui, pal, "MAKE ACX MASTER", true, !busy && !acx.all_ok(), 26.0) {
+                                if ink_button(ui, pal, "MAKE ACX MASTER", true, !busy && !acx.all_ok(), 24.0) {
                                     let out = src.with_file_name(format!("{} - ACX.wav", rep.name));
                                     let (tx, rx) = bounded(1);
                                     std::thread::spawn(move || {
@@ -2870,47 +2984,42 @@ impl VoiceApp {
                                     ui.spinner();
                                 }
                             }
-                            if ink_button(ui, pal, "SHOW FILES", false, true, 26.0) {
+                            if ink_button(ui, pal, "FILES", false, true, 24.0) {
                                 open_folder(&self.rec_dir());
                             }
                         });
                         if let Some(Ok((p, ml))) = self.master_result.clone() {
-                            ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(11.0).color(pal.ok));
+                            ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(10.5).color(pal.ok));
                         }
                     } else {
                         ui.label(RichText::new("ACX COMPLIANCE").monospace().strong());
-                        ui.label(RichText::new("Record a take to inspect RMS, Peak, Noise Floor & master for ACX.").size(11.5).color(pal.muted));
+                        ui.label(RichText::new("Record a take to inspect RMS, Peak, Noise Floor & master for ACX.").size(11.0).color(pal.muted));
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
-                // Bento 3: Monitor & Level Trim
+                // Bento 4: Monitor Trim + Session Takes
                 ink_frame(pal, pal.surface).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let w = ui.available_width();
                     ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 88.0, 26.0);
-                        let mw = ui.available_width().max(100.0);
+                        ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 24.0);
+                        let mw = ui.available_width().max(90.0);
                         ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
                     });
-                });
-                ui.add_space(8.0);
-
-                // Bento 4: Session Takes List
-                ink_frame(pal, pal.surface).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("SESSION TAKES").monospace().strong().size(11.0).color(pal.muted));
-                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("SESSION TAKES").monospace().strong().size(10.0).color(pal.muted));
+                    egui::ScrollArea::vertical().max_height(88.0).show(ui, |ui| {
                         if self.session_takes.is_empty() {
-                            ui.label(RichText::new("No takes recorded yet.").size(11.5).color(pal.muted));
+                            ui.label(RichText::new("No takes recorded yet.").size(11.0).color(pal.muted));
                         } else {
                             for (idx, tk) in self.session_takes.iter().enumerate().rev() {
                                 let sel = self.selected_take == Some(idx);
                                 let pass = tk.loudness.acx().all_ok();
                                 let lbl = format!("{} · {:.1}s · {:.1} LUFS [{}]", tk.name, tk.loudness.seconds, tk.loudness.lufs, if pass { "ACX" } else { "RAW" });
-                                if ink_button(ui, pal, &lbl, sel, true, 24.0) {
+                                if ink_button(ui, pal, &lbl, sel, true, 22.0) {
                                     self.selected_take = Some(idx);
                                 }
                             }
@@ -2924,13 +3033,21 @@ impl VoiceApp {
     fn audiobook_reader_ui(&mut self, ui: &mut egui::Ui, pal: Palette, height: f32) {
         let avail_w = ui.available_width();
 
-        // Reader Top Toolbar
+        // Row 1: Built-in Examples + Open / Paste / Edit / Font Size
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if ink_button_w(ui, pal, "OPEN…", true, self.file_pick_rx.is_none(), 62.0, 24.0) {
+            ui.label(RichText::new("READ:").monospace().size(9.5).color(pal.muted));
+            for &(short_lbl, title, body) in reader::EXAMPLES {
+                let active = self.reader_doc.title == title;
+                if ink_button_w(ui, pal, short_lbl, active, true, 64.0, 22.0) {
+                    self.load_reader_text(title.to_string(), body.to_string(), String::new());
+                }
+            }
+            ui.add_space(4.0);
+            if ink_button_w(ui, pal, "OPEN…", true, self.file_pick_rx.is_none(), 60.0, 22.0) {
                 self.file_pick_rx = Some(reader::spawn_open_dialog());
             }
-            if ink_button_w(ui, pal, "PASTE", false, true, 58.0, 24.0) {
+            if ink_button_w(ui, pal, "PASTE", false, true, 54.0, 22.0) {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     if let Ok(txt) = cb.get_text() {
                         if !txt.trim().is_empty() {
@@ -2939,42 +3056,66 @@ impl VoiceApp {
                     }
                 }
             }
-            if ink_button_w(ui, pal, if self.reader_edit_mode { "DONE" } else { "EDIT" }, self.reader_edit_mode, true, 54.0, 24.0) {
+            if ink_button_w(ui, pal, if self.reader_edit_mode { "DONE" } else { "EDIT" }, self.reader_edit_mode, true, 48.0, 22.0) {
                 if self.reader_edit_mode {
                     let txt = self.reader_edit_buf.clone();
-                    let title = if self.s.reader_title.is_empty() {
-                        "Custom Script".to_string()
-                    } else {
-                        self.s.reader_title.clone()
-                    };
+                    let title = if self.s.reader_title.is_empty() { "Custom Script".to_string() } else { self.s.reader_title.clone() };
                     self.load_reader_text(title, txt, self.s.reader_path.clone());
                 } else {
                     self.reader_edit_buf = self.reader_doc.raw_text.clone();
                     self.reader_edit_mode = true;
                 }
             }
-            if ink_button_w(ui, pal, "↺ RETAKE", false, true, 76.0, 24.0) {
-                self.reader_follower.retake_sentence(&self.reader_doc);
-            }
-            ink_toggle_w(ui, pal, "FOLLOW", &mut self.s.reader_follow_voice, 74.0, 24.0);
-
-            // Fixed-width SPEAKING / WAITING pill
-            let (sr, _) = ui.allocate_exact_size(egui::vec2(76.0, 24.0), egui::Sense::hover());
-            let sr = snap_rect(sr);
-            let sp = ui.painter();
-            let spk = self.reader_follower.speaking && self.s.reader_follow_voice;
-            sp.rect_filled(sr, 0.0, if spk { pal.ok } else { pal.surface });
-            sp.rect_stroke(sr, 0.0, Stroke::new(1.5, if spk { pal.ok } else { pal.border }), egui::StrokeKind::Inside);
-            sp.text(sr.center(), egui::Align2::CENTER_CENTER, if spk { "SPEAKING" } else { "WAITING" }, egui::FontId::monospace(9.5), if spk { Color32::WHITE } else { pal.muted });
-
-            let pace_w = (ui.available_width() - 62.0).clamp(96.0, 150.0);
-            ink_scrub_bar_fmt(ui, pal, "PACE", &mut self.s.reader_wpm, 80.0..=260.0, 155.0, true, pace_w, |v| format!("{v:.0}w"));
-
-            if ink_button_w(ui, pal, "A-", false, true, 26.0, 24.0) {
+            if ink_button_w(ui, pal, "A-", false, true, 26.0, 22.0) {
                 self.s.reader_font_size = (self.s.reader_font_size - 1.5).clamp(13.0, 28.0);
             }
-            if ink_button_w(ui, pal, "A+", false, true, 26.0, 24.0) {
+            if ink_button_w(ui, pal, "A+", false, true, 26.0, 22.0) {
                 self.s.reader_font_size = (self.s.reader_font_size + 1.5).clamp(13.0, 28.0);
+            }
+        });
+
+        ui.add_space(4.0);
+
+        // Row 2: Live Spoken-Word Recognition Ticker + Follow / Retake
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let locked = self.reader_follower.match_flash > 0.0;
+            let spk = self.reader_follower.speaking && self.s.reader_follow_voice;
+            let (st_lbl, st_bg, st_fg) = if locked {
+                ("● WORD LOCK", pal.ok, Color32::WHITE)
+            } else if spk {
+                ("● LISTENING", pal.accent, Color32::WHITE)
+            } else {
+                ("○ READY", pal.surface, pal.muted)
+            };
+            let (sr, _) = ui.allocate_exact_size(egui::vec2(94.0, 24.0), egui::Sense::hover());
+            let sr = snap_rect(sr);
+            ui.painter().rect_filled(sr, 0.0, st_bg);
+            ui.painter().rect_stroke(sr, 0.0, Stroke::new(1.5, if locked || spk { st_bg } else { pal.border }), egui::StrokeKind::Inside);
+            ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, st_lbl, egui::FontId::monospace(9.5), st_fg);
+
+            let heard_w = (ui.available_width() - 160.0).max(120.0);
+            let (hr, _) = ui.allocate_exact_size(egui::vec2(heard_w, 24.0), egui::Sense::hover());
+            let hr = snap_rect(hr);
+            ui.painter().rect_filled(hr, 0.0, pal.surface);
+            ui.painter().rect_stroke(hr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            let heard_txt = if self.reader_follower.last_heard.is_empty() {
+                "Speak any words on the page — highlights lock to your real speech".to_string()
+            } else {
+                format!("HEARD: \"{}\"", self.reader_follower.last_heard)
+            };
+            ui.painter().text(
+                Pos2::new(hr.left() + 8.0, hr.center().y),
+                egui::Align2::LEFT_CENTER,
+                heard_txt,
+                egui::FontId::monospace(10.0),
+                if self.reader_follower.last_heard.is_empty() { pal.muted } else { pal.ink },
+            );
+
+            ink_toggle_w(ui, pal, "FOLLOW", &mut self.s.reader_follow_voice, 74.0, 24.0);
+            if ink_button_w(ui, pal, "↺ RETAKE", false, true, 76.0, 24.0) {
+                self.reader_follower.retake_sentence(&self.reader_doc);
+                self.scroll_to_active_word = true;
             }
         });
 
@@ -2983,25 +3124,18 @@ impl VoiceApp {
         }
 
         ui.add_space(4.0);
-        let page_h = (height - 68.0).max(140.0);
+        let sheet_h = (height - 96.0).max(200.0);
 
         if self.reader_edit_mode {
-            egui::ScrollArea::vertical().max_height(page_h).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(sheet_h).show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.reader_edit_buf)
                         .desired_width(avail_w)
-                        .desired_rows(12),
+                        .desired_rows(18),
                 );
             });
             return;
         }
-
-        // Editorial Page Canvas with Zero-Reflow Uniform Word Layout
-        let (raw_page_rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, page_h), egui::Sense::hover());
-        let page_rect = snap_rect(raw_page_rect);
-        let p = ui.painter();
-        p.rect_filled(page_rect, 0.0, pal.surface);
-        p.rect_stroke(page_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 
         let cur_page = self.reader_follower.current_page.min(self.reader_doc.page_count() - 1);
         let page_offset = self.reader_doc.page_offset(cur_page);
@@ -3009,142 +3143,124 @@ impl VoiceApp {
         let active_idx = self.reader_follower.cursor;
         let active_sid = self.reader_doc.tokens.get(active_idx).map(|t| t.sentence_id);
 
-        // Header line inside page
-        p.text(
-            Pos2::new(page_rect.left() + 14.0, page_rect.top() + 12.0),
-            egui::Align2::LEFT_CENTER,
-            self.reader_doc.title.as_str(),
-            egui::FontId::monospace(9.5),
-            pal.muted,
-        );
-        p.text(
-            Pos2::new(page_rect.right() - 14.0, page_rect.top() + 12.0),
-            egui::Align2::RIGHT_CENTER,
-            "CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE",
-            egui::FontId::monospace(9.0),
-            pal.muted,
-        );
-        p.line_segment(
-            [Pos2::new(page_rect.left() + 10.0, page_rect.top() + 22.0), Pos2::new(page_rect.right() - 10.0, page_rect.top() + 22.0)],
-            Stroke::new(1.0, pal.border.linear_multiply(0.4)),
-        );
+        // Full-Height Scrollable Editorial Book Sheet (zero truncation at any font size)
+        let sheet_frame = egui::Frame::new()
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.5, pal.border))
+            .inner_margin(Margin::symmetric(18, 12));
+        sheet_frame.show(ui, |ui| {
+            ui.set_width(avail_w - 38.0);
+            ui.set_min_height(sheet_h - 26.0);
 
-        let font = egui::FontId::proportional(self.s.reader_font_size);
-        let line_h = (self.s.reader_font_size * 1.48).round();
-        let space_w = (self.s.reader_font_size * 0.34).round();
-        let x_min = (page_rect.left() + 18.0).round();
-        let x_max = (page_rect.right() - 18.0).round();
-        let y_max = page_rect.bottom() - 28.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.reader_doc.title.as_str()).monospace().strong().size(11.0).color(pal.ink));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE").monospace().size(9.0).color(pal.muted));
+                });
+            });
+            ui.separator();
 
-        let mut cx = x_min;
-        let mut cy = (page_rect.top() + 30.0).round();
-        let mut jump_target: Option<usize> = None;
+            let scroll_h = (sheet_h - 62.0).max(140.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("book_sheet_scroll", cur_page))
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let inner_w = ui.available_width().max(200.0);
+                    let font = egui::FontId::proportional(self.s.reader_font_size);
+                    let line_h = (self.s.reader_font_size * 1.62).round();
+                    let space_w = (self.s.reader_font_size * 0.34).round();
+                    let para_gap = (self.s.reader_font_size * 0.55).round();
 
-        for (local_i, tok) in page_tokens.iter().enumerate() {
-            let g_idx = page_offset + local_i;
-            let galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), pal.ink));
-            let w_px = galley.size().x.ceil();
+                    // Pre-compute exact layout positions so ScrollArea height fits all words cleanly
+                    let mut layout_items: Vec<(usize, String, f32, f32, f32, bool, usize)> = Vec::with_capacity(page_tokens.len());
+                    let mut cx = 4.0f32;
+                    let mut cy = 6.0f32;
+                    for (local_i, tok) in page_tokens.iter().enumerate() {
+                        let g_idx = page_offset + local_i;
+                        let galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), pal.ink));
+                        let w_px = galley.size().x.ceil();
+                        if cx > 4.0 && cx + w_px > inner_w - 8.0 {
+                            cx = 4.0;
+                            cy += line_h;
+                        }
+                        layout_items.push((g_idx, tok.word.clone(), cx, cy, w_px, tok.para_end, tok.sentence_id));
+                        if tok.para_end {
+                            cx = 4.0;
+                            cy += line_h + para_gap;
+                        } else {
+                            cx += w_px + space_w;
+                        }
+                    }
+                    let total_content_h = (cy + line_h + 16.0).max(scroll_h);
+                    let (area_rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, total_content_h), egui::Sense::hover());
+                    let p = ui.painter();
+                    let mut jump_target: Option<usize> = None;
+                    let mut active_rect: Option<Rect> = None;
 
-            if cx > x_min && cx + w_px > x_max {
-                cx = x_min;
-                cy += line_h;
-            }
-            if cy + line_h > y_max {
-                break;
-            }
+                    for (local_i, (g_idx, word, lx, ly, w_px, _para_end, sid)) in layout_items.into_iter().enumerate() {
+                        let wx = area_rect.left() + lx;
+                        let wy = area_rect.top() + ly;
+                        let word_rect = Rect::from_min_size(Pos2::new(wx - 3.0, wy), egui::vec2(w_px + 6.0, line_h - 4.0));
+                        let w_resp = ui.interact(word_rect, ui.scope_id().with(("rdr_w", cur_page, local_i)), egui::Sense::click());
+                        if w_resp.clicked() {
+                            jump_target = Some(g_idx);
+                        }
 
-            let word_rect = Rect::from_min_size(Pos2::new(cx - 2.0, cy), egui::vec2(w_px + 4.0, line_h - 3.0));
-            let w_resp = ui.interact(word_rect, ui.scope_id().with(("rdr_w", cur_page, local_i)), egui::Sense::click());
-            if w_resp.clicked() {
-                jump_target = Some(g_idx);
-            }
+                        let is_current = g_idx == active_idx;
+                        let is_next = g_idx == active_idx + 1;
+                        let is_read = g_idx < active_idx;
+                        let in_active_sentence = active_sid == Some(sid);
 
-            let is_current = g_idx == active_idx;
-            let is_next = g_idx == active_idx + 1;
-            let is_read = g_idx < active_idx;
-            let in_active_sentence = active_sid == Some(tok.sentence_id);
+                        if is_current {
+                            p.rect_filled(word_rect, 0.0, pal.accent);
+                            active_rect = Some(word_rect);
+                        } else if is_next {
+                            p.rect_filled(word_rect, 0.0, pal.accent.linear_multiply(0.16));
+                            p.line_segment(
+                                [Pos2::new(word_rect.left(), word_rect.bottom() - 1.0), Pos2::new(word_rect.right(), word_rect.bottom() - 1.0)],
+                                Stroke::new(1.5, pal.accent.linear_multiply(0.6)),
+                            );
+                        } else if in_active_sentence {
+                            p.rect_filled(word_rect, 0.0, pal.ink.linear_multiply(0.06));
+                        } else if w_resp.hovered() {
+                            p.rect_stroke(word_rect, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                        }
 
-            if is_current {
-                p.rect_filled(word_rect, 0.0, pal.accent);
-                let prog_w = (word_rect.width() * self.reader_follower.word_frac.clamp(0.0, 1.0)).round();
-                p.rect_filled(
-                    Rect::from_min_size(Pos2::new(word_rect.left(), word_rect.bottom() - 2.0), egui::vec2(prog_w, 2.0)),
-                    0.0,
-                    Color32::WHITE,
-                );
-            } else if is_next {
-                p.rect_filled(word_rect, 0.0, pal.accent.linear_multiply(0.18));
-            } else if in_active_sentence {
-                p.rect_filled(word_rect, 0.0, pal.ink.linear_multiply(0.06));
-                p.line_segment(
-                    [Pos2::new(word_rect.left(), word_rect.bottom() - 1.0), Pos2::new(word_rect.right(), word_rect.bottom() - 1.0)],
-                    Stroke::new(1.0, pal.accent.linear_multiply(0.45)),
-                );
-            } else if w_resp.hovered() {
-                p.rect_stroke(word_rect, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            }
+                        let txt_col = if is_current {
+                            Color32::WHITE
+                        } else if is_read {
+                            pal.muted.linear_multiply(0.60)
+                        } else {
+                            pal.ink
+                        };
+                        let painted_galley = ui.fonts_mut(|f| f.layout_no_wrap(word, font.clone(), txt_col));
+                        p.galley(Pos2::new(wx, wy + 2.0), painted_galley, txt_col);
+                    }
 
-            let txt_col = if is_current {
-                Color32::WHITE
-            } else if is_read {
-                pal.muted.linear_multiply(0.62)
-            } else {
-                pal.ink
-            };
-            let painted_galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), txt_col));
-            p.galley(Pos2::new(cx, cy + 2.0), painted_galley, txt_col);
-
-            if tok.para_end {
-                cx = x_min;
-                cy += line_h + (self.s.reader_font_size * 0.45).round();
-            } else {
-                cx += w_px + space_w;
-            }
-        }
-
-        if let Some(target) = jump_target {
-            self.reader_follower.jump_to(&self.reader_doc, target);
-        }
-
-        // Next-Page Lookahead Strip when reading final third of current page
-        if !page_tokens.is_empty() && cur_page + 1 < self.reader_doc.page_count() {
-            let local_pos = active_idx.saturating_sub(page_offset);
-            if local_pos * 3 >= page_tokens.len() * 2 {
-                let preview: String = self
-                    .reader_doc
-                    .page_tokens(cur_page + 1)
-                    .iter()
-                    .take(10)
-                    .map(|t| t.word.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let strip = Rect::from_min_max(
-                    Pos2::new(page_rect.left() + 8.0, page_rect.bottom() - 22.0),
-                    Pos2::new(page_rect.right() - 8.0, page_rect.bottom() - 4.0),
-                );
-                p.rect_filled(strip, 0.0, pal.recessed);
-                p.text(
-                    Pos2::new(strip.left() + 8.0, strip.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    format!("NEXT PAGE ▸ {preview}…"),
-                    egui::FontId::monospace(9.5),
-                    pal.muted,
-                );
-            }
-        }
+                    if self.scroll_to_active_word {
+                        if let Some(ar) = active_rect {
+                            ui.scroll_to_rect(ar.expand(48.0), Some(egui::Align::Center));
+                        }
+                        self.scroll_to_active_word = false;
+                    }
+                    if let Some(target) = jump_target {
+                        self.reader_follower.jump_to(&self.reader_doc, target);
+                    }
+                });
+        });
 
         ui.add_space(4.0);
         // Bottom Pagination & Progress Bar
         ui.horizontal(|ui| {
             let total_pages = self.reader_doc.page_count();
-            if ink_button_w(ui, pal, "◂ PREV", false, cur_page > 0, 74.0, 24.0) {
+            if ink_button_w(ui, pal, "◂ PREV PAGE", false, cur_page > 0, 92.0, 24.0) {
                 self.reader_follower.set_page(&self.reader_doc, cur_page.saturating_sub(1));
+                self.scroll_to_active_word = true;
             }
             let total_words = self.reader_doc.tokens.len().max(1);
             let pct = ((active_idx + 1) * 100 / total_words).min(100);
-            let rem_words = total_words.saturating_sub(active_idx);
-            let rem_min = (rem_words as f32 / self.s.reader_wpm.max(60.0)).ceil() as u32;
-            let mid_w = (ui.available_width() - 82.0).max(160.0);
+            let mid_w = (ui.available_width() - 98.0).max(160.0);
             let (pr, _) = ui.allocate_exact_size(egui::vec2(mid_w, 24.0), egui::Sense::hover());
             let pr = snap_rect(pr);
             let pp = ui.painter();
@@ -3153,12 +3269,13 @@ impl VoiceApp {
             pp.text(
                 pr.center(),
                 egui::Align2::CENTER_CENTER,
-                format!("PAGE {:02} / {:02} · {:>3}% · ~{}m LEFT", cur_page + 1, total_pages, pct, rem_min),
+                format!("PAGE {:02} / {:02}  ·  WORD {:03} / {:03}  ·  {:>3}%", cur_page + 1, total_pages, active_idx + 1, total_words, pct),
                 egui::FontId::monospace(10.0),
                 pal.muted,
             );
-            if ink_button_w(ui, pal, "NEXT ▸", false, cur_page + 1 < total_pages, 74.0, 24.0) {
+            if ink_button_w(ui, pal, "NEXT PAGE ▸", false, cur_page + 1 < total_pages, 92.0, 24.0) {
                 self.reader_follower.set_page(&self.reader_doc, (cur_page + 1).min(total_pages - 1));
+                self.scroll_to_active_word = true;
             }
         });
     }
@@ -3323,6 +3440,85 @@ impl VoiceApp {
                     });
                 });
             });
+    }
+}
+
+fn ue5_bezier_points(p0: Pos2, p3: Pos2) -> [Pos2; 4] {
+    let dx = p3.x - p0.x;
+    let dy = (p3.y - p0.y).abs();
+    let tangent = if dx >= 0.0 {
+        (dx * 0.55).clamp(48.0, 180.0)
+    } else {
+        ((-dx) * 0.35 + dy * 0.45).clamp(90.0, 220.0)
+    };
+    [
+        p0,
+        Pos2::new(p0.x + tangent, p0.y),
+        Pos2::new(p3.x - tangent, p3.y),
+        p3,
+    ]
+}
+
+#[inline]
+fn eval_bezier(pts: [Pos2; 4], t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let u2 = u * u;
+    let t2 = t * t;
+    Pos2::new(
+        u2 * u * pts[0].x + 3.0 * u2 * t * pts[1].x + 3.0 * u * t2 * pts[2].x + t2 * t * pts[3].x,
+        u2 * u * pts[0].y + 3.0 * u2 * t * pts[1].y + 3.0 * u * t2 * pts[2].y + t2 * t * pts[3].y,
+    )
+}
+
+#[inline]
+fn eval_bezier_tangent(pts: [Pos2; 4], t: f32) -> egui::Vec2 {
+    let u = 1.0 - t;
+    let dx = 3.0 * u * u * (pts[1].x - pts[0].x)
+        + 6.0 * u * t * (pts[2].x - pts[1].x)
+        + 3.0 * t * t * (pts[3].x - pts[2].x);
+    let dy = 3.0 * u * u * (pts[1].y - pts[0].y)
+        + 6.0 * u * t * (pts[2].y - pts[1].y)
+        + 3.0 * t * t * (pts[3].y - pts[2].y);
+    let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+    egui::vec2(dx / len, dy / len)
+}
+
+fn draw_arrowhead(p: &egui::Painter, tip: Pos2, dir: egui::Vec2, size: f32, col: Color32) {
+    let perp = egui::vec2(-dir.y, dir.x);
+    let base = tip - dir * size * 1.45;
+    p.add(egui::Shape::convex_polygon(
+        vec![tip + dir * (size * 0.35), base + perp * (size * 0.72), base - perp * (size * 0.72)],
+        col,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_ue5_exec_pin(p: &egui::Painter, center: Pos2, r: f32, wired: bool, col: Color32, bg: Color32) {
+    let pts = vec![
+        Pos2::new(center.x - r * 0.75, center.y - r * 0.72),
+        Pos2::new(center.x + r * 0.15, center.y - r * 0.72),
+        Pos2::new(center.x + r * 0.95, center.y),
+        Pos2::new(center.x + r * 0.15, center.y + r * 0.72),
+        Pos2::new(center.x - r * 0.75, center.y + r * 0.72),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        pts,
+        if wired { col } else { bg },
+        Stroke::new(1.6, col),
+    ));
+}
+
+fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32 {
+    if !active {
+        return pal.border;
+    }
+    match kind {
+        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => pal.accent,
+        BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
+        BlueprintKind::Denoise => pal.amber,
+        BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter => {
+            if pal.dark { Color32::from_rgb(56, 62, 74) } else { Color32::from_rgb(38, 42, 48) }
+        }
     }
 }
 

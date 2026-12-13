@@ -1,5 +1,5 @@
-//! Universal document loader, clean page pagination, and voice-synchronized
-//! cadence follower for audiobooks, scripts, lyrics, and narration.
+//! Universal document loader, clean page pagination, and live spoken-word
+//! script alignment for audiobooks, narration, and voiceover reels.
 
 use crossbeam_channel::{bounded, Receiver};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
@@ -9,25 +9,55 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_SAMPLE_TITLE: &str = "Narration Check — Sample Passage";
-pub const DEFAULT_SAMPLE_TEXT: &str = "\
-Welcome to Atomic Voice Studio. Drop any book, script, EPUB, DOCX, PDF, or text file anywhere on this window, or click OPEN to load your manuscript.
+pub const EXAMPLES: &[(&str, &str, &str)] = &[
+    (
+        "MYSTERY",
+        "The Clockmaker's Ledger — Chapter 1",
+        "Rain tapped a steady rhythm against the tall leaded windows of Aldridge Court as Inspector Mercer turned the brass key in the workshop lock. Inside, thirty pendulum clocks ticked out of phase, filling the narrow room with a restless metallic chorus.\n\n\
+        \"Nobody enters after midnight,\" the apprentice whispered from the doorway, holding a flickering lantern above the threshold. \"Master Vance kept the ledger chained to his workbench for forty years, and tonight the iron clasp is broken.\"\n\n\
+        Mercer stepped past the velvet rope and knelt beside the oak desk. On the blotter lay three torn pages, a silver pocket watch stopped at eleven-forty, and a faint smudge of cobalt ink still damp along the margin. Someone had been searching for the missing cipher long before the storm rolled in from the harbor.\n\n\
+        He lifted the watch toward the lamplight and noticed the tiny engraving inside the lid: three initials, a date from twenty winters ago, and a warning etched so lightly only a trained eye would catch it. Tomorrow morning, every train leaving the North Station would be watched.",
+    ),
+    (
+        "SCI-FI",
+        "Beyond the Kuiper Drift — Chapter 1",
+        "Orbiting forty astronomical units from a shrinking pale sun, Relay Station Meridian hummed like a sleeping animal. Commander Sato floated along the observation spine, watching ice crystals drift past the reinforced viewport in slow, silent arcs.\n\n\
+        \"Telemetry just woke up on Array Seven,\" called Tariq from the comms bay, his voice crackling through the helmet bone-conduction link. \"It is not cosmic background noise this time. Something out past the Oort boundary is repeating our prime-number handshake back to us.\"\n\n\
+        Sato pulled herself down the aluminum handrail and anchored her boots to the deck grid. Across the amber phosphor display, a clean rhythmic pulse climbed out of the static floor—three short bursts, a deliberate pause, and then a harmonic chord no natural pulsar had ever produced.\n\n\
+        Outside the hull, the thrusters fired a micro-correction burst, nudging the dish three degrees toward the dark. If the signal held steady for ninety more seconds, Meridian would be the first human outpost to answer.",
+    ),
+    (
+        "NON-FIC",
+        "The Architecture of Human Voice",
+        "Every spoken sentence begins long before a single sound wave leaves your lips. A quiet column of air rises from the diaphragm, presses gently against twin folds of muscle inside the larynx, and bursts into a bright spectrum of harmonic overtones.\n\n\
+        From there, the throat, tongue, and soft palate act like a living acoustic studio. Raising the tongue by two millimeters shifts a vowel from warm chest resonance into crisp forward presence; relaxing the jaw opens space for low frequencies that carry authority without forcing volume.\n\n\
+        When narrating long-form audiobooks, consistency matters far more than theatrical power. Keep a steady hand-width distance from the microphone capsule, angle slightly off-axis to tame sharp plosives, and let punctuation guide your natural breathing pauses.\n\n\
+        Listen carefully to the room between phrases. Clean silence gives every word weight, clarity, and unmistakable human warmth.",
+    ),
+    (
+        "VO REEL",
+        "Commercial & Character Audition Reel",
+        "[TRAILER — LOW & MEASURED]\n\
+        In a city built on forgotten frequencies, one signal survived the blackout. This autumn, every whisper has a price.\n\n\
+        [DOCUMENTARY — WARM & CURIOUS]\n\
+        Beneath three hundred feet of glacial ice, engineers discovered an ancient river system still flowing in complete darkness—untouched for ten thousand years.\n\n\
+        [CHARACTER — GRAVELY CAPTAIN]\n\
+        Check the pressure seals and stow your gear! When that storm wall hits the ridge, we won't get a second chance to bring the airship home.\n\n\
+        [COMMERCIAL — FRIENDLY & NATURAL]\n\
+        Morning coffee shouldn't feel like a compromise. Slow-roasted in small batches, delivered fresh to your door before the alarm even rings.",
+    ),
+];
 
-As you speak into your microphone, the reader tracks your vocal cadence and highlights each word and sentence in real time without shifting the page layout. If you pause for a breath or a beat, the highlight waits patiently for your voice.
-
-Need a clean retake? Click any word on the page to jump right back to that spot, or press the R key to rewind to the start of the current sentence.
-
-When you finish a take, Atomic Voice checks your RMS loudness, true peak ceiling, and noise floor against ACX audiobook standards automatically. You can also export a one-click ACX master directly from the Studio panel.
-
-Take a steady breath, keep a consistent distance from your mic, and read at your natural pace. Every page turn happens automatically as you reach the final word.";
+pub const DEFAULT_SAMPLE_TITLE: &str = EXAMPLES[0].1;
+pub const DEFAULT_SAMPLE_TEXT: &str = EXAMPLES[0].2;
 
 #[derive(Clone, Debug)]
 pub struct WordToken {
     pub word: String,
+    pub norm: String,
     pub para_end: bool,
     pub sentence_id: usize,
     pub page_idx: usize,
-    pub weight: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +72,6 @@ pub struct ReaderDoc {
     pub raw_text: String,
     pub tokens: Vec<WordToken>,
     pub pages: Vec<PageSpan>,
-    pub avg_weight: f32,
 }
 
 impl ReaderDoc {
@@ -62,15 +91,12 @@ impl ReaderDoc {
             let words: Vec<&str> = para.split_whitespace().collect();
             for (idx, w) in words.iter().enumerate() {
                 let para_end = idx + 1 == words.len();
-                let syl = estimate_syllables(w);
-                let punct_pause = punctuation_pause(w);
-                let weight = 0.45 + 0.55 * (syl as f32) + punct_pause + if para_end { 1.15 } else { 0.0 };
                 tokens.push(WordToken {
                     word: (*w).to_string(),
+                    norm: normalize_word(w),
                     para_end,
                     sentence_id,
                     page_idx: 0,
-                    weight,
                 });
                 if ends_sentence(w) || para_end {
                     sentence_id += 1;
@@ -78,21 +104,15 @@ impl ReaderDoc {
             }
         }
 
-        let avg_weight = if tokens.is_empty() {
-            1.2
-        } else {
-            tokens.iter().map(|t| t.weight).sum::<f32>() / tokens.len() as f32
-        };
-
         let mut pages = Vec::new();
         if !tokens.is_empty() {
             let mut start = 0usize;
             for i in 0..tokens.len() {
                 let count = i - start + 1;
                 let t = &tokens[i];
-                let should_break = (t.para_end && count >= 85)
-                    || (ends_sentence(&t.word) && count >= 125)
-                    || count >= 150
+                let should_break = (t.para_end && count >= 95)
+                    || (ends_sentence(&t.word) && count >= 135)
+                    || count >= 165
                     || i + 1 == tokens.len();
                 if should_break {
                     let page_idx = pages.len();
@@ -110,7 +130,6 @@ impl ReaderDoc {
             raw_text,
             tokens,
             pages,
-            avg_weight: avg_weight.max(0.5),
         }
     }
 
@@ -133,44 +152,13 @@ impl ReaderDoc {
     pub fn sentence_start(&self, sentence_id: usize) -> Option<usize> {
         self.tokens.iter().position(|t| t.sentence_id == sentence_id)
     }
-}
 
-fn estimate_syllables(word: &str) -> usize {
-    let clean: String = word
-        .chars()
-        .filter(|c| c.is_ascii_alphabetic())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    if clean.is_empty() {
-        return 1;
-    }
-    let bytes = clean.as_bytes();
-    let is_vowel = |b: u8| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
-    let mut groups = 0usize;
-    let mut prev_v = false;
-    for &b in bytes {
-        let v = is_vowel(b);
-        if v && !prev_v {
-            groups += 1;
-        }
-        prev_v = v;
-    }
-    if bytes.len() > 2 && bytes.ends_with(b"e") && !bytes.ends_with(b"le") && groups > 1 {
-        groups -= 1;
-    }
-    groups.clamp(1, 7)
-}
-
-fn punctuation_pause(word: &str) -> f32 {
-    let trimmed = word.trim_end_matches(|c: char| matches!(c, '"' | '\'' | ')' | ']' | '”' | '’'));
-    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…') {
-        1.05
-    } else if trimmed.ends_with(',') || trimmed.ends_with(';') || trimmed.ends_with(':') {
-        0.50
-    } else if trimmed.ends_with('—') || trimmed.ends_with("--") {
-        0.40
-    } else {
-        0.0
+    pub fn vocabulary_words(&self) -> Vec<String> {
+        self.tokens
+            .iter()
+            .filter(|t| !t.norm.is_empty())
+            .map(|t| t.norm.clone())
+            .collect()
     }
 }
 
@@ -179,45 +167,90 @@ fn ends_sentence(word: &str) -> bool {
     trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…')
 }
 
+pub fn normalize_word(w: &str) -> String {
+    let mut out = String::with_capacity(w.len());
+    for c in w.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn phonetic_stem(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    let replaced = s.replace("ph", "f").replace("ck", "k").replace("qu", "kw");
+    for ch in replaced.chars() {
+        let c = match ch {
+            'c' => 'k',
+            'z' => 's',
+            other => other,
+        };
+        if c != prev {
+            out.push(c);
+            prev = c;
+        }
+    }
+    if out.len() > 3 && out.ends_with('e') {
+        out.pop();
+    }
+    out
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.is_empty() {
+        return bb.len();
+    }
+    if bb.is_empty() {
+        return ab.len();
+    }
+    let mut prev: Vec<usize> = (0..=bb.len()).collect();
+    let mut cur = vec![0usize; bb.len() + 1];
+    for (i, &ca) in ab.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, &cb) in bb.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (cur[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[bb.len()]
+}
+
+pub fn words_match(spoken: &str, target: &str) -> bool {
+    if spoken.is_empty() || target.is_empty() {
+        return false;
+    }
+    if spoken == target {
+        return true;
+    }
+    if spoken.len() >= 3 && target.len() >= 3 && phonetic_stem(spoken) == phonetic_stem(target) {
+        return true;
+    }
+    if target.len() >= 4 && spoken.len() >= 3 {
+        let max_d = if target.len() >= 7 { 2 } else { 1 };
+        return levenshtein(spoken, target) <= max_d;
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
-// Voice-Synchronized Cadence Follower
+// Live Spoken-Word Script Alignment Follower (No Timer Scrolling)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct VoiceFollower {
     pub cursor: usize,
     pub current_page: usize,
-    pub word_frac: f32,
     pub speaking: bool,
+    pub last_heard: String,
+    pub match_flash: f32,
     speech_hold: f32,
-    fast_env: f32,
-    slow_env: f32,
-    onset_cooldown: f32,
-    clock_s: f32,
-    onset_times: [f32; 12],
-    onset_count: usize,
-    onset_head: usize,
-    pub tempo_mult: f32,
-}
-
-impl Default for VoiceFollower {
-    fn default() -> Self {
-        VoiceFollower {
-            cursor: 0,
-            current_page: 0,
-            word_frac: 0.0,
-            speaking: false,
-            speech_hold: 0.0,
-            fast_env: -90.0,
-            slow_env: -90.0,
-            onset_cooldown: 0.0,
-            clock_s: 0.0,
-            onset_times: [0.0; 12],
-            onset_count: 0,
-            onset_head: 0,
-            tempo_mult: 1.0,
-        }
-    }
+    last_utt_id: u64,
+    last_utt_words: Vec<String>,
 }
 
 impl VoiceFollower {
@@ -225,7 +258,6 @@ impl VoiceFollower {
         if doc.tokens.is_empty() {
             self.cursor = 0;
             self.current_page = 0;
-            self.word_frac = 0.0;
             return;
         }
         if self.cursor >= doc.tokens.len() {
@@ -238,25 +270,21 @@ impl VoiceFollower {
         if doc.tokens.is_empty() {
             self.cursor = 0;
             self.current_page = 0;
-            self.word_frac = 0.0;
             return;
         }
         self.cursor = word_idx.min(doc.tokens.len() - 1);
         self.current_page = doc.tokens[self.cursor].page_idx;
-        self.word_frac = 0.0;
     }
 
     pub fn set_page(&mut self, doc: &ReaderDoc, page: usize) {
         if doc.pages.is_empty() {
             self.current_page = 0;
             self.cursor = 0;
-            self.word_frac = 0.0;
             return;
         }
         let p = page.min(doc.pages.len() - 1);
         self.current_page = p;
         self.cursor = doc.pages[p].start;
-        self.word_frac = 0.0;
     }
 
     pub fn retake_sentence(&mut self, doc: &ReaderDoc) {
@@ -275,93 +303,132 @@ impl VoiceFollower {
         self.jump_to(doc, start);
     }
 
-    pub fn step_sentence(&mut self, doc: &ReaderDoc, delta: isize) {
-        if doc.tokens.is_empty() {
-            return;
-        }
-        self.clamp_to_doc(doc);
-        let cur_sid = doc.tokens[self.cursor].sentence_id as isize;
-        let max_sid = doc.tokens.last().map_or(0, |t| t.sentence_id) as isize;
-        let target_sid = (cur_sid + delta).clamp(0, max_sid) as usize;
-        if let Some(idx) = doc.sentence_start(target_sid) {
-            self.jump_to(doc, idx);
-        }
-    }
-
-    pub fn step(
-        &mut self,
-        doc: &ReaderDoc,
-        dt: f32,
-        voice_db: f32,
-        speech_formant_db: f32,
-        wpm: f32,
-        follow: bool,
-    ) {
-        if doc.tokens.is_empty() || dt <= 0.0 {
-            self.speaking = false;
-            return;
-        }
-        self.clamp_to_doc(doc);
-        self.clock_s += dt;
-        self.onset_cooldown = (self.onset_cooldown - dt).max(0.0);
-
-        // Smooth syllable-onset tracking in speech formant band (300 Hz .. 3.5 kHz)
-        let a_fast = 1.0 - (-dt / 0.035).exp();
-        let a_slow = 1.0 - (-dt / 0.180).exp();
-        self.fast_env += (speech_formant_db - self.fast_env) * a_fast;
-        self.slow_env += (speech_formant_db - self.slow_env) * a_slow;
-
-        let active_now = voice_db > -47.0 && speech_formant_db > -53.0;
-        if active_now {
+    /// Update only mic-speaking LED and match highlight flash (never moves cursor on a timer).
+    pub fn tick(&mut self, dt: f32, voice_db: f32) {
+        if voice_db > -47.0 {
             self.speech_hold = 0.22;
         } else {
             self.speech_hold = (self.speech_hold - dt).max(0.0);
         }
         self.speaking = self.speech_hold > 0.0;
+        self.match_flash = (self.match_flash - dt).max(0.0);
+    }
 
-        if active_now && (self.fast_env - self.slow_env) > 2.6 && self.onset_cooldown <= 0.0 {
-            self.onset_cooldown = 0.11;
-            self.onset_times[self.onset_head] = self.clock_s;
-            self.onset_head = (self.onset_head + 1) % self.onset_times.len();
-            self.onset_count = (self.onset_count + 1).min(self.onset_times.len());
+    /// Align recognized spoken words against `doc.tokens` around `self.cursor`.
+    pub fn ingest_speech(
+        &mut self,
+        doc: &ReaderDoc,
+        utterance_id: u64,
+        is_final: bool,
+        transcript: &str,
+    ) -> bool {
+        if doc.tokens.is_empty() {
+            return false;
+        }
+        self.clamp_to_doc(doc);
 
-            if self.onset_count >= 4 {
-                let mut newest = self.clock_s;
-                let mut oldest = self.clock_s;
-                for i in 0..self.onset_count {
-                    let idx = (self.onset_head + self.onset_times.len() - 1 - i) % self.onset_times.len();
-                    let t = self.onset_times[idx];
-                    newest = newest.max(t);
-                    oldest = oldest.min(t);
+        let raw_words: Vec<&str> = transcript.split_whitespace().collect();
+        if !raw_words.is_empty() {
+            let start = raw_words.len().saturating_sub(9);
+            self.last_heard = raw_words[start..].join(" ");
+        }
+
+        let spoken: Vec<String> = raw_words
+            .iter()
+            .map(|w| normalize_word(w))
+            .filter(|w| !w.is_empty())
+            .collect();
+        if spoken.is_empty() {
+            return false;
+        }
+
+        let common_prefix = if self.last_utt_id == utterance_id {
+            self.last_utt_words
+                .iter()
+                .zip(spoken.iter())
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            0
+        };
+        let tail = &spoken[common_prefix..];
+
+        let mut moved = false;
+        for w in tail {
+            // Check immediate next word first (+1), then current (0), then +2/+3 for distinctive words
+            let mut matched_idx = None;
+            let candidates: &[usize] = if w.len() >= 3 { &[1, 0, 2, 3] } else { &[1, 0] };
+            for &off in candidates {
+                let idx = self.cursor + off;
+                if idx < doc.tokens.len() && words_match(w, &doc.tokens[idx].norm) {
+                    matched_idx = Some(idx);
+                    break;
                 }
-                let span = (newest - oldest).max(0.35);
-                let syl_per_sec = (self.onset_count as f32 - 1.0) / span;
-                let target_syl_per_sec = (wpm / 60.0) * 1.45;
-                let ratio = (syl_per_sec / target_syl_per_sec.max(1.0)).clamp(0.78, 1.32);
-                self.tempo_mult += (ratio - self.tempo_mult) * 0.25;
+            }
+            if let Some(k) = matched_idx {
+                self.advance_to_matched(doc, k);
+                moved = true;
             }
         }
 
-        if !follow || !self.speaking {
-            return;
+        // Multi-word phrase re-lock if the reader skipped ahead or retook a nearby sentence
+        if !moved && spoken.len() >= 2 {
+            let win_lo = self.cursor.saturating_sub(18);
+            let win_hi = (self.cursor + 45).min(doc.tokens.len());
+            if let Some(target_end) = find_phrase_match(&doc.tokens[win_lo..win_hi], &spoken, self.cursor - win_lo) {
+                self.advance_to_matched(doc, win_lo + target_end);
+                moved = true;
+            }
         }
 
-        let token = &doc.tokens[self.cursor];
-        let words_per_sec = (wpm.clamp(60.0, 320.0) * self.tempo_mult) / 60.0;
-        let rel_speed = (doc.avg_weight / token.weight.max(0.45)).clamp(0.42, 1.75);
-        self.word_frac += dt * words_per_sec * rel_speed;
+        self.last_utt_id = utterance_id;
+        if is_final {
+            self.last_utt_words.clear();
+        } else {
+            self.last_utt_words = spoken;
+        }
+        moved
+    }
 
-        while self.word_frac >= 1.0 {
-            self.word_frac -= 1.0;
-            if self.cursor + 1 < doc.tokens.len() {
-                self.cursor += 1;
-                self.current_page = doc.tokens[self.cursor].page_idx;
-            } else {
-                self.word_frac = 0.99;
-                break;
+    fn advance_to_matched(&mut self, doc: &ReaderDoc, k: usize) {
+        let cur_page = doc.tokens[k].page_idx;
+        // If speaker just said the final word on the current page, turn page immediately
+        if k + 1 < doc.tokens.len() && doc.tokens[k + 1].page_idx != cur_page {
+            self.cursor = k + 1;
+            self.current_page = doc.tokens[k + 1].page_idx;
+        } else {
+            self.cursor = k;
+            self.current_page = cur_page;
+        }
+        self.match_flash = 0.55;
+    }
+}
+
+fn find_phrase_match(window: &[WordToken], spoken: &[String], rel_cursor: usize) -> Option<usize> {
+    // Try 3-word suffix first, then 2-word suffix with at least one >=4-char distinctive word
+    for phrase_len in [3usize, 2usize] {
+        if spoken.len() < phrase_len || window.len() < phrase_len {
+            continue;
+        }
+        let phrase = &spoken[spoken.len() - phrase_len..];
+        if phrase_len == 2 && phrase.iter().all(|w| w.len() < 4) {
+            continue;
+        }
+        let mut best: Option<(usize, usize)> = None; // (distance_from_cursor, end_idx)
+        for i in 0..=window.len() - phrase_len {
+            if (0..phrase_len).all(|j| words_match(&phrase[j], &window[i + j].norm)) {
+                let end_idx = i + phrase_len - 1;
+                let dist = end_idx.abs_diff(rel_cursor);
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, end_idx));
+                }
             }
+        }
+        if let Some((_, end_idx)) = best {
+            return Some(end_idx);
         }
     }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -556,10 +623,7 @@ fn clean_markdown(text: &str) -> String {
     for line in text.replace("\r\n", "\n").lines() {
         let trimmed = line.trim();
         let stripped = trimmed.trim_start_matches('#').trim_start();
-        let cleaned = stripped
-            .replace("**", "")
-            .replace("__", "")
-            .replace('`', "");
+        let cleaned = stripped.replace("**", "").replace("__", "").replace('`', "");
         out.push_str(&cleaned);
         out.push('\n');
     }
@@ -927,8 +991,7 @@ fn extract_docx(bytes: &[u8]) -> Result<String, String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let name = e.name();
-                if name.as_ref() == b"w:t" {
+                if e.name().as_ref() == b"w:t" {
                     in_text = true;
                 }
             }
@@ -1061,11 +1124,7 @@ fn extract_epub(bytes: &[u8]) -> Result<String, String> {
                                     }
                                 }
                                 if let (Some(i), Some(h)) = (id, href) {
-                                    let full = if base_dir.is_empty() {
-                                        h
-                                    } else {
-                                        format!("{base_dir}/{h}")
-                                    };
+                                    let full = if base_dir.is_empty() { h } else { format!("{base_dir}/{h}") };
                                     manifest.insert(i, full);
                                 }
                             }
@@ -1524,20 +1583,47 @@ mod tests {
     }
 
     #[test]
-    fn voice_follower_advances_only_while_speaking() {
+    fn spoken_words_advance_cursor_sequentially_and_ignore_offscript_chatter() {
         let doc = ReaderDoc::from_text("Sample", DEFAULT_SAMPLE_TEXT);
         let mut vf = VoiceFollower::default();
-        for _ in 0..20 {
-            vf.step(&doc, 0.033, -75.0, -75.0, 160.0, true);
-        }
-        assert_eq!(vf.cursor, 0);
-        assert!(!vf.speaking);
 
-        for _ in 0..40 {
-            vf.step(&doc, 0.033, -20.0, -24.0, 180.0, true);
+        // Off-script chatter should not move cursor
+        assert!(!vf.ingest_speech(&doc, 1, true, "testing microphone banana helicopter"));
+        assert_eq!(vf.cursor, 0);
+
+        // Speaking the opening words advances word-by-word
+        assert!(vf.ingest_speech(&doc, 2, false, "rain tapped"));
+        assert_eq!(doc.tokens[vf.cursor].norm, "tapped");
+        assert!(vf.ingest_speech(&doc, 2, true, "rain tapped a steady rhythm"));
+        assert_eq!(doc.tokens[vf.cursor].norm, "rhythm");
+    }
+
+    #[test]
+    fn phrase_relock_recovers_when_reader_skips_ahead() {
+        let doc = ReaderDoc::from_text("Sample", DEFAULT_SAMPLE_TEXT);
+        let mut vf = VoiceFollower::default();
+        assert!(vf.ingest_speech(&doc, 5, true, "nobody enters after midnight"));
+        assert_eq!(doc.tokens[vf.cursor].norm, "midnight");
+    }
+
+    #[test]
+    fn page_turns_automatically_when_final_word_of_page_is_spoken() {
+        let mut text = String::new();
+        for i in 0..25 {
+            text.push_str(&format!("Paragraph {i} contains enough words to split cleanly across multiple pages. "));
+            if i % 4 == 3 {
+                text.push_str("\n\n");
+            }
         }
-        assert!(vf.speaking);
-        assert!(vf.cursor > 0);
+        let doc = ReaderDoc::from_text("Multi", text);
+        assert!(doc.page_count() >= 2);
+        let page0_end = doc.pages[0].end - 1;
+        let mut vf = VoiceFollower::default();
+        vf.jump_to(&doc, page0_end - 1);
+        let final_word = doc.tokens[page0_end].word.clone();
+        assert!(vf.ingest_speech(&doc, 10, true, &final_word));
+        assert_eq!(vf.current_page, 1);
+        assert_eq!(vf.cursor, doc.pages[1].start);
     }
 
     #[test]
@@ -1549,7 +1635,6 @@ mod tests {
 
         let name = b"word/document.xml";
         let mut zip = Vec::new();
-        // Local file header
         zip.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
         zip.extend_from_slice(&20u16.to_le_bytes());
         zip.extend_from_slice(&0u16.to_le_bytes());

@@ -149,6 +149,7 @@ fn main() -> Result<()> {
                 cable_target_ms,
                 monitor_target_ms: 1.0,
                 with_dfn: !no_dfn,
+                speech_tx: None,
             };
             let engine = Engine::start(cfg, params)?;
             console(&engine)
