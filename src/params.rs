@@ -105,6 +105,8 @@ pub const EQ_Q: [f32; EQ_BANDS] = [0.7, 1.0, 1.0, 1.0, 0.7];
 pub struct Params {
     pub bypass: AtomicBool,
     pub muted: AtomicBool,
+    /// 1-based input channel index (read live by the input callback).
+    pub input_channel: AtomicU32,
 
     pub input_gain_db: AtomicF32,
     pub lowcut_on: AtomicBool,
@@ -144,6 +146,7 @@ impl Default for Params {
         let p = Params {
             bypass: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            input_channel: AtomicU32::new(1),
             input_gain_db: AtomicF32::new(0.0),
             lowcut_on: AtomicBool::new(true),
             lowcut_hz: AtomicF32::new(80.0),

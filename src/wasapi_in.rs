@@ -79,7 +79,6 @@ pub(crate) fn spawn(
             };
             let _ = tx.send(Ok(desc));
             let frame_bytes = fmt.bytes() * ch;
-            let idx = st.ch_idx.min(ch - 1);
             // Room for a few periods; WASAPI never hands over more than its buffer.
             let cap = client.get_buffer_size().unwrap_or(4096) as usize * 4;
             let mut buf = vec![0u8; cap * frame_bytes];
@@ -99,8 +98,8 @@ pub(crate) fn spawn(
                         break;
                     }
                     let data = &buf[..frames as usize * frame_bytes];
-                    st.process_block(frames as usize, |f| {
-                        let o = f * frame_bytes + idx * fmt.bytes();
+                    st.process_block(frames as usize, ch, |f, c| {
+                        let o = f * frame_bytes + c * fmt.bytes();
                         fmt.read(&data[o..o + fmt.bytes()])
                     });
                     // In exclusive mode there is exactly one packet per event.

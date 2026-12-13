@@ -90,7 +90,7 @@ impl Default for Settings {
         let p = Params::default();
         p.apply_preset("natural");
         let mut s = Settings::from_params(&p);
-        s.theme = Theme::Auto;
+        s.theme = Theme::Dark;
         s.input_device = String::new();
         s.input_channel = 1;
         s.output_device = String::new();
@@ -107,7 +107,7 @@ impl Settings {
         Settings {
             theme: Theme::Auto,
             input_device: String::new(),
-            input_channel: 1,
+            input_channel: p.input_channel.load(Ordering::Relaxed).max(1) as usize,
             input_mode: InputMode::LowLatency,
             output_device: String::new(),
             monitor_device: String::new(),
@@ -152,6 +152,7 @@ impl Settings {
         let w = |b: &std::sync::atomic::AtomicBool, v: bool| b.store(v, Ordering::Relaxed);
         w(&p.bypass, self.bypass);
         w(&p.muted, self.muted);
+        p.input_channel.store(self.input_channel.max(1) as u32, Ordering::Relaxed);
         p.input_gain_db.set(self.input_gain_db);
         w(&p.lowcut_on, self.lowcut_on);
         p.lowcut_hz.set(self.lowcut_hz);

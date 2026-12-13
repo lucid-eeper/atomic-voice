@@ -63,6 +63,8 @@ pub struct Stats {
     pub input_rms: AtomicF32,
     pub output_peak: AtomicF32,
     pub output_rms: AtomicF32,
+    pub channel_peaks: [AtomicF32; 4],
+    pub input_channels: AtomicU64,
     pub gate_gain: AtomicF32,
     pub deesser_gr_db: AtomicF32,
     pub comp_gr_db: AtomicF32,
@@ -87,6 +89,13 @@ impl Default for Stats {
             input_rms: AtomicF32::zero(),
             output_peak: AtomicF32::zero(),
             output_rms: AtomicF32::zero(),
+            channel_peaks: [
+                AtomicF32::zero(),
+                AtomicF32::zero(),
+                AtomicF32::zero(),
+                AtomicF32::zero(),
+            ],
+            input_channels: AtomicU64::new(0),
             gate_gain: AtomicF32::new(1.0),
             deesser_gr_db: AtomicF32::zero(),
             comp_gr_db: AtomicF32::zero(),
@@ -197,6 +206,7 @@ impl Engine {
         let in_cfg = devices::stream_config(&in_sup, cfg.buffer);
         let in_ch = in_cfg.channels as usize;
         let ch_idx = cfg.input_channel.saturating_sub(1).min(in_ch - 1);
+        let _ = ch_idx;
 
         let cable_dev = devices::find(&out_host, &cfg.cable, false)?;
         let cable_sup = devices::pick_config(&cable_dev, false)?;
@@ -291,7 +301,6 @@ impl Engine {
             rec_raw,
             worker: worker.thread().clone(),
             channels: in_ch,
-            ch_idx,
         };
         #[allow(unused_mut)]
         let mut capture_thread = None;
@@ -375,26 +384,46 @@ pub(crate) struct InputState {
     rec_raw: Tap,
     worker: Thread,
     pub(crate) channels: usize,
-    pub(crate) ch_idx: usize,
 }
 
 impl InputState {
-    /// Handle one block of `frames` frames; `sample(f)` returns the mic sample of frame `f`.
+    /// Handle one block of `frames` frames across `channels`; `sample_at(f, c)` returns sample for frame `f`, channel `c`.
     #[inline]
-    pub(crate) fn process_block(&mut self, frames: usize, mut sample: impl FnMut(usize) -> f32) {
+    pub(crate) fn process_block(
+        &mut self,
+        frames: usize,
+        channels: usize,
+        mut sample_at: impl FnMut(usize, usize) -> f32,
+    ) {
         let p = &*self.params;
         self.pre.update(p);
         let monitor_on = p.monitor_on.load(Ordering::Relaxed);
         let bypass = p.bypass.load(Ordering::Relaxed);
+        let ch_count = channels.max(1);
+        let ch_idx = (p.input_channel.load(Ordering::Relaxed) as usize)
+            .saturating_sub(1)
+            .min(ch_count - 1);
         self.mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
         if monitor_on {
             self.mon_chain.update(p);
         }
         let mut peak = 0f32;
+        let mut ch_peaks = [0f32; 4];
+        let tracked_ch = ch_count.min(4);
         let mut sum_sq = 0f32;
         let mut overrun = 0u64;
         for f in 0..frames {
-            let x = sample(f);
+            let mut x = 0f32;
+            for c in 0..tracked_ch {
+                let s = sample_at(f, c);
+                ch_peaks[c] = ch_peaks[c].max(s.abs());
+                if c == ch_idx {
+                    x = s;
+                }
+            }
+            if ch_idx >= tracked_ch {
+                x = sample_at(f, ch_idx);
+            }
             self.rec_raw.push(x);
             peak = peak.max(x.abs());
             sum_sq += x * x;
@@ -411,6 +440,10 @@ impl InputState {
             }
         }
         peak_hold(&self.stats.input_peak, peak);
+        for c in 0..tracked_ch {
+            peak_hold(&self.stats.channel_peaks[c], ch_peaks[c]);
+        }
+        self.stats.input_channels.store(ch_count as u64, Ordering::Relaxed);
         self.stats.input_rms.set((sum_sq / frames.max(1) as f32).sqrt());
         if overrun > 0 {
             self.stats.proc_overruns.fetch_add(overrun, Ordering::Relaxed);
@@ -431,8 +464,7 @@ where
         cfg.clone(),
         move |data: &[T], _info| {
             let ch = st.channels;
-            let idx = st.ch_idx;
-            st.process_block(data.len() / ch, |f| data[f * ch + idx].to_sample::<f32>());
+            st.process_block(data.len() / ch, ch, |f, c| data[f * ch + c].to_sample::<f32>());
         },
         move |e| {
             eprintln!("[input] stream error: {e}");
