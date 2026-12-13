@@ -163,7 +163,7 @@ fn run_file(input: PathBuf, out_dir: Option<PathBuf>, preset: &str, gain: f32, n
     std::fs::create_dir_all(&dir)?;
     let stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
     eprintln!("Loading models…");
-    let mut ns = ns::Suppressor::new(true, 100.0)?;
+    let mut ns = ns::Suppressor::new(true, 100.0, 0.02)?;
     println!(
         "{:<38} {:>10} {:>12} {:>16}",
         "mode", "time (s)", "x realtime", "worst frame (ms)"

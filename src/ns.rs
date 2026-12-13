@@ -20,27 +20,34 @@ static DFN3_LL_MODEL: &[u8] = include_bytes!("../models/DeepFilterNet3_ll_onnx.t
 struct Dfn {
     model: DfTract,
     atten_lim: f32,
+    pf_beta: f32,
 }
 
 impl Dfn {
-    fn load(bytes: &[u8], atten_lim_db: f32) -> Result<Self> {
+    fn load(bytes: &[u8], atten_lim_db: f32, pf_beta: f32) -> Result<Self> {
         let params = DfParams::from_bytes(bytes).context("reading DeepFilterNet model")?;
         // Same thresholds as the official `deep-filter` tool (the library defaults skip
         // stages too eagerly and hurt the look-ahead model badly in our tests).
         let rp = RuntimeParams::default_with_ch(1)
             .with_atten_lim(atten_lim_db)
+            .with_post_filter(pf_beta)
             .with_thresholds(-15.0, 35.0, 35.0);
         let model = DfTract::new(params, &rp).context("starting DeepFilterNet")?;
         Ok(Dfn {
             model,
             atten_lim: atten_lim_db,
+            pf_beta,
         })
     }
 
-    fn process(&mut self, input: &[f32], output: &mut [f32], atten_lim_db: f32) {
+    fn process(&mut self, input: &[f32], output: &mut [f32], atten_lim_db: f32, pf_beta: f32) {
         if atten_lim_db != self.atten_lim {
             self.atten_lim = atten_lim_db;
             self.model.set_atten_lim(atten_lim_db);
+        }
+        if pf_beta != self.pf_beta {
+            self.pf_beta = pf_beta;
+            self.model.set_pf_beta(pf_beta);
         }
         let noisy = ArrayView2::from_shape((1, FRAME), input).expect("frame shape");
         let enh = ArrayViewMut2::from_shape((1, FRAME), output).expect("frame shape");
@@ -62,11 +69,11 @@ pub struct Suppressor {
 impl Suppressor {
     /// Load every engine up front so switching between them is instant.
     /// `with_dfn = false` skips DeepFilterNet (faster start-up, Light/Off only).
-    pub fn new(with_dfn: bool, atten_lim_db: f32) -> Result<Self> {
+    pub fn new(with_dfn: bool, atten_lim_db: f32, pf_beta: f32) -> Result<Self> {
         let (fast, best) = if with_dfn {
             (
-                Some(Dfn::load(DFN3_LL_MODEL, atten_lim_db)?),
-                Some(Dfn::load(DFN3_MODEL, atten_lim_db)?),
+                Some(Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta)?),
+                Some(Dfn::load(DFN3_MODEL, atten_lim_db, pf_beta)?),
             )
         } else {
             (None, None)
@@ -93,7 +100,7 @@ impl Suppressor {
     }
 
     /// Process exactly one 480-sample frame. `Off` copies the input.
-    pub fn process(&mut self, mode: NsMode, input: &[f32], output: &mut [f32], atten_lim_db: f32) {
+    pub fn process(&mut self, mode: NsMode, input: &[f32], output: &mut [f32], atten_lim_db: f32, pf_beta: f32) {
         debug_assert_eq!(input.len(), FRAME);
         debug_assert_eq!(output.len(), FRAME);
         match mode {
@@ -109,11 +116,11 @@ impl Suppressor {
                 }
             }
             NsMode::Fast => match self.fast.as_mut() {
-                Some(d) => d.process(input, output, atten_lim_db),
+                Some(d) => d.process(input, output, atten_lim_db, pf_beta),
                 None => output.copy_from_slice(input),
             },
             NsMode::Best => match self.best.as_mut() {
-                Some(d) => d.process(input, output, atten_lim_db),
+                Some(d) => d.process(input, output, atten_lim_db, pf_beta),
                 None => output.copy_from_slice(input),
             },
         }

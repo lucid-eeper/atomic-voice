@@ -166,29 +166,27 @@ using System.Speech.Recognition;
 
 public class StdinPcmStream : Stream {{
     private readonly Stream _inner;
+    private long _pos = 0;
     public StdinPcmStream(Stream inner) {{ _inner = inner; }}
     public override bool CanRead {{ get {{ return true; }} }}
-    public override bool CanSeek {{ get {{ return false; }} }}
+    public override bool CanSeek {{ get {{ return true; }} }}
     public override bool CanWrite {{ get {{ return false; }} }}
     public override long Length {{ get {{ return long.MaxValue; }} }}
-    public override long Position {{ get {{ return 0; }} set {{ }} }}
+    public override long Position {{ get {{ return _pos; }} set {{ }} }}
     public override void Flush() {{}}
-    public override long Seek(long offset, SeekOrigin origin) {{ throw new NotSupportedException(); }}
-    public override void SetLength(long value) {{ throw new NotSupportedException(); }}
-    public override void Write(byte[] buffer, int offset, int count) {{ throw new NotSupportedException(); }}
+    public override long Seek(long offset, SeekOrigin origin) {{ return _pos; }}
+    public override void SetLength(long value) {{}}
+    public override void Write(byte[] buffer, int offset, int count) {{}}
     public override int Read(byte[] buffer, int offset, int count) {{
-        int total = 0;
-        while (total < count) {{
-            int n = _inner.Read(buffer, offset + total, count - total);
-            if (n <= 0) break;
-            total += n;
-        }}
-        return total;
+        int n = _inner.Read(buffer, offset, count);
+        if (n > 0) _pos += n;
+        return n;
     }}
 }}
 
 public static class LiveVoiceStt {{
     private static Grammar _scriptGrammar = null;
+    private static Grammar _pendingGrammar = null;
     private static DateTime _lastMtime = DateTime.MinValue;
     private static long _uttId = 1;
 
@@ -244,6 +242,14 @@ public static class LiveVoiceStt {{
                 _uttId++;
             }};
             eng.SpeechRecognitionRejected += (s, e) => {{ _uttId++; }};
+            eng.RecognizerUpdateReached += (s, e) => {{
+                if (_pendingGrammar != null) {{
+                    if (_scriptGrammar != null) eng.UnloadGrammar(_scriptGrammar);
+                    _scriptGrammar = _pendingGrammar;
+                    _pendingGrammar = null;
+                    eng.LoadGrammar(_scriptGrammar);
+                }}
+            }};
 
             eng.RecognizeAsync(RecognizeMode.Multiple);
             while (true) {{
@@ -253,10 +259,8 @@ public static class LiveVoiceStt {{
                         var mt = File.GetLastWriteTimeUtc(vocabPath);
                         if (mt != _lastMtime) {{
                             _lastMtime = mt;
-                            var nextG = BuildScriptGrammar(vocabPath);
-                            var oldG = _scriptGrammar;
-                            _scriptGrammar = nextG;
-                            eng.RequestRecognizerUpdate(new object[] {{ oldG, nextG }});
+                            _pendingGrammar = BuildScriptGrammar(vocabPath);
+                            eng.RequestRecognizerUpdate();
                         }}
                     }}
                 }} catch {{}}

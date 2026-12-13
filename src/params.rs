@@ -145,6 +145,8 @@ pub struct Params {
     pub ns_mode: AtomicU32,
     /// Maximum noise reduction for DeepFilterNet, in dB. 100 = unlimited.
     pub ns_atten_lim_db: AtomicF32,
+    /// DeepFilterNet3 psychoacoustic post-filter strength (0.0 = off, 0.02 = default, 0.05 = strong).
+    pub ns_post_filter: AtomicF32,
 
     pub gate_on: AtomicBool,
     pub gate_threshold_db: AtomicF32,
@@ -185,6 +187,7 @@ impl Default for Params {
             lowcut_hz: AtomicF32::new(80.0),
             ns_mode: AtomicU32::new(NsMode::Fast as u32),
             ns_atten_lim_db: AtomicF32::new(100.0),
+            ns_post_filter: AtomicF32::new(0.02),
             gate_on: AtomicBool::new(true),
             gate_threshold_db: AtomicF32::new(-55.0),
             gate_range_db: AtomicF32::new(-20.0),

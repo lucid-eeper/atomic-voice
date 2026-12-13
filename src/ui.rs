@@ -146,15 +146,28 @@ pub struct VoiceApp {
     studio_mode: StudioMode,
     singing_show_lyrics: bool,
     selected_node_id: u32,
+    selected_nodes: Vec<u32>,
+    marquee_start: Option<Pos2>,
+    clipboard_graph: Option<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    undo_stack: Vec<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    redo_stack: Vec<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    drag_undo_pushed: bool,
     active_wire: Option<ActiveWire>,
     wire_click_mode: bool,
     spawn_menu_pos: Option<Pos2>,
     zen_pop: Option<ZenPop>,
     anim_t: f32,
+    last_frame: std::time::Instant,
+    visual_accum: f32,
     is_fullscreen: bool,
     is_maximized: bool,
 
     // Ballistic meters + calm hysteretic readouts
+    pending_in_peak: f32,
+    pending_out_peak: f32,
+    pending_ch_peaks: [f32; 4],
+    pending_spec_pre: [f32; SPECTRUM_BINS],
+    pending_spec_post: [f32; SPECTRUM_BINS],
     meter_in: f32,
     meter_out: f32,
     disp_in_db: f32,
@@ -245,13 +258,26 @@ impl VoiceApp {
             studio_mode: StudioMode::Audiobook,
             singing_show_lyrics: false,
             selected_node_id: 3,
+            selected_nodes: vec![3],
+            marquee_start: None,
+            clipboard_graph: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            drag_undo_pushed: false,
             active_wire: None,
             wire_click_mode: false,
             spawn_menu_pos: None,
             zen_pop: None,
             anim_t: 0.0,
+            last_frame: std::time::Instant::now(),
+            visual_accum: 0.0,
             is_fullscreen: false,
             is_maximized: false,
+            pending_in_peak: 0.0,
+            pending_out_peak: 0.0,
+            pending_ch_peaks: [0.0; 4],
+            pending_spec_pre: [0.0; SPECTRUM_BINS],
+            pending_spec_post: [0.0; SPECTRUM_BINS],
             meter_in: -90.0,
             meter_out: -90.0,
             disp_in_db: -90.0,
@@ -1043,8 +1069,11 @@ impl eframe::App for VoiceApp {
             self.load_reader_path(path);
         }
 
-        // Global keyboard shortcuts (zero animation delay)
+        // Global & Blueprint keyboard shortcuts (zero animation delay)
         if !ctx.egui_wants_keyboard_input() {
+            let mods = ctx.input(|i| i.modifiers);
+            let cmd = mods.command || mods.ctrl;
+
             if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
                 self.is_fullscreen = !self.is_fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
@@ -1057,27 +1086,61 @@ impl eframe::App for VoiceApp {
                     self.zen_pop = None;
                 } else if self.spawn_menu_pos.is_some() {
                     self.spawn_menu_pos = None;
+                } else if self.active_wire.is_some() {
+                    self.active_wire = None;
+                    self.wire_click_mode = false;
                 }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
-                self.page = AppPage::Patch;
+            if !cmd && !mods.alt {
+                if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
+                    self.page = AppPage::Patch;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Num2)) {
+                    self.page = AppPage::Studio;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
+                    self.page = AppPage::Zen;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::M)) {
+                    self.s.muted = !self.s.muted;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::B)) {
+                    self.s.bypass = !self.s.bypass;
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                    self.s.monitor_on = !self.s.monitor_on;
+                }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num2)) {
-                self.page = AppPage::Studio;
+            if self.page == AppPage::Patch && cmd {
+                if ctx.input(|i| i.key_pressed(egui::Key::Z)) {
+                    if mods.shift {
+                        self.redo_graph();
+                    } else {
+                        self.undo_graph();
+                    }
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+                    self.redo_graph();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::A)) {
+                    self.selected_nodes = self.s.graph_nodes.iter().map(|n| n.id).collect();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::C)) {
+                    self.copy_selected_nodes();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::X)) {
+                    self.copy_selected_nodes();
+                    self.delete_selected_nodes(mods.shift);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::V)) {
+                    self.paste_clipboard_nodes();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::D)) {
+                    self.copy_selected_nodes();
+                    self.paste_clipboard_nodes();
+                }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
-                self.page = AppPage::Zen;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::M)) {
-                self.s.muted = !self.s.muted;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::B)) {
-                self.s.bypass = !self.s.bypass;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::H)) {
-                self.s.monitor_on = !self.s.monitor_on;
-            }
-            if self.page == AppPage::Studio {
+            if self.page == AppPage::Studio && !cmd && !mods.alt {
                 if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                     self.toggle_recording();
                 }
@@ -1097,7 +1160,8 @@ impl eframe::App for VoiceApp {
 
         self.apply_theme(&ctx);
         self.poll_engine();
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
+        let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.1);
+        self.last_frame = std::time::Instant::now();
         if self.page == AppPage::Zen
             || matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. })
             || self.master_rx.is_some()
@@ -1117,75 +1181,93 @@ impl eframe::App for VoiceApp {
             }
         }
 
-        // Pull telemetry from running audio engine with smooth bars & calm digits
+        // Pull telemetry on every frame, but advance decay/scroll visuals at fixed 30 Hz wall-clock rate
+        // so rapid mouse movement never accelerates meters, waves, or spectrograms.
+        const VISUAL_STEP: f32 = 1.0 / 30.0;
         if let EngineState::Running { stats, .. } = &self.state {
-            let pin = lin_to_db(stats.input_peak.swap(0.0));
-            let pout = lin_to_db(stats.output_peak.swap(0.0));
-            self.meter_in = if pin > self.meter_in { pin } else { (self.meter_in - 1.5).max(pin) };
-            self.meter_out = if pout > self.meter_out { pout } else { (self.meter_out - 1.5).max(pout) };
-
-            let a = (dt * 9.0).clamp(0.05, 0.45);
-            self.disp_in_db += (self.meter_in - self.disp_in_db) * a;
-            self.disp_out_db += (self.meter_out - self.disp_out_db) * a;
-            self.disp_text_timer += dt;
-            if self.disp_text_timer >= 0.14 {
-                self.disp_text_timer = 0.0;
-                self.shown_in_db = self.disp_in_db;
-                self.shown_out_db = self.disp_out_db;
-                if self.out_is_silent && self.disp_out_db > -57.0 {
-                    self.out_is_silent = false;
-                } else if !self.out_is_silent && self.disp_out_db < -61.0 {
-                    self.out_is_silent = true;
-                }
-            }
-
-            if pin > -0.5 || (!self.s.muted && pout > -0.2) {
-                self.clip_hold_until = self.anim_t + 2.0;
-            }
-
+            self.pending_in_peak = self.pending_in_peak.max(stats.input_peak.swap(0.0));
+            self.pending_out_peak = self.pending_out_peak.max(stats.output_peak.swap(0.0));
             for c in 0..4 {
-                let cp = lin_to_db(stats.channel_peaks[c].swap(0.0));
-                self.ch_meters[c] = if cp > self.ch_meters[c] { cp } else { (self.ch_meters[c] - 1.8).max(cp) };
+                self.pending_ch_peaks[c] = self.pending_ch_peaks[c].max(stats.channel_peaks[c].swap(0.0));
+            }
+            for b in 0..SPECTRUM_BINS {
+                self.pending_spec_pre[b] = self.pending_spec_pre[b].max(stats.spec_pre[b].swap(0.0));
+                self.pending_spec_post[b] = self.pending_spec_post[b].max(stats.spec_post[b].swap(0.0));
             }
 
             self.gate_open = stats.gate_gain.get() > 0.35;
-            let ds_gr = stats.deesser_gr_db.get();
-            self.deess_gr_db += (ds_gr - self.deess_gr_db) * 0.35;
-            let cp_gr = stats.comp_gr_db.get();
-            self.comp_gr_db += (cp_gr - self.comp_gr_db) * 0.35;
-            let lm_gr = stats.limiter_gr_db.get();
-            self.lim_gr_db += (lm_gr - self.lim_gr_db) * 0.35;
+            self.visual_accum += dt;
+            while self.visual_accum >= VISUAL_STEP {
+                self.visual_accum -= VISUAL_STEP;
+                let pin = lin_to_db(self.pending_in_peak);
+                let pout = lin_to_db(self.pending_out_peak);
+                self.pending_in_peak = 0.0;
+                self.pending_out_peak = 0.0;
+                self.meter_in = if pin > self.meter_in { pin } else { (self.meter_in - 1.5).max(pin) };
+                self.meter_out = if pout > self.meter_out { pout } else { (self.meter_out - 1.5).max(pout) };
 
-            // Pull 48-band pre/post voice spectrum bins
-            let mut row = [0.0f32; SPECTRUM_BINS];
-            for b in 0..SPECTRUM_BINS {
-                let pre_lin = stats.spec_pre[b].swap(0.0);
-                let post_lin = stats.spec_post[b].swap(0.0);
-                let pre_db = lin_to_db(pre_lin).clamp(-72.0, 6.0);
-                let post_db = lin_to_db(post_lin).clamp(-72.0, 6.0);
-                self.spec_pre_db[b] = if pre_db > self.spec_pre_db[b] {
-                    self.spec_pre_db[b] + (pre_db - self.spec_pre_db[b]) * 0.65
-                } else {
-                    (self.spec_pre_db[b] - 2.2).max(pre_db).max(-72.0)
-                };
-                self.spec_post_db[b] = if post_db > self.spec_post_db[b] {
-                    self.spec_post_db[b] + (post_db - self.spec_post_db[b]) * 0.65
-                } else {
-                    (self.spec_post_db[b] - 2.2).max(post_db).max(-72.0)
-                };
-                row[b] = ((self.spec_post_db[b] + 66.0) / 56.0).clamp(0.0, 1.0);
-            }
-            if self.spectrogram.len() >= 36 {
-                self.spectrogram.pop_front();
-            }
-            self.spectrogram.push_back(row);
+                let a = (VISUAL_STEP * 9.0).clamp(0.05, 0.45);
+                self.disp_in_db += (self.meter_in - self.disp_in_db) * a;
+                self.disp_out_db += (self.meter_out - self.disp_out_db) * a;
+                self.disp_text_timer += VISUAL_STEP;
+                if self.disp_text_timer >= 0.14 {
+                    self.disp_text_timer = 0.0;
+                    self.shown_in_db = self.disp_in_db;
+                    self.shown_out_db = self.disp_out_db;
+                    if self.out_is_silent && self.disp_out_db > -57.0 {
+                        self.out_is_silent = false;
+                    } else if !self.out_is_silent && self.disp_out_db < -61.0 {
+                        self.out_is_silent = true;
+                    }
+                }
 
-            let in_norm = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
-            let out_norm = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
-            if self.wave_history.len() >= 140 {
-                self.wave_history.pop_front();
+                if pin > -0.5 || (!self.s.muted && pout > -0.2) {
+                    self.clip_hold_until = self.anim_t + 2.0;
+                }
+
+                for c in 0..4 {
+                    let cp = lin_to_db(self.pending_ch_peaks[c]);
+                    self.pending_ch_peaks[c] = 0.0;
+                    self.ch_meters[c] = if cp > self.ch_meters[c] { cp } else { (self.ch_meters[c] - 1.8).max(cp) };
+                }
+
+                let ds_gr = stats.deesser_gr_db.get();
+                self.deess_gr_db += (ds_gr - self.deess_gr_db) * 0.35;
+                let cp_gr = stats.comp_gr_db.get();
+                self.comp_gr_db += (cp_gr - self.comp_gr_db) * 0.35;
+                let lm_gr = stats.limiter_gr_db.get();
+                self.lim_gr_db += (lm_gr - self.lim_gr_db) * 0.35;
+
+                let mut row = [0.0f32; SPECTRUM_BINS];
+                for b in 0..SPECTRUM_BINS {
+                    let pre_db = lin_to_db(self.pending_spec_pre[b]).clamp(-72.0, 6.0);
+                    let post_db = lin_to_db(self.pending_spec_post[b]).clamp(-72.0, 6.0);
+                    self.pending_spec_pre[b] = 0.0;
+                    self.pending_spec_post[b] = 0.0;
+                    self.spec_pre_db[b] = if pre_db > self.spec_pre_db[b] {
+                        self.spec_pre_db[b] + (pre_db - self.spec_pre_db[b]) * 0.65
+                    } else {
+                        (self.spec_pre_db[b] - 2.2).max(pre_db).max(-72.0)
+                    };
+                    self.spec_post_db[b] = if post_db > self.spec_post_db[b] {
+                        self.spec_post_db[b] + (post_db - self.spec_post_db[b]) * 0.65
+                    } else {
+                        (self.spec_post_db[b] - 2.2).max(post_db).max(-72.0)
+                    };
+                    row[b] = ((self.spec_post_db[b] + 66.0) / 56.0).clamp(0.0, 1.0);
+                }
+                if self.spectrogram.len() >= 36 {
+                    self.spectrogram.pop_front();
+                }
+                self.spectrogram.push_back(row);
+
+                let in_norm = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
+                let out_norm = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
+                if self.wave_history.len() >= 140 {
+                    self.wave_history.pop_front();
+                }
+                self.wave_history.push_back((in_norm, out_norm));
             }
-            self.wave_history.push_back((in_norm, out_norm));
 
             // Poll offline Windows spoken-word recognizer and align against the active book/script
             let follower_active = self.s.reader_follow_voice
@@ -1204,6 +1286,14 @@ impl eframe::App for VoiceApp {
             }
             self.s.reader_word_idx = self.reader_follower.cursor;
         } else {
+            self.visual_accum += dt;
+            while self.visual_accum >= VISUAL_STEP {
+                self.visual_accum -= VISUAL_STEP;
+                for b in 0..SPECTRUM_BINS {
+                    self.spec_pre_db[b] = (self.spec_pre_db[b] - 2.5).max(-72.0);
+                    self.spec_post_db[b] = (self.spec_post_db[b] - 2.5).max(-72.0);
+                }
+            }
             self.meter_in = -90.0;
             self.meter_out = -90.0;
             self.disp_in_db = -90.0;
@@ -1216,10 +1306,6 @@ impl eframe::App for VoiceApp {
             self.deess_gr_db = 0.0;
             self.comp_gr_db = 0.0;
             self.lim_gr_db = 0.0;
-            for b in 0..SPECTRUM_BINS {
-                self.spec_pre_db[b] = (self.spec_pre_db[b] - 2.5).max(-72.0);
-                self.spec_post_db[b] = (self.spec_post_db[b] - 2.5).max(-72.0);
-            }
             self.reader_follower.speaking = false;
             let _ = self.speech.poll();
         }
@@ -1544,6 +1630,7 @@ impl VoiceApp {
         if self.would_create_cycle(from, to) {
             return;
         }
+        self.push_undo();
         self.s.graph_wires.retain(|w| w.to != to);
         self.s.graph_wires.push(BlueprintWire { from, to });
     }
@@ -1564,7 +1651,122 @@ impl VoiceApp {
         None
     }
 
+    fn push_undo(&mut self) {
+        if self.undo_stack.len() >= 60 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack
+            .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+        self.redo_stack.clear();
+    }
+
+    fn undo_graph(&mut self) {
+        if let Some((nodes, wires)) = self.undo_stack.pop() {
+            self.redo_stack
+                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+            self.s.graph_nodes = nodes;
+            self.s.graph_wires = wires;
+            self.selected_nodes
+                .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
+            self.ensure_valid_graph();
+        }
+    }
+
+    fn redo_graph(&mut self) {
+        if let Some((nodes, wires)) = self.redo_stack.pop() {
+            self.undo_stack
+                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+            self.s.graph_nodes = nodes;
+            self.s.graph_wires = wires;
+            self.selected_nodes
+                .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
+            self.ensure_valid_graph();
+        }
+    }
+
+    fn copy_selected_nodes(&mut self) {
+        let mut ids = self.selected_nodes.clone();
+        if ids.is_empty() {
+            ids.push(self.selected_node_id);
+        }
+        let copied_nodes: Vec<BlueprintNode> = self
+            .s
+            .graph_nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id) && !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output))
+            .cloned()
+            .collect();
+        if copied_nodes.is_empty() {
+            return;
+        }
+        let copied_ids: Vec<u32> = copied_nodes.iter().map(|n| n.id).collect();
+        let copied_wires: Vec<BlueprintWire> = self
+            .s
+            .graph_wires
+            .iter()
+            .filter(|w| copied_ids.contains(&w.from) && copied_ids.contains(&w.to))
+            .copied()
+            .collect();
+        self.clipboard_graph = Some((copied_nodes, copied_wires));
+    }
+
+    fn paste_clipboard_nodes(&mut self) {
+        let Some((nodes, wires)) = self.clipboard_graph.clone() else {
+            return;
+        };
+        if nodes.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let mut next_id = self.s.graph_nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let mut id_map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut new_sel = Vec::with_capacity(nodes.len());
+        for n in &nodes {
+            let new_id = next_id;
+            next_id += 1;
+            id_map.insert(n.id, new_id);
+            new_sel.push(new_id);
+            self.s.graph_nodes.push(BlueprintNode {
+                id: new_id,
+                kind: n.kind,
+                x: (n.x + 0.04).clamp(0.02, 0.92),
+                y: (n.y + 0.05).clamp(0.04, 0.86),
+            });
+        }
+        for w in &wires {
+            if let (Some(&f), Some(&t)) = (id_map.get(&w.from), id_map.get(&w.to)) {
+                self.s.graph_wires.push(BlueprintWire { from: f, to: t });
+            }
+        }
+        self.selected_nodes = new_sel;
+        if let Some(&first) = self.selected_nodes.first() {
+            self.selected_node_id = first;
+        }
+    }
+
+    fn delete_selected_nodes(&mut self, heal_chain: bool) {
+        let mut ids = self.selected_nodes.clone();
+        if ids.is_empty() {
+            ids.push(self.selected_node_id);
+        }
+        let any_deletable = self.s.graph_nodes.iter().any(|n| {
+            ids.contains(&n.id) && !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output)
+        });
+        if !any_deletable {
+            return;
+        }
+        self.push_undo();
+        for id in ids {
+            self.delete_node_no_undo(id, heal_chain);
+        }
+        self.selected_nodes.retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
+        if self.selected_nodes.is_empty() {
+            self.selected_nodes.push(self.selected_node_id);
+        }
+    }
+
     fn spawn_node(&mut self, kind: BlueprintKind, norm_x: f32, norm_y: f32, splice_wire: Option<BlueprintWire>) {
+        self.push_undo();
         let next_id = self.s.graph_nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         self.s.graph_nodes.push(BlueprintNode {
             id: next_id,
@@ -1580,10 +1782,25 @@ impl VoiceApp {
             }
         }
         self.selected_node_id = next_id;
+        self.selected_nodes = vec![next_id];
         self.spawn_menu_pos = None;
     }
 
     fn delete_node(&mut self, id: u32, heal_chain: bool) {
+        let deletable = self
+            .s
+            .graph_nodes
+            .iter()
+            .find(|n| n.id == id)
+            .is_some_and(|n| !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output));
+        if !deletable {
+            return;
+        }
+        self.push_undo();
+        self.delete_node_no_undo(id, heal_chain);
+    }
+
+    fn delete_node_no_undo(&mut self, id: u32, heal_chain: bool) {
         let deletable = self
             .s
             .graph_nodes
@@ -1718,13 +1935,14 @@ impl VoiceApp {
         let canvas_h = (total_h - insp_h - 8.0).max(200.0);
         let canvas_w = ui.available_width();
 
-        let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click());
+        let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click_and_drag());
         let canvas_rect = snap_rect(raw_canvas_rect);
         let pointer_pos = ui.ctx().pointer_latest_pos();
         let pointer_released = ui.input(|i| i.pointer.any_released());
         let pointer_clicked = ui.input(|i| i.pointer.primary_clicked());
         let shift_held = ui.input(|i| i.modifiers.shift);
         let alt_held = ui.input(|i| i.modifiers.alt);
+        let ctrl_held = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
 
         let card_w = 158.0;
         let card_h = 72.0;
@@ -1752,18 +1970,26 @@ impl VoiceApp {
             self.spawn_menu_pos = None;
             if let Some(hw) = hovered_wire {
                 if alt_held {
+                    self.push_undo();
                     self.s.graph_wires.retain(|w| *w != hw);
                 }
+            } else if !shift_held && !ctrl_held {
+                self.selected_nodes.clear();
             }
             if self.wire_click_mode {
                 self.active_wire = None;
                 self.wire_click_mode = false;
             }
         }
+        if canvas_resp.drag_started() && self.active_wire.is_none() {
+            if let Some(pos) = pointer_pos {
+                self.marquee_start = Some(pos);
+            }
+        }
         if !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         {
-            self.delete_node(self.selected_node_id, shift_held);
+            self.delete_selected_nodes(shift_held);
         }
 
         let p = ui.painter();
@@ -1864,10 +2090,10 @@ impl VoiceApp {
         let mut finish_wire = false;
 
         let nodes_snapshot = self.s.graph_nodes.clone();
-        for (idx, n) in nodes_snapshot.iter().enumerate() {
+        for n in &nodes_snapshot {
             let rect = node_rect(n.x, n.y);
             let (title, val, active) = self.node_meta(n.kind);
-            let sel = self.selected_node_id == n.id;
+            let sel = self.selected_node_id == n.id || self.selected_nodes.contains(&n.id);
             let on_path = active_path.contains(&n.id);
             let path_order = active_path.iter().position(|&id| id == n.id);
             let can_delete = !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output);
@@ -2004,19 +2230,49 @@ impl VoiceApp {
             // 1) Node body hitbox (shrunk left/right by 11px so pins are completely unobstructed)
             let body_rect = rect.shrink2(egui::vec2(11.0, 0.0));
             let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
+            if resp.drag_started() && self.active_wire.is_none() {
+                if !self.selected_nodes.contains(&n.id) {
+                    if !shift_held && !ctrl_held {
+                        self.selected_nodes.clear();
+                    }
+                    self.selected_nodes.push(n.id);
+                    self.selected_node_id = n.id;
+                }
+                if !self.drag_undo_pushed {
+                    self.push_undo();
+                    self.drag_undo_pushed = true;
+                }
+            }
             if resp.dragged() && self.active_wire.is_none() {
                 let d = resp.drag_delta();
                 let dx = d.x / (canvas_rect.width() - card_w - 24.0).max(1.0);
                 let dy = d.y / (canvas_rect.height() - card_h - 24.0).max(1.0);
-                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
-                    node.x = (node.x + dx).clamp(0.0, 1.0);
-                    node.y = (node.y + dy).clamp(0.0, 1.0);
+                let move_ids = if self.selected_nodes.contains(&n.id) {
+                    self.selected_nodes.clone()
+                } else {
+                    vec![n.id]
+                };
+                for node in &mut self.s.graph_nodes {
+                    if move_ids.contains(&node.id) {
+                        node.x = (node.x + dx).clamp(0.0, 1.0);
+                        node.y = (node.y + dy).clamp(0.0, 1.0);
+                    }
                 }
             }
-            if resp.drag_stopped() && self.active_wire.is_none() && self.snap_grid && !shift_held {
-                if let Some(node) = self.s.graph_nodes.get_mut(idx) {
-                    node.x = (node.x * 50.0).round() / 50.0;
-                    node.y = (node.y * 50.0).round() / 50.0;
+            if resp.drag_stopped() && self.active_wire.is_none() {
+                self.drag_undo_pushed = false;
+                if self.snap_grid && !shift_held {
+                    let move_ids = if self.selected_nodes.contains(&n.id) {
+                        self.selected_nodes.clone()
+                    } else {
+                        vec![n.id]
+                    };
+                    for node in &mut self.s.graph_nodes {
+                        if move_ids.contains(&node.id) {
+                            node.x = (node.x * 50.0).round() / 50.0;
+                            node.y = (node.y * 50.0).round() / 50.0;
+                        }
+                    }
                 }
             }
             if resp.clicked() {
@@ -2028,10 +2284,18 @@ impl VoiceApp {
                         }
                         finish_wire = true;
                     }
+                } else if shift_held || ctrl_held {
+                    if let Some(pos_i) = self.selected_nodes.iter().position(|&id| id == n.id) {
+                        self.selected_nodes.remove(pos_i);
+                    } else {
+                        self.selected_nodes.push(n.id);
+                    }
+                    self.selected_node_id = n.id;
                 } else if n.kind == BlueprintKind::Studio {
                     self.page = AppPage::Studio;
                 } else {
                     self.selected_node_id = n.id;
+                    self.selected_nodes = vec![n.id];
                 }
             }
             if resp.double_clicked() {
@@ -2161,13 +2425,49 @@ impl VoiceApp {
             self.add_wire(f, t);
         }
         if let Some(id) = unlink_in {
+            self.push_undo();
             self.s.graph_wires.retain(|w| w.to != id);
         }
         if let Some(id) = unlink_out {
+            self.push_undo();
             self.s.graph_wires.retain(|w| w.from != id);
         }
         if let Some(id) = to_delete {
             self.delete_node(id, shift_held);
+        }
+
+        // Marquee Drag-Box Selection
+        if let Some(start_pt) = self.marquee_start {
+            if let Some(cur_pt) = pointer_pos {
+                let m_rect = Rect::from_two_pos(start_pt, cur_pt);
+                p.rect_filled(m_rect, 0.0, pal.accent.linear_multiply(0.14));
+                p.rect_stroke(m_rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                if pointer_released {
+                    let mut picked: Vec<u32> = self
+                        .s
+                        .graph_nodes
+                        .iter()
+                        .filter(|n| node_rect(n.x, n.y).intersects(m_rect))
+                        .map(|n| n.id)
+                        .collect();
+                    if shift_held || ctrl_held {
+                        for id in picked {
+                            if !self.selected_nodes.contains(&id) {
+                                self.selected_nodes.push(id);
+                            }
+                        }
+                    } else {
+                        self.selected_nodes.clear();
+                        self.selected_nodes.append(&mut picked);
+                    }
+                    if let Some(&first) = self.selected_nodes.first() {
+                        self.selected_node_id = first;
+                    }
+                    self.marquee_start = None;
+                }
+            } else if pointer_released {
+                self.marquee_start = None;
+            }
         }
 
         // Canvas Overlay Toolbar
@@ -2175,7 +2475,7 @@ impl VoiceApp {
             .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new("DRAG OR CLICK PINS TO WIRE · ALT+CLICK WIRE TO CUT · RIGHT-CLICK CANVAS TO SPAWN · ×/DEL TO DELETE")
+                    RichText::new("DRAG BOX TO MULTI-SELECT · CTRL+C/V/X/D/Z/Y · DRAG/CLICK PINS TO WIRE · RIGHT-CLICK TO SPAWN")
                         .monospace()
                         .size(9.5)
                         .color(pal.muted),
@@ -2183,12 +2483,19 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 356.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 468.0, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if ink_button_w(ui, pal, "UNDO", false, !self.undo_stack.is_empty(), 52.0, 22.0) {
+                        self.undo_graph();
+                    }
+                    if ink_button_w(ui, pal, "REDO", false, !self.redo_stack.is_empty(), 52.0, 22.0) {
+                        self.redo_graph();
+                    }
                     ink_toggle_w(ui, pal, "GRID", &mut self.snap_grid, 58.0, 22.0);
                     if ink_button_w(ui, pal, "AUTO-ALIGN", false, true, 88.0, 22.0) {
+                        self.push_undo();
                         self.auto_align_graph();
                     }
                     if ink_button_w(ui, pal, "+ ADD NODE", true, true, 90.0, 22.0) {
@@ -2198,6 +2505,7 @@ impl VoiceApp {
                         self.spawn_menu_pos = Some(Pos2::new(fx, fy));
                     }
                     if ink_button_w(ui, pal, "RESET", false, true, 60.0, 22.0) {
+                        self.push_undo();
                         let (n, w) = Settings::default_graph();
                         self.s.graph_nodes = n;
                         self.s.graph_wires = w;
@@ -2381,8 +2689,14 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 if matches!(m, NsMode::Fast | NsMode::Best) {
                     let mut str_db = self.s.ns_strength_db.min(60.0);
-                    ink_scrub_bar_fmt(ui, pal, "MAX NOISE REMOVAL", &mut str_db, 6.0..=60.0, 60.0, true, avail_w * 0.85, |v| {
-                        if v >= 60.0 { "FULL".into() } else { format!("{v:.0} dB") }
+                    let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
+                    ui.horizontal(|ui| {
+                        ink_scrub_bar_fmt(ui, pal, "MAX NOISE REMOVAL", &mut str_db, 6.0..=60.0, 60.0, true, w2, |v| {
+                            if v >= 60.0 { "FULL".into() } else { format!("{v:.0} dB") }
+                        });
+                        ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w2, |v| {
+                            if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
+                        });
                     });
                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
                 }
@@ -3365,6 +3679,10 @@ impl VoiceApp {
                                         if v >= 60.0 { "FULL".into() } else { format!("{v:.0} dB") }
                                     });
                                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
+                                    ui.add_space(4.0);
+                                    ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, pop_w - 16.0, |v| {
+                                        if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
+                                    });
                                 }
                             }
                             ZenPop::Eq => {

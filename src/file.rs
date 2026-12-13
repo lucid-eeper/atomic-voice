@@ -58,6 +58,7 @@ pub fn process(input: &[f32], params: &Params, ns: &mut Suppressor) -> (Vec<f32>
     tone.update(params);
     let mode = params.ns_mode();
     let atten = params.ns_atten_lim_db.get();
+    let pf_beta = params.ns_post_filter.get().clamp(0.0, 0.05);
     let mut out = Vec::with_capacity(input.len());
     let mut fin = [0f32; FRAME];
     let mut fout = [0f32; FRAME];
@@ -71,7 +72,7 @@ pub fn process(input: &[f32], params: &Params, ns: &mut Suppressor) -> (Vec<f32>
             *s = pre.process(*s);
         }
         let tf = Instant::now();
-        ns.process(mode, &fin, &mut fout, atten);
+        ns.process(mode, &fin, &mut fout, atten, pf_beta);
         worst = worst.max(tf.elapsed().as_secs_f64() * 1000.0);
         for s in fout[..n].iter_mut() {
             *s = tone.process(*s);

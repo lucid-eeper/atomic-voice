@@ -256,7 +256,7 @@ impl Engine {
                 .name("voice-processing".into())
                 .spawn(move || {
                     // The models are not Send, so they are created on the thread that uses them.
-                    let ns = match Suppressor::new(with_dfn, params.ns_atten_lim_db.get()) {
+                    let ns = match Suppressor::new(with_dfn, params.ns_atten_lim_db.get(), params.ns_post_filter.get()) {
                         Ok(ns) => {
                             let _ = ready_tx.send(Ok((ns.has_dfn(), ns.dfn_lookahead_frames())));
                             ns
@@ -647,6 +647,7 @@ fn processing_thread(
             last_mode = mode;
         }
         let atten = p.ns_atten_lim_db.get();
+        let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
 
         loop {
             let avail = rx.slots();
@@ -679,7 +680,7 @@ fn processing_thread(
                         }
                         *s = v;
                     }
-                    ns.process(mode, &frame_in, &mut frame_out, atten);
+                    ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta);
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
                         if let Some(stx) = &speech_tx {

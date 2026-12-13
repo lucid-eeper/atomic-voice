@@ -108,6 +108,7 @@ pub struct Settings {
     pub lowcut_hz: f32,
     pub ns_mode: u32,
     pub ns_strength_db: f32,
+    pub ns_post_filter: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
     pub eq_on: bool,
@@ -179,6 +180,7 @@ impl Settings {
             lowcut_hz: p.lowcut_hz.get(),
             ns_mode: p.ns_mode() as u32,
             ns_strength_db: p.ns_atten_lim_db.get(),
+            ns_post_filter: p.ns_post_filter.get(),
             gate_on: r(&p.gate_on),
             gate_threshold_db: p.gate_threshold_db.get(),
             eq_on: r(&p.eq_on),
@@ -290,6 +292,7 @@ impl Settings {
         p.lowcut_hz.set(self.lowcut_hz);
         p.set_ns_mode(NsMode::from_u32(self.ns_mode));
         p.ns_atten_lim_db.set(self.ns_strength_db);
+        p.ns_post_filter.set(self.ns_post_filter.clamp(0.0, 0.05));
         w(&p.gate_on, self.gate_on);
         p.gate_threshold_db.set(self.gate_threshold_db);
         w(&p.eq_on, self.eq_on);
