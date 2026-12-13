@@ -1,0 +1,265 @@
+//! Windows-only mic capture that talks to WASAPI directly, for lower delay than the
+//! standard shared path:
+//!
+//! - `LowLatency`: shared mode with the smallest engine period Windows allows
+//!   (IAudioClient3). Other apps can still use the mic.
+//! - `Exclusive`: the app owns the mic and the driver's smallest period is used.
+
+use crate::engine::{InputMode, InputState};
+use crate::ns::SAMPLE_RATE;
+use anyhow::{anyhow, bail, Context, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use wasapi::{
+    calculate_period_100ns, initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode,
+    TimingMode, WaveFormat,
+};
+
+/// Sample decoder for the negotiated format.
+#[derive(Clone, Copy)]
+enum Fmt {
+    F32,
+    I32,
+    I24,
+    I16,
+}
+
+impl Fmt {
+    fn of(w: &WaveFormat) -> Result<Fmt> {
+        let st = w.get_subformat().map_err(|e| anyhow!("{e}"))?;
+        Ok(match (st, w.get_bitspersample()) {
+            (SampleType::Float, 32) => Fmt::F32,
+            (SampleType::Int, 32) => Fmt::I32,
+            (SampleType::Int, 24) => Fmt::I24,
+            (SampleType::Int, 16) => Fmt::I16,
+            (t, b) => bail!("unsupported capture format {t:?} {b}-bit"),
+        })
+    }
+    fn bytes(self) -> usize {
+        match self {
+            Fmt::F32 | Fmt::I32 => 4,
+            Fmt::I24 => 3,
+            Fmt::I16 => 2,
+        }
+    }
+    #[inline]
+    fn read(self, b: &[u8]) -> f32 {
+        match self {
+            Fmt::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            Fmt::I32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0,
+            Fmt::I24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8388608.0,
+            Fmt::I16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+        }
+    }
+}
+
+/// Start capturing from the device with this friendly name. Returns once the
+/// stream is running (or failed), with a short description of what was opened.
+pub(crate) fn spawn(
+    name: &str,
+    mode: InputMode,
+    mut st: InputState,
+    stop: Arc<AtomicBool>,
+) -> Result<(JoinHandle<()>, String)> {
+    let name = name.to_string();
+    let (tx, rx) = crossbeam_channel::bounded::<Result<String>>(1);
+    let h = thread::Builder::new()
+        .name("voice-capture".into())
+        .spawn(move || {
+            let _ = initialize_mta();
+            set_pro_audio_priority();
+            let opened = open(&name, mode);
+            let (client, capture, event, fmt, ch, desc) = match opened {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let _ = tx.send(Ok(desc));
+            let frame_bytes = fmt.bytes() * ch;
+            let idx = st.ch_idx.min(ch - 1);
+            // Room for a few periods; WASAPI never hands over more than its buffer.
+            let cap = client.get_buffer_size().unwrap_or(4096) as usize * 4;
+            let mut buf = vec![0u8; cap * frame_bytes];
+            while !stop.load(Ordering::Relaxed) {
+                if event.wait_for_event(200).is_err() {
+                    continue;
+                }
+                loop {
+                    let (frames, _info) = match capture.read_from_device(&mut buf) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("[capture] {e}");
+                            break;
+                        }
+                    };
+                    if frames == 0 {
+                        break;
+                    }
+                    let data = &buf[..frames as usize * frame_bytes];
+                    st.process_block(frames as usize, |f| {
+                        let o = f * frame_bytes + idx * fmt.bytes();
+                        fmt.read(&data[o..o + fmt.bytes()])
+                    });
+                    // In exclusive mode there is exactly one packet per event.
+                    if mode == InputMode::Exclusive {
+                        break;
+                    }
+                }
+            }
+            let _ = client.stop_stream();
+        })?;
+    let desc = rx
+        .recv()
+        .context("capture thread stopped while opening the mic")??;
+    Ok((h, desc))
+}
+
+type Opened = (
+    wasapi::AudioClient,
+    wasapi::AudioCaptureClient,
+    wasapi::Handle,
+    Fmt,
+    usize,
+    String,
+);
+
+fn open(name: &str, mode: InputMode) -> Result<Opened> {
+    let e = |x: wasapi::WasapiError| anyhow!("{x}");
+    let enumerator = DeviceEnumerator::new().map_err(e)?;
+    let device = find_capture_device(&enumerator, name)?;
+    let mut client = device.get_iaudioclient().map_err(e)?;
+    let mix = client.get_mixformat().map_err(e)?;
+    let channels = mix.get_nchannels() as usize;
+
+    let desc;
+    let fmt_used;
+    match mode {
+        InputMode::LowLatency => {
+            if mix.get_samplespersec() != SAMPLE_RATE {
+                bail!(
+                    "\"{name}\" runs at {} Hz. Set it to 48000 Hz in Windows Sound settings (Properties > Advanced).",
+                    mix.get_samplespersec()
+                );
+            }
+            let per = client.get_shared_mode_engine_period(&mix).map_err(e)?;
+            client
+                .initialize_shared_audio_stream(&mix, TimingMode::Events, per.min)
+                .map_err(|x| anyhow!("low-latency mode not available on this device: {x}"))?;
+            fmt_used = mix.clone();
+            desc = format!(
+                "low-latency shared, {} frames ({:.2} ms; Windows default {:.2} ms)",
+                per.min,
+                per.min as f32 / 48.0,
+                per.default as f32 / 48.0
+            );
+        }
+        InputMode::Exclusive => {
+            let candidates = [
+                (32, 32, SampleType::Float),
+                (32, 24, SampleType::Int),
+                (32, 32, SampleType::Int),
+                (24, 24, SampleType::Int),
+                (16, 16, SampleType::Int),
+            ];
+            let mut chosen = None;
+            for (store, valid, t) in candidates {
+                let want = WaveFormat::new(store, valid, t, SAMPLE_RATE as usize, channels, None);
+                if let Ok(f) = client.is_supported_exclusive_with_quirks(&want) {
+                    chosen = Some(f);
+                    break;
+                }
+            }
+            let f = chosen.ok_or_else(|| {
+                anyhow!("\"{name}\" does not accept 48 kHz in exclusive mode. Try Low-latency mode.")
+            })?;
+            let (_def, min) = client.get_device_period().map_err(e)?;
+            let period = client
+                .calculate_aligned_period_near(min, Some(128), &f)
+                .map_err(e)?;
+            let mut used_period = period;
+            let res = client.initialize_client(
+                &f,
+                Direction::Capture,
+                StreamMode::EventsExclusive { period_hns: period },
+                None,
+            );
+            if let Err(err) = res {
+                // Some USB drivers want a different alignment; retry with the size they suggest.
+                let frames = client.get_buffer_size().unwrap_or(0);
+                if frames == 0 {
+                    bail!(exclusive_hint(name, &err));
+                }
+                used_period = calculate_period_100ns(frames as i64, SAMPLE_RATE as i64);
+                client = device.get_iaudioclient().map_err(e)?;
+                client
+                    .initialize_client(
+                        &f,
+                        Direction::Capture,
+                        StreamMode::EventsExclusive {
+                            period_hns: used_period,
+                        },
+                        None,
+                    )
+                    .map_err(|x| anyhow!(exclusive_hint(name, &x)))?;
+            }
+            desc = format!(
+                "exclusive, {}-bit, period {:.2} ms",
+                f.get_validbitspersample(),
+                used_period as f32 / 10_000.0
+            );
+            fmt_used = f;
+        }
+        InputMode::Standard | InputMode::Asio => bail!("this mode uses the normal audio path"),
+    }
+
+    let fmt = Fmt::of(&fmt_used)?;
+    let event = client.set_get_eventhandle().map_err(e)?;
+    let capture = client.get_audiocaptureclient().map_err(e)?;
+    client.start_stream().map_err(e)?;
+    Ok((client, capture, event, fmt, fmt_used.get_nchannels() as usize, desc))
+}
+
+/// Find a capture device by friendly name (exact first, then case-insensitive contains).
+fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Device> {
+    let col = en
+        .get_device_collection(Direction::Capture)
+        .map_err(|e| anyhow!("{e}"))?;
+    let n = col.get_nbr_devices().map_err(|e| anyhow!("{e}"))?;
+    let mut partial = None;
+    let want = name.to_lowercase();
+    for i in 0..n {
+        let d = col.get_device_at_index(i).map_err(|e| anyhow!("{e}"))?;
+        let f = d.get_friendlyname().unwrap_or_default();
+        if f == name {
+            return Ok(d);
+        }
+        let fl = f.to_lowercase();
+        if partial.is_none() && (fl.contains(&want) || want.contains(&fl)) {
+            partial = Some(d);
+        }
+    }
+    partial.ok_or_else(|| anyhow!("can't find the mic \"{name}\" in Windows' device list"))
+}
+
+fn exclusive_hint(name: &str, err: &wasapi::WasapiError) -> String {
+    format!(
+        "couldn't open \"{name}\" in exclusive mode ({err}). Close other apps using the mic, or allow \
+         exclusive control in Sound settings > the mic > Properties > Advanced, or use Low-latency mode."
+    )
+}
+
+/// Ask Windows to schedule this thread like a pro-audio thread (MMCSS).
+fn set_pro_audio_priority() {
+    #[link(name = "avrt")]
+    extern "system" {
+        fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> isize;
+    }
+    let task: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+    let mut idx = 0u32;
+    unsafe {
+        AvSetMmThreadCharacteristicsW(task.as_ptr(), &mut idx);
+    }
+}

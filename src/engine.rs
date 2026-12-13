@@ -1,0 +1,562 @@
+//! The live engine.
+//!
+//! ```text
+//!  Scarlett input callback ── gain + low-cut ──┬─► monitor tone chain ─► headphones   (no noise suppression, ~ms)
+//!                                              │
+//!                                              └─► ring ─► processing thread:
+//!                                                           noise suppression (10 ms frames)
+//!                                                           gate → EQ → compressor → limiter
+//!                                                         ─► ring ─► VB-Cable "CABLE Input" ─► apps record "CABLE Output"
+//! ```
+//!
+//! Noise suppression runs on its own thread so its 10 ms bursts of work never
+//! stall the small, fast audio callbacks.
+
+use crate::devices::{self, Backend};
+use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
+use crate::dsp::{db_to_lin, InputStage, ToneChain};
+use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
+use crate::params::{AtomicF32, NsMode, Params};
+use anyhow::{Context, Result};
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
+
+/// How the mic is opened on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default, clap::ValueEnum)]
+pub enum InputMode {
+    /// Normal shared Windows audio (about 10 ms buffers). Works with every device.
+    #[default]
+    Standard,
+    /// Shared, but asks Windows for its smallest buffer (IAudioClient3). Other apps can still use the mic.
+    LowLatency,
+    /// Exclusive: the app owns the mic and talks to the driver directly. Lowest delay without ASIO.
+    Exclusive,
+    /// The interface's own ASIO driver (Focusrite and most audio interfaces). Lowest delay.
+    /// Needs a build with the `asio` feature.
+    Asio,
+}
+
+pub struct EngineConfig {
+    pub backend: Backend,
+    pub input_mode: InputMode,
+    pub input: String,
+    /// 1-based input channel. Scarlett Solo: 1 = mic (XLR), 2 = instrument.
+    pub input_channel: usize,
+    pub cable: String,
+    pub monitor: Option<String>,
+    /// Requested buffer size in frames for the Scarlett (ASIO honours it; WASAPI shared mode
+    /// may round it up to the Windows engine period).
+    pub buffer: Option<u32>,
+    /// How much audio to keep queued for VB-Cable, in ms. Lower = less delay, more risk of clicks.
+    pub cable_target_ms: f32,
+    pub monitor_target_ms: f32,
+    pub with_dfn: bool,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub input_peak: AtomicF32,
+    pub output_peak: AtomicF32,
+    pub comp_gr_db: AtomicF32,
+    pub cable_underruns: AtomicU64,
+    pub cable_dropped: AtomicU64,
+    pub monitor_underruns: AtomicU64,
+    pub proc_overruns: AtomicU64,
+    pub proc_frame_us_max: AtomicU64,
+    pub proc_frame_us_last: AtomicU64,
+    pub cable_fill: AtomicU64,
+    pub input_cb_frames: AtomicU64,
+    pub cable_cb_frames: AtomicU64,
+    pub input_callbacks: AtomicU64,
+}
+
+fn peak_hold(a: &AtomicF32, v: f32) {
+    if v > a.get() {
+        a.set(v);
+    }
+}
+
+pub struct Engine {
+    pub params: Arc<Params>,
+    pub stats: Arc<Stats>,
+    pub info: EngineInfo,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    capture_thread: Option<JoinHandle<()>>,
+    _streams: Vec<Stream>,
+    /// Writes takes to disk (raw and processed). Dropped after the streams stop.
+    pub recorder: Recorder,
+}
+
+#[derive(Clone, Debug)]
+pub struct EngineInfo {
+    pub input_name: String,
+    pub input_config: String,
+    pub cable_name: String,
+    pub cable_config: String,
+    pub monitor_name: Option<String>,
+    pub dfn_loaded: bool,
+    pub dfn_lookahead: (usize, usize),
+}
+
+impl Engine {
+    /// Start recording a take with the current noise suppression mode's alignment.
+    pub fn start_take(&self, dir: std::path::PathBuf, format: RecFormat, raw: bool, processed: bool) -> Result<String> {
+        let mode = if self.params.bypass.load(Ordering::Relaxed) { NsMode::Off } else { self.params.ns_mode() };
+        let mode = if matches!(mode, NsMode::Fast | NsMode::Best) && !self.info.dfn_loaded { NsMode::Light } else { mode };
+        self.recorder.start(TakeSpec { dir, format, raw, processed, processed_delay: mode.delay_samples() })
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(c) = self.capture_thread.take() {
+            let _ = c.join();
+        }
+        if let Some(w) = self.worker.take() {
+            w.thread().unpark();
+            let _ = w.join();
+        }
+    }
+}
+
+macro_rules! with_sample_type {
+    ($fmt:expr, $T:ident => $body:expr) => {
+        match $fmt {
+            SampleFormat::F32 => {
+                type $T = f32;
+                $body
+            }
+            SampleFormat::I32 => {
+                type $T = i32;
+                $body
+            }
+            SampleFormat::I16 => {
+                type $T = i16;
+                $body
+            }
+            SampleFormat::I24 => {
+                type $T = cpal::I24;
+                $body
+            }
+            other => anyhow::bail!("unsupported sample format {other:?}"),
+        }
+    };
+}
+
+impl Engine {
+    pub fn start(cfg: EngineConfig, params: Arc<Params>) -> Result<Engine> {
+        // The mic can come from ASIO; VB-Cable and headphones always go through normal Windows audio.
+        let in_backend = if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend };
+        let host = devices::host(in_backend)?;
+        let out_host = devices::host(Backend::Wasapi)?;
+        let sr = SAMPLE_RATE as f32;
+        let stats = Arc::new(Stats::default());
+        let stop = Arc::new(AtomicBool::new(false));
+
+        // --- Devices --------------------------------------------------------
+        let in_dev = devices::find(&host, &cfg.input, true)?;
+        let in_sup = devices::pick_config(&in_dev, true)?;
+        let in_cfg = devices::stream_config(&in_sup, cfg.buffer);
+        let in_ch = in_cfg.channels as usize;
+        let ch_idx = cfg.input_channel.saturating_sub(1).min(in_ch - 1);
+
+        let cable_dev = devices::find(&out_host, &cfg.cable, false)?;
+        let cable_sup = devices::pick_config(&cable_dev, false)?;
+        let cable_cfg = devices::stream_config(&cable_sup, None);
+
+        let mon = match &cfg.monitor {
+            Some(name) => {
+                let d = devices::find(&out_host, name, false)?;
+                let s = devices::pick_config(&d, false)?;
+                let c = devices::stream_config(&s, None);
+                Some((d, s, c))
+            }
+            None => None,
+        };
+
+        // --- Rings ------------------------------------------------------------
+        // One second of room each; the drift control below keeps them short.
+        let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (cable_tx, cable_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (mon_tx, mon_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
+        let (recorder, rec_raw, rec_proc) = Recorder::new()?;
+
+        // --- Processing thread (loads noise suppression before audio starts) --
+        eprintln!(
+            "Loading noise suppression models{}…",
+            if cfg.with_dfn { " (DeepFilterNet3 takes a few seconds)" } else { "" }
+        );
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(bool, (usize, usize))>>(1);
+        let worker = {
+            let params = params.clone();
+            let stats = stats.clone();
+            let stop = stop.clone();
+            let with_dfn = cfg.with_dfn;
+            thread::Builder::new()
+                .name("voice-processing".into())
+                .spawn(move || {
+                    // The models are not Send, so they are created on the thread that uses them.
+                    let ns = match Suppressor::new(with_dfn, params.ns_atten_lim_db.get()) {
+                        Ok(ns) => {
+                            let _ = ready_tx.send(Ok((ns.has_dfn(), ns.dfn_lookahead_frames())));
+                            ns
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    };
+                    processing_thread(sr, ns, proc_rx, cable_tx, rec_proc, params, stats, stop)
+                })?
+        };
+        let (dfn_loaded, dfn_lookahead) = ready_rx
+            .recv()
+            .context("processing thread stopped while loading models")??;
+        let info = EngineInfo {
+            input_name: devices::device_name(&in_dev),
+            input_config: String::new(),
+            cable_name: devices::device_name(&cable_dev),
+            cable_config: describe(&cable_cfg, cable_sup.sample_format()),
+            monitor_name: mon.as_ref().map(|(d, _, _)| devices::device_name(d)),
+            dfn_loaded,
+            dfn_lookahead,
+        };
+
+        // --- Streams --------------------------------------------------------
+        let mut streams = Vec::new();
+
+        let cable_target = (cfg.cable_target_ms.max(0.0) * sr / 1000.0) as usize;
+        let cable_stream = with_sample_type!(cable_sup.sample_format(), T => build_output::<T>(
+            &cable_dev, &cable_cfg, cable_rx, cable_target, stats.clone(), true,
+        )?);
+        streams.push(cable_stream);
+
+        let mon_tx = if let Some((d, s, c)) = &mon {
+            let target = (cfg.monitor_target_ms.max(0.0) * sr / 1000.0) as usize;
+            let st = with_sample_type!(s.sample_format(), T => build_output::<T>(
+                d, c, mon_rx, target, stats.clone(), false,
+            )?);
+            streams.push(st);
+            Some(mon_tx)
+        } else {
+            None
+        };
+
+        let input_state = InputState {
+            pre: InputStage::new(sr),
+            mon_chain: ToneChain::new(sr, false),
+            params: params.clone(),
+            stats: stats.clone(),
+            proc_tx,
+            mon_tx,
+            rec_raw,
+            worker: worker.thread().clone(),
+            channels: in_ch,
+            ch_idx,
+        };
+        #[allow(unused_mut)]
+        let mut capture_thread = None;
+        #[allow(unused_mut)]
+        let mut input_desc = describe(&in_cfg, in_sup.sample_format());
+        if in_backend == Backend::Wasapi && cfg.input_mode != InputMode::Standard {
+            #[cfg(windows)]
+            {
+                let name = devices::device_name(&in_dev);
+                let (h, desc) =
+                    crate::wasapi_in::spawn(&name, cfg.input_mode, input_state, stop.clone())?;
+                capture_thread = Some(h);
+                input_desc = desc;
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = input_state;
+                anyhow::bail!("low-latency and exclusive input modes are Windows-only");
+            }
+        } else {
+            let in_stream = with_sample_type!(in_sup.sample_format(), T => build_input::<T>(
+                &in_dev, &in_cfg, input_state,
+            )?);
+            streams.push(in_stream);
+        }
+
+        for s in &streams {
+            s.play().context("starting audio stream")?;
+        }
+        let mut info = info;
+        info.input_config = input_desc;
+
+        Ok(Engine {
+            capture_thread,
+            params,
+            stats,
+            info,
+            stop,
+            worker: Some(worker),
+            _streams: streams,
+            recorder,
+        })
+    }
+}
+
+fn describe(c: &StreamConfig, f: SampleFormat) -> String {
+    format!(
+        "{} ch, {} Hz, {:?}, buffer {:?}",
+        c.channels, c.sample_rate, f, c.buffer_size
+    )
+}
+
+/// On Windows, run the processing thread at time-critical priority so games
+/// or browsers don't starve noise suppression.
+#[cfg(windows)]
+fn set_time_critical() {
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(h: isize, p: i32) -> i32;
+    }
+    const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+#[cfg(not(windows))]
+fn set_time_critical() {}
+
+// ---------------------------------------------------------------------------
+// Input callback
+// ---------------------------------------------------------------------------
+
+pub(crate) struct InputState {
+    pre: InputStage,
+    mon_chain: ToneChain,
+    params: Arc<Params>,
+    stats: Arc<Stats>,
+    proc_tx: Producer<f32>,
+    mon_tx: Option<Producer<f32>>,
+    rec_raw: Tap,
+    worker: Thread,
+    pub(crate) channels: usize,
+    pub(crate) ch_idx: usize,
+}
+
+impl InputState {
+    /// Handle one block of `frames` frames; `sample(f)` returns the mic sample of frame `f`.
+    #[inline]
+    pub(crate) fn process_block(&mut self, frames: usize, mut sample: impl FnMut(usize) -> f32) {
+        let p = &*self.params;
+        self.pre.update(p);
+        let monitor_on = p.monitor_on.load(Ordering::Relaxed);
+        let bypass = p.bypass.load(Ordering::Relaxed);
+        let mon_gain = db_to_lin(p.monitor_gain_db.get());
+        if monitor_on {
+            self.mon_chain.update(p);
+        }
+        let mut peak = 0f32;
+        let mut overrun = 0u64;
+        for f in 0..frames {
+            let x = sample(f);
+            self.rec_raw.push(x);
+            peak = peak.max(x.abs());
+            let y = if bypass { x } else { self.pre.process(x) };
+            if self.proc_tx.push(y).is_err() {
+                overrun += 1;
+            }
+            if let Some(tx) = self.mon_tx.as_mut() {
+                if monitor_on {
+                    let m = if bypass { x } else { self.mon_chain.process(y) } * mon_gain;
+                    let _ = tx.push(m);
+                }
+            }
+        }
+        peak_hold(&self.stats.input_peak, peak);
+        if overrun > 0 {
+            self.stats.proc_overruns.fetch_add(overrun, Ordering::Relaxed);
+        }
+        self.stats.input_cb_frames.store(frames as u64, Ordering::Relaxed);
+        self.stats.input_callbacks.fetch_add(1, Ordering::Relaxed);
+        self.worker.unpark();
+    }
+}
+
+fn build_input<T>(dev: &cpal::Device, cfg: &StreamConfig, mut st: InputState) -> Result<Stream>
+where
+    T: SizedSample + Sample,
+    f32: FromSample<T>,
+{
+    let stream = dev.build_input_stream::<T, _, _>(
+        cfg.clone(),
+        move |data: &[T], _info| {
+            let ch = st.channels;
+            let idx = st.ch_idx;
+            st.process_block(data.len() / ch, |f| data[f * ch + idx].to_sample::<f32>());
+        },
+        |e| eprintln!("[input] stream error: {e}"),
+        None,
+    )?;
+    Ok(stream)
+}
+
+// ---------------------------------------------------------------------------
+// Output callback (used for VB-Cable and for the headphone monitor)
+// ---------------------------------------------------------------------------
+
+fn build_output<T>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    mut rx: Consumer<f32>,
+    target: usize,
+    stats: Arc<Stats>,
+    is_cable: bool,
+) -> Result<Stream>
+where
+    T: SizedSample + Sample + FromSample<f32>,
+{
+    let channels = cfg.channels as usize;
+    let mut primed = false;
+    let stream = dev.build_output_stream::<T, _, _>(
+        cfg.clone(),
+        move |out: &mut [T], _info| {
+            let frames = out.len() / channels;
+            let avail = rx.slots();
+            // Clock drift control: the Scarlett and VB-Cable run on different clocks.
+            // If too much audio has piled up, drop the excess so delay never creeps up.
+            let high = target + frames + 2 * FRAME;
+            if avail > high {
+                let drop = avail - target - frames;
+                if let Ok(c) = rx.read_chunk(drop) {
+                    c.commit_all();
+                }
+                if is_cable {
+                    stats.cable_dropped.fetch_add(drop as u64, Ordering::Relaxed);
+                }
+            }
+            // Wait until a little cushion is queued before playing (and after any underrun).
+            if !primed {
+                if rx.slots() >= target + frames.min(FRAME) {
+                    primed = true;
+                } else {
+                    for s in out.iter_mut() {
+                        *s = T::EQUILIBRIUM;
+                    }
+                    return;
+                }
+            }
+            let mut peak = 0f32;
+            let mut missing = 0u64;
+            for f in 0..frames {
+                let v = match rx.pop() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        missing += 1;
+                        0.0
+                    }
+                };
+                peak = peak.max(v.abs());
+                let s = T::from_sample(v);
+                for c in 0..channels {
+                    out[f * channels + c] = s;
+                }
+            }
+            if missing > 0 {
+                primed = false;
+                if is_cable {
+                    stats.cable_underruns.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    stats.monitor_underruns.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if is_cable {
+                peak_hold(&stats.output_peak, peak);
+                stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
+                stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
+            }
+        },
+        move |e| eprintln!("[{}] stream error: {e}", if is_cable { "cable" } else { "monitor" }),
+        None,
+    )?;
+    Ok(stream)
+}
+
+// ---------------------------------------------------------------------------
+// Processing thread
+// ---------------------------------------------------------------------------
+
+fn processing_thread(
+    sr: f32,
+    mut ns: Suppressor,
+    mut rx: Consumer<f32>,
+    mut tx: Producer<f32>,
+    mut rec: Tap,
+    params: Arc<Params>,
+    stats: Arc<Stats>,
+    stop: Arc<AtomicBool>,
+) {
+    set_time_critical();
+    let mut tone = ToneChain::new(sr, true);
+    let mut frame_in = [0f32; FRAME];
+    let mut frame_out = [0f32; FRAME];
+    let mut last_mode = params.ns_mode();
+
+    while !stop.load(Ordering::Relaxed) {
+        thread::park_timeout(Duration::from_millis(5));
+        let p = &*params;
+        tone.update(p);
+        let bypass = p.bypass.load(Ordering::Relaxed);
+        let mut mode = if bypass { NsMode::Off } else { p.ns_mode() };
+        if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
+            mode = NsMode::Light;
+        }
+        if mode != last_mode {
+            last_mode = mode;
+        }
+        let atten = p.ns_atten_lim_db.get();
+
+        loop {
+            let avail = rx.slots();
+            let n = if mode == NsMode::Off {
+                avail.min(FRAME)
+            } else if avail >= FRAME {
+                FRAME
+            } else {
+                0
+            };
+            if n == 0 {
+                break;
+            }
+            let t0 = Instant::now();
+            let chunk = match rx.read_chunk(n) {
+                Ok(c) => c,
+                Err(_) => break,
+            };
+            let (a, b) = chunk.as_slices();
+            frame_in[..a.len()].copy_from_slice(a);
+            frame_in[a.len()..n].copy_from_slice(b);
+            chunk.commit_all();
+
+            if n == FRAME && mode != NsMode::Off {
+                ns.process(mode, &frame_in, &mut frame_out, atten);
+            } else {
+                frame_out[..n].copy_from_slice(&frame_in[..n]);
+            }
+            if !bypass {
+                for s in frame_out[..n].iter_mut() {
+                    *s = tone.process(*s);
+                }
+            }
+            for &s in &frame_out[..n] {
+                let _ = tx.push(s);
+                rec.push(s);
+            }
+            stats.comp_gr_db.set(tone.comp.last_gr_db);
+            let us = t0.elapsed().as_micros() as u64;
+            stats.proc_frame_us_last.store(us, Ordering::Relaxed);
+            stats.proc_frame_us_max.fetch_max(us, Ordering::Relaxed);
+        }
+    }
+}

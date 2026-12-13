@@ -1,0 +1,19 @@
+/target
+
+# Local build artifacts & prebuilt binaries
+*.exe
+*.pdb
+
+# Local packaging chunks, source archive, and reassembly scripts
+/parts/
+/parts2/
+/parts3/
+/parts4/
+/parts5/
+/source/
+assemble.bat
+update.bat
+
+# Third-party SDK archive / extracted SDK
+ASIO-SDK_*.zip
+ASIOSDK/

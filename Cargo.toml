@@ -1,0 +1,47 @@
+[package]
+name = "voice"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Low-latency mic processor for Shure MV7X + Scarlett Solo, outputs to a virtual mic"
+
+[[bin]]
+name = "voice"
+path = "src/main.rs"
+
+[[bin]]
+name = "voice-cli"
+path = "src/bin/voice-cli.rs"
+
+[features]
+default = []
+asio = ["cpal/asio"]
+
+[dependencies]
+cpal = "0.18"
+rtrb = "0.3"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+nnnoiseless = { version = "0.5", default-features = false }
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", default-features = false, features = ["tract"] }
+ndarray = "0.15"
+hound = "3"
+crossbeam-channel = "0.5"
+eframe = { version = "0.38", default-features = false, features = ["glow", "persistence", "default_fonts", "accesskit", "x11", "wayland"] }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+wasapi = "0.28"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+opt-level = 2
+
+[patch.crates-io]
+asio-sys = { path = "vendor/asio-sys" }
