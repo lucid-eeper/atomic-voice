@@ -68,6 +68,8 @@ pub struct Suppressor {
     rnn_out: [f32; FRAME],
     fast: Option<Dfn>,
     best: Option<Dfn>,
+    #[cfg(windows)]
+    rtx: Option<crate::nvafx::NvDenoiser>,
     guard_gain: f32,
     hold_frames: u32,
     speech_streak: u32,
@@ -77,8 +79,8 @@ pub struct Suppressor {
 
 impl Suppressor {
     /// Load every engine up front so switching between them is instant.
-    /// `with_dfn = false` skips DeepFilterNet (faster start-up, Light/Off only).
-    pub fn new(with_dfn: bool, atten_lim_db: f32, pf_beta: f32) -> Result<Self> {
+    /// `with_dfn = false` skips DeepFilterNet & RTX (faster start-up, Light/Off only).
+    pub fn new(with_dfn: bool, atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) -> Result<Self> {
         let (fast, best) = if with_dfn {
             (
                 Some(Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta)?),
@@ -87,12 +89,22 @@ impl Suppressor {
         } else {
             (None, None)
         };
+        #[cfg(windows)]
+        let rtx = if with_dfn {
+            crate::nvafx::NvDenoiser::try_load(rtx_intensity).ok()
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let _ = rtx_intensity;
         Ok(Suppressor {
             rnnoise: DenoiseState::new(),
             rnn_in: [0.0; FRAME],
             rnn_out: [0.0; FRAME],
             fast,
             best,
+            #[cfg(windows)]
+            rtx,
             guard_gain: 1.0,
             hold_frames: 0,
             speech_streak: 0,
@@ -103,6 +115,17 @@ impl Suppressor {
 
     pub fn has_dfn(&self) -> bool {
         self.fast.is_some() && self.best.is_some()
+    }
+
+    pub fn has_rtx(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.rtx.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     /// Measured algorithmic delay of each DFN model in frames (look-ahead only).
@@ -123,6 +146,7 @@ impl Suppressor {
         atten_lim_db: f32,
         pf_beta: f32,
         kb_guard: f32,
+        rtx_intensity: f32,
     ) -> (f32, f32) {
         debug_assert_eq!(input.len(), FRAME);
         debug_assert_eq!(output.len(), FRAME);
@@ -201,6 +225,34 @@ impl Suppressor {
                     lsnr_p
                 }
             }
+            NsMode::NvidiaRtx => {
+                #[cfg(windows)]
+                let rtx_ok = self
+                    .rtx
+                    .as_mut()
+                    .is_some_and(|r| r.process(input, output, rtx_intensity));
+                #[cfg(not(windows))]
+                let rtx_ok = {
+                    let _ = rtx_intensity;
+                    false
+                };
+                if rtx_ok {
+                    if guard > 0.01 { rnn_vad } else { 1.0 }
+                } else if let Some(d) = self.fast.as_mut() {
+                    let dfn_lsnr = d.process(input, output, atten_lim_db, pf_beta);
+                    let lsnr_p = dfn_lsnr
+                        .map(|l| ((l + 8.0) / 16.0).clamp(0.0, 1.0))
+                        .unwrap_or(rnn_vad);
+                    if guard > 0.01 {
+                        (0.72 * rnn_vad + 0.28 * lsnr_p).clamp(0.0, 1.0)
+                    } else {
+                        lsnr_p
+                    }
+                } else {
+                    output.copy_from_slice(input);
+                    rnn_vad
+                }
+            }
         };
 
         if guard > 0.01 {
@@ -261,7 +313,7 @@ mod tests {
 
     #[test]
     fn keyboard_shield_attenuates_impulsive_click_and_off_is_passthrough() {
-        let mut ns = Suppressor::new(false, 100.0, 0.02).expect("rnnoise init");
+        let mut ns = Suppressor::new(false, 100.0, 0.02, 0.9).expect("rnnoise init");
         let mut click = [0.0f32; FRAME];
         // Sharp 2 ms mechanical keyboard click transient in the middle of the frame.
         for i in 120..216 {
@@ -271,7 +323,7 @@ mod tests {
         let in_rms = (click.iter().map(|x| x * x).sum::<f32>() / FRAME as f32).sqrt();
 
         let mut out_off = [0.0f32; FRAME];
-        let (vad_off, g_off) = ns.process(NsMode::Off, &click, &mut out_off, 100.0, 0.02, 0.8);
+        let (vad_off, g_off) = ns.process(NsMode::Off, &click, &mut out_off, 100.0, 0.02, 0.8, 0.9);
         assert_eq!(vad_off, 1.0);
         assert_eq!(g_off, 1.0);
         assert_eq!(out_off, click);
@@ -280,9 +332,9 @@ mod tests {
         let mut out_shield = [0.0f32; FRAME];
         let silence = [0.0f32; FRAME];
         for _ in 0..30 {
-            ns.process(NsMode::Light, &silence, &mut out_shield, 100.0, 0.02, 0.8);
+            ns.process(NsMode::Light, &silence, &mut out_shield, 100.0, 0.02, 0.8, 0.9);
         }
-        let (_vad, g) = ns.process(NsMode::Light, &click, &mut out_shield, 100.0, 0.02, 0.8);
+        let (_vad, g) = ns.process(NsMode::Light, &click, &mut out_shield, 100.0, 0.02, 0.8, 0.9);
         let out_rms = (out_shield.iter().map(|x| x * x).sum::<f32>() / FRAME as f32).sqrt();
         let atten_db = 20.0 * (in_rms / out_rms.max(1e-9)).log10();
         assert!(g < 0.15, "expected keyboard shield to stay closed, got gain {g}");

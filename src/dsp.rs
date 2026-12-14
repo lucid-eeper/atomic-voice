@@ -1,7 +1,7 @@
 //! Zero-latency building blocks: filters, gate, compressor, limiter.
 //! None of these allocate or lock, so they are safe to run inside audio callbacks.
 
-use crate::params::{Params, StageKind, EQ_BANDS, EQ_FREQS, EQ_Q};
+use crate::params::{EqBandCfg, EqShape, Params, StageKind, EQ_BANDS, EQ_FREQS, EQ_Q, MAX_EQ_BANDS};
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 
@@ -79,9 +79,12 @@ pub struct Biquad {
 #[derive(Clone, Copy, Debug)]
 pub enum FilterKind {
     HighPass,
+    LowPass,
     Peak,
     LowShelf,
     HighShelf,
+    Notch,
+    BandPass,
 }
 
 impl Biquad {
@@ -107,6 +110,14 @@ impl Biquad {
                 -2.0 * cos,
                 1.0 - alpha,
             ),
+            FilterKind::LowPass => (
+                (1.0 - cos) / 2.0,
+                1.0 - cos,
+                (1.0 - cos) / 2.0,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
             FilterKind::Peak => (
                 1.0 + alpha * a,
                 -2.0 * cos,
@@ -114,6 +125,22 @@ impl Biquad {
                 1.0 + alpha / a,
                 -2.0 * cos,
                 1.0 - alpha / a,
+            ),
+            FilterKind::Notch => (
+                1.0,
+                -2.0 * cos,
+                1.0,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
+            FilterKind::BandPass => (
+                alpha,
+                0.0,
+                -alpha,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
             ),
             FilterKind::LowShelf => {
                 let sq = 2.0 * a.sqrt() * alpha;
@@ -270,13 +297,51 @@ impl HighPass {
 }
 
 // ---------------------------------------------------------------------------
-// 5-band EQ.
+// Parametric 12-band EQ (with Band Solo audition).
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+struct CachedEqBand {
+    freq: f32,
+    gain: f32,
+    q: f32,
+    shape: EqShape,
+    enabled: bool,
+}
+
+impl Default for CachedEqBand {
+    fn default() -> Self {
+        CachedEqBand {
+            freq: f32::NAN,
+            gain: f32::NAN,
+            q: f32::NAN,
+            shape: EqShape::Bell,
+            enabled: false,
+        }
+    }
+}
+
+pub fn shape_to_filter_kind(shape: EqShape) -> FilterKind {
+    match shape {
+        EqShape::Bell => FilterKind::Peak,
+        EqShape::LowShelf => FilterKind::LowShelf,
+        EqShape::HighShelf => FilterKind::HighShelf,
+        EqShape::LowCut => FilterKind::HighPass,
+        EqShape::HighCut => FilterKind::LowPass,
+        EqShape::Notch => FilterKind::Notch,
+    }
+}
 
 pub struct Eq {
     sr: f32,
-    bands: [Biquad; EQ_BANDS],
-    cached: [f32; EQ_BANDS],
+    bands: [Biquad; MAX_EQ_BANDS],
+    cached: [CachedEqBand; MAX_EQ_BANDS],
+    active_run: [bool; MAX_EQ_BANDS],
+    band_count: usize,
+    solo_band: i32,
+    solo_bp: Biquad,
+    solo_cached_freq: f32,
+    solo_cached_q: f32,
     on: bool,
 }
 
@@ -284,24 +349,51 @@ impl Eq {
     pub fn new(sr: f32) -> Self {
         Eq {
             sr,
-            bands: [Biquad::passthrough(); EQ_BANDS],
-            cached: [f32::NAN; EQ_BANDS],
+            bands: [Biquad::passthrough(); MAX_EQ_BANDS],
+            cached: [CachedEqBand::default(); MAX_EQ_BANDS],
+            active_run: [false; MAX_EQ_BANDS],
+            band_count: EQ_BANDS,
+            solo_band: -1,
+            solo_bp: Biquad::passthrough(),
+            solo_cached_freq: f32::NAN,
+            solo_cached_q: f32::NAN,
             on: true,
         }
     }
 
     pub fn update(&mut self, p: &Params) {
         self.on = p.eq_on.load(Ordering::Relaxed);
-        for i in 0..EQ_BANDS {
-            let g = p.eq_gain_db[i].get();
-            if g != self.cached[i] {
-                self.cached[i] = g;
-                let kind = match i {
-                    0 => FilterKind::LowShelf,
-                    i if i == EQ_BANDS - 1 => FilterKind::HighShelf,
-                    _ => FilterKind::Peak,
-                };
-                self.bands[i].set(kind, self.sr, EQ_FREQS[i], EQ_Q[i], g);
+        let count = (p.eq_band_count.load(Ordering::Relaxed) as usize).min(MAX_EQ_BANDS);
+        self.band_count = count;
+        for i in 0..count {
+            let freq = p.eq_freq[i].get().clamp(20.0, 20_000.0);
+            let mut gain = p.eq_gain[i].get().clamp(-18.0, 18.0);
+            if count == EQ_BANDS && i < EQ_BANDS && gain == 0.0 {
+                let legacy = p.eq_gain_db[i].get();
+                if legacy != 0.0 {
+                    gain = legacy.clamp(-18.0, 18.0);
+                }
+            }
+            let q = p.eq_q[i].get().clamp(0.25, 12.0);
+            let shape = EqShape::from_u32(p.eq_shape[i].load(Ordering::Relaxed));
+            let enabled = p.eq_band_on[i].load(Ordering::Relaxed);
+            let cur = CachedEqBand { freq, gain, q, shape, enabled };
+            if cur != self.cached[i] {
+                self.cached[i] = cur;
+                self.bands[i].set(shape_to_filter_kind(shape), self.sr, freq, q, gain);
+            }
+            self.active_run[i] = enabled && (!shape.uses_gain() || gain.abs() > 0.01);
+        }
+
+        let solo = p.eq_solo_band.load(Ordering::Relaxed);
+        self.solo_band = if solo >= 0 && (solo as usize) < count { solo } else { -1 };
+        if self.solo_band >= 0 {
+            let b = self.cached[self.solo_band as usize];
+            let bp_q = b.q.clamp(0.7, 6.0);
+            if b.freq != self.solo_cached_freq || bp_q != self.solo_cached_q {
+                self.solo_cached_freq = b.freq;
+                self.solo_cached_q = bp_q;
+                self.solo_bp.set(FilterKind::BandPass, self.sr, b.freq, bp_q, 0.0);
             }
         }
     }
@@ -311,10 +403,13 @@ impl Eq {
         if !self.on {
             return x;
         }
+        if self.solo_band >= 0 {
+            return self.solo_bp.process(x);
+        }
         let mut y = x;
-        for (b, g) in self.bands.iter_mut().zip(self.cached) {
-            if g != 0.0 {
-                y = b.process(y);
+        for i in 0..self.band_count {
+            if self.active_run[i] {
+                y = self.bands[i].process(y);
             }
         }
         y
@@ -748,6 +843,46 @@ pub fn composite_eq_response_db(
     total_db
 }
 
+pub fn single_band_response_db(sr: f32, band: &EqBandCfg, freq: f32) -> f32 {
+    if !band.enabled || (band.shape.uses_gain() && band.gain_db.abs() < 0.01) {
+        return 0.0;
+    }
+    let mut b = Biquad::passthrough();
+    b.set(shape_to_filter_kind(band.shape), sr, band.freq, band.q, band.gain_db);
+    b.mag_db_at(freq, sr)
+}
+
+pub fn composite_parametric_eq_response_db(
+    sr: f32,
+    lowcut_on: bool,
+    lowcut_hz: f32,
+    eq_on: bool,
+    bands: &[EqBandCfg],
+    deesser_on: bool,
+    deesser_gr_db: f32,
+    freq: f32,
+) -> f32 {
+    let mut total_db = 0.0f32;
+    if lowcut_on && lowcut_hz > 1.0 {
+        let mut hp0 = Biquad::passthrough();
+        let mut hp1 = Biquad::passthrough();
+        hp0.set(FilterKind::HighPass, sr, lowcut_hz, 0.541, 0.0);
+        hp1.set(FilterKind::HighPass, sr, lowcut_hz, 1.307, 0.0);
+        total_db += hp0.mag_db_at(freq, sr) + hp1.mag_db_at(freq, sr);
+    }
+    if eq_on {
+        for band in bands.iter().take(MAX_EQ_BANDS) {
+            total_db += single_band_response_db(sr, band, freq);
+        }
+    }
+    if deesser_on && deesser_gr_db < -0.05 {
+        let mut ds = Biquad::passthrough();
+        ds.set(FilterKind::HighShelf, sr, 5000.0, 0.707, deesser_gr_db);
+        total_db += ds.mag_db_at(freq, sr);
+    }
+    total_db
+}
+
 const FFT_N: usize = 1024;
 const FFT_HOP: usize = 480;
 
@@ -1062,6 +1197,40 @@ mod tests {
 
         let hp_cut = composite_eq_response_db(48_000.0, true, 100.0, false, &[0.0; EQ_BANDS], false, 0.0, 30.0);
         assert!(hp_cut < -18.0, "expected strong 30 Hz attenuation below 100 Hz HPF, got {hp_cut}");
+    }
+
+    #[test]
+    fn parametric_12_band_eq_and_solo_work() {
+        let bands = vec![
+            EqBandCfg { freq: 80.0, gain_db: 0.0, q: 0.707, shape: EqShape::LowCut, enabled: true },
+            EqBandCfg { freq: 500.0, gain_db: 0.0, q: 6.0, shape: EqShape::Notch, enabled: true },
+            EqBandCfg { freq: 2_500.0, gain_db: 6.0, q: 1.4, shape: EqShape::Bell, enabled: true },
+            EqBandCfg { freq: 12_000.0, gain_db: 0.0, q: 0.707, shape: EqShape::HighCut, enabled: true },
+        ];
+        assert!(composite_parametric_eq_response_db(48_000.0, false, 80.0, true, &bands, false, 0.0, 25.0) < -18.0);
+        assert!(composite_parametric_eq_response_db(48_000.0, false, 80.0, true, &bands, false, 0.0, 500.0) < -20.0);
+        let boost = composite_parametric_eq_response_db(48_000.0, false, 80.0, true, &bands, false, 0.0, 2_500.0);
+        assert!((boost - 6.0).abs() < 0.3, "expected ~+6 dB at 2.5 kHz, got {boost}");
+
+        let p = Params::default();
+        p.set_eq_bands(&bands);
+        p.eq_solo_band.store(2, Ordering::Relaxed); // Solo 2.5 kHz band
+        let mut eq = Eq::new(48_000.0);
+        eq.update(&p);
+        let mut rms_2k5 = 0.0f32;
+        let mut rms_100 = 0.0f32;
+        for i in 0..4800 {
+            let s_hi = (2.0 * PI * 2500.0 * i as f32 / 48_000.0).sin();
+            let y_hi = eq.process(s_hi);
+            if i > 1000 { rms_2k5 += y_hi * y_hi; }
+        }
+        eq.update(&p);
+        for i in 0..4800 {
+            let s_lo = (2.0 * PI * 100.0 * i as f32 / 48_000.0).sin();
+            let y_lo = eq.process(s_lo);
+            if i > 1000 { rms_100 += y_lo * y_lo; }
+        }
+        assert!(rms_2k5 > rms_100 * 10.0, "solo bandpass should pass 2.5kHz and reject 100Hz");
     }
 
     #[test]

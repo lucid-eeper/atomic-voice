@@ -8,6 +8,8 @@ pub mod engine;
 pub mod file;
 pub mod measure;
 pub mod ns;
+#[cfg(windows)]
+pub mod nvafx;
 pub mod params;
 pub mod reader;
 pub mod record;

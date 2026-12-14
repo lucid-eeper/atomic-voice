@@ -3,10 +3,11 @@
 
 use crate::devices::{self, Backend};
 use crate::dsp::{
-    composite_eq_response_db, freq_to_norm_x, lin_to_db, norm_x_to_freq, SPECTRUM_BINS,
+    composite_parametric_eq_response_db, freq_to_norm_x, lin_to_db, norm_x_to_freq,
+    single_band_response_db, SPECTRUM_BINS,
 };
 use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
-use crate::params::{NsMode, Params, EQ_BANDS, EQ_FREQS};
+use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, EQ_BANDS, MAX_EQ_BANDS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
@@ -190,7 +191,6 @@ pub struct VoiceApp {
     spec_pre_db: [f32; SPECTRUM_BINS],
     spec_post_db: [f32; SPECTRUM_BINS],
     spectrogram: VecDeque<[f32; SPECTRUM_BINS]>,
-    eq_expanded: bool,
     eq_show_waterfall: bool,
     snap_grid: bool,
 
@@ -204,6 +204,9 @@ pub struct VoiceApp {
     master_result: Option<Result<(PathBuf, Loudness), String>>,
     new_preset_name: String,
     drag_eq_band: Option<usize>,
+    selected_eq_band: usize,
+    eq_solo_band: Option<usize>,
+    eq_scale_18db: bool,
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
@@ -300,7 +303,6 @@ impl VoiceApp {
             spec_pre_db: [-72.0; SPECTRUM_BINS],
             spec_post_db: [-72.0; SPECTRUM_BINS],
             spectrogram: VecDeque::from(vec![[0.0; SPECTRUM_BINS]; 36]),
-            eq_expanded: false,
             eq_show_waterfall: true,
             snap_grid: false,
             session_takes: Vec::new(),
@@ -312,6 +314,9 @@ impl VoiceApp {
             master_result: None,
             new_preset_name: String::new(),
             drag_eq_band: None,
+            selected_eq_band: 0,
+            eq_solo_band: None,
+            eq_scale_18db: false,
             speech,
             reader_doc,
             reader_follower,
@@ -831,26 +836,96 @@ fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabl
     ink_button_w(ui, pal, label, primary, enabled, w, height)
 }
 
-fn ink_close_button(ui: &mut egui::Ui, pal: Palette) -> bool {
+#[derive(Clone, Copy)]
+enum WinIcon {
+    Fullscreen,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn ink_win_icon_button(ui: &mut egui::Ui, pal: Palette, icon: WinIcon, active: bool) -> bool {
     let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
     let rect = snap_rect(raw_rect);
     let p = ui.painter();
     let hot = resp.hovered();
-    p.rect_filled(rect, 0.0, if hot { pal.accent } else { pal.recessed });
-    p.rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.5, if hot { pal.accent } else { pal.border }),
-        egui::StrokeKind::Inside,
-    );
-    p.text(
-        rect.center() + egui::vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }),
-        egui::Align2::CENTER_CENTER,
-        "×",
-        egui::FontId::monospace(12.0),
-        if hot { Color32::WHITE } else { pal.ink },
-    );
+    let is_close = matches!(icon, WinIcon::Close);
+    let fill = if (is_close && hot) || active {
+        pal.accent
+    } else if hot {
+        pal.surface
+    } else {
+        pal.recessed
+    };
+    let border = if hot || active { pal.accent } else { pal.border };
+    p.rect_filled(rect, 0.0, fill);
+    p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
+    let fg = if (is_close && hot) || active { Color32::WHITE } else { pal.ink };
+    let c = rect.center() + egui::vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
+    let st = Stroke::new(1.5, fg);
+    match icon {
+        WinIcon::Close => {
+            p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], st);
+            p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], st);
+        }
+        WinIcon::Minimize => {
+            p.line_segment([c + egui::vec2(-5.0, 3.0), c + egui::vec2(5.0, 3.0)], st);
+        }
+        WinIcon::Maximize => {
+            p.rect_stroke(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, st, egui::StrokeKind::Inside);
+        }
+        WinIcon::Restore => {
+            p.rect_stroke(Rect::from_center_size(c + egui::vec2(-1.5, 1.5), egui::vec2(7.0, 7.0)), 0.0, st, egui::StrokeKind::Inside);
+            p.line_segment([c + egui::vec2(-1.0, -3.5), c + egui::vec2(4.5, -3.5)], st);
+            p.line_segment([c + egui::vec2(4.5, -3.5), c + egui::vec2(4.5, 2.0)], st);
+        }
+        WinIcon::Fullscreen => {
+            let d = 5.0;
+            let k = 2.5;
+            p.line_segment([c + egui::vec2(-d, -d + k), c + egui::vec2(-d, -d)], st);
+            p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(-d + k, -d)], st);
+            p.line_segment([c + egui::vec2(d - k, -d), c + egui::vec2(d, -d)], st);
+            p.line_segment([c + egui::vec2(d, -d), c + egui::vec2(d, -d + k)], st);
+            p.line_segment([c + egui::vec2(-d, d - k), c + egui::vec2(-d, d)], st);
+            p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(-d + k, d)], st);
+            p.line_segment([c + egui::vec2(d - k, d), c + egui::vec2(d, d)], st);
+            p.line_segment([c + egui::vec2(d, d), c + egui::vec2(d, d - k)], st);
+        }
+    }
     resp.clicked()
+}
+
+fn splitter_h(ui: &mut egui::Ui, pal: Palette, width: f32) -> f32 {
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::drag());
+    let rect = snap_rect(raw_rect);
+    let hot = resp.hovered() || resp.dragged();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let p = ui.painter();
+    let col = if hot { pal.accent } else { pal.border.linear_multiply(0.8) };
+    p.line_segment([Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)], Stroke::new(1.0, col));
+    for i in -2..=2 {
+        p.circle_filled(Pos2::new(rect.center().x + i as f32 * 8.0, rect.center().y), 1.4, col);
+    }
+    if resp.dragged() { resp.drag_delta().y } else { 0.0 }
+}
+
+fn splitter_v(ui: &mut egui::Ui, pal: Palette, height: f32) -> f32 {
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(6.0, height), egui::Sense::drag());
+    let rect = snap_rect(raw_rect);
+    let hot = resp.hovered() || resp.dragged();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let p = ui.painter();
+    let col = if hot { pal.accent } else { pal.border.linear_multiply(0.8) };
+    p.line_segment([Pos2::new(rect.center().x, rect.top()), Pos2::new(rect.center().x, rect.bottom())], Stroke::new(1.0, col));
+    for i in -2..=2 {
+        p.circle_filled(Pos2::new(rect.center().x, rect.center().y + i as f32 * 8.0), 1.4, col);
+    }
+    if resp.dragged() { resp.drag_delta().x } else { 0.0 }
 }
 
 fn ink_segmented<T: PartialEq + Copy>(
@@ -1184,6 +1259,14 @@ impl eframe::App for VoiceApp {
 
         self.anim_t += dt;
         self.s.apply_to(&self.params);
+        let solo_i = if self.page == AppPage::Patch
+            && self.s.graph_nodes.iter().find(|n| n.id == self.selected_node_id).is_some_and(|n| n.kind == BlueprintKind::Eq)
+        {
+            self.eq_solo_band.map(|i| i as i32).unwrap_or(-1)
+        } else {
+            -1
+        };
+        self.params.eq_solo_band.store(solo_i, Ordering::Relaxed);
         let pal = self.active_palette(&ctx);
 
         if let Some(rx) = &self.master_rx {
@@ -1397,7 +1480,7 @@ impl eframe::App for VoiceApp {
             });
 
             // Right Fixed Cluster (invariant total width: no layout shift ever)
-            let right_w = 576.0_f32.min((row.width() - left_w - 8.0).max(320.0));
+            let right_w = 608.0_f32.min((row.width() - left_w - 8.0).max(340.0));
             let right_rect = Rect::from_min_max(
                 Pos2::new((row.right() - right_w).max(left_used_max_x + 8.0), row.top()),
                 row.max,
@@ -1405,16 +1488,16 @@ impl eframe::App for VoiceApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if ink_close_button(ui, pal) {
+                    if ink_win_icon_button(ui, pal, WinIcon::Close, false) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if ink_button_w(ui, pal, if self.is_maximized { "❐" } else { "□" }, self.is_maximized, true, 26.0, 24.0) {
+                    if ink_win_icon_button(ui, pal, if self.is_maximized { WinIcon::Restore } else { WinIcon::Maximize }, self.is_maximized) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
                     }
-                    if ink_button_w(ui, pal, "—", false, true, 26.0, 24.0) {
+                    if ink_win_icon_button(ui, pal, WinIcon::Minimize, false) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    if ink_button_w(ui, pal, "⛶", self.is_fullscreen, true, 26.0, 24.0) {
+                    if ink_win_icon_button(ui, pal, WinIcon::Fullscreen, self.is_fullscreen) {
                         self.is_fullscreen = !self.is_fullscreen;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
                     }
@@ -1453,8 +1536,8 @@ impl eframe::App for VoiceApp {
                         }
                     }
 
-                    // Fixed-width Telemetry Capsule (132 x 24)
-                    let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(132.0, 24.0), egui::Sense::click());
+                    // Fixed-width Telemetry Capsule (148 x 24)
+                    let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(148.0, 24.0), egui::Sense::click());
                     let tel_r = snap_rect(tel_r);
                     let tp = ui.painter();
                     tp.rect_filled(tel_r, 0.0, pal.recessed);
@@ -1902,6 +1985,7 @@ impl VoiceApp {
                     NsMode::Light => "LIGHT · 20ms",
                     NsMode::Fast => "FAST · 20ms",
                     NsMode::Best => "BEST · 40ms",
+                    NsMode::NvidiaRtx => "RTX · 10ms",
                 };
                 ("DENOISE", m.to_string(), self.s.ns_mode != NsMode::Off as u32)
             }
@@ -1915,7 +1999,7 @@ impl VoiceApp {
                 };
                 ("GATE", st, self.s.gate_on)
             }
-            BlueprintKind::Eq => ("EQ // 5-BAND", "LOG + SPEC".to_string(), self.s.eq_on),
+            BlueprintKind::Eq => ("EQ // PRO", format!("{} BANDS", self.s.eq_bands.len()), self.s.eq_on),
             BlueprintKind::DeEss => {
                 let txt = if self.deess_gr_db < -0.2 {
                     format!("GR {:.1} dB", self.deess_gr_db)
@@ -1955,12 +2039,10 @@ impl VoiceApp {
             .find(|n| n.id == self.selected_node_id)
             .map(|n| n.kind)
             .unwrap_or(BlueprintKind::Denoise);
-        let insp_h = if sel_kind == BlueprintKind::Eq && self.eq_expanded {
-            296.0
-        } else {
-            196.0
-        };
-        let canvas_h = (total_h - insp_h - 8.0).max(200.0);
+        let min_insp = if sel_kind == BlueprintKind::Eq { 250.0 } else { 156.0 };
+        let max_insp = (total_h - 190.0).max(min_insp);
+        let insp_h = self.s.patch_inspector_h.clamp(min_insp, max_insp);
+        let canvas_h = (total_h - insp_h - 10.0).max(180.0);
         let canvas_w = ui.available_width();
 
         let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click_and_drag());
@@ -2244,7 +2326,7 @@ impl VoiceApp {
                     for s in 0..16 {
                         let nx = s as f32 / 15.0;
                         let freq = norm_x_to_freq(nx);
-                        let db = composite_eq_response_db(48_000.0, false, 80.0, self.s.eq_on, &self.s.eq_gain_db, false, 0.0, freq);
+                        let db = composite_parametric_eq_response_db(48_000.0, false, 80.0, self.s.eq_on, &self.s.eq_bands, false, 0.0, freq);
                         let pt = Pos2::new(mini.left() + nx * mini.width(), (mini.center().y - (db / 14.0) * (mini.height() * 0.45)).clamp(mini.top() + 1.0, mini.bottom() - 1.0));
                         if let Some(pr) = prev {
                             p.line_segment([pr, pt], Stroke::new(1.2, if self.s.eq_on { pal.accent } else { pal.muted }));
@@ -2556,7 +2638,7 @@ impl VoiceApp {
                     ink_frame(pal, pal.surface).show(ui, |ui| {
                         ui.set_width(168.0);
                         if let Some(w) = near_wire {
-                            if ink_button_w(ui, pal, "✂ CUT THIS WIRE", true, true, 166.0, 22.0) {
+                            if ink_button_w(ui, pal, "CUT THIS WIRE", true, true, 166.0, 22.0) {
                                 self.s.graph_wires.retain(|x| *x != w);
                                 self.spawn_menu_pos = None;
                             }
@@ -2584,25 +2666,36 @@ impl VoiceApp {
                 });
         }
 
-        // Bottom Selected Node Inspector + Presets
-        ui.add_space(6.0);
+        // Adjustable Horizontal Splitter between Blueprint Canvas and Inspector
+        ui.add_space(2.0);
+        let dy = splitter_h(ui, pal, canvas_w);
+        if dy.abs() > 0.01 {
+            self.s.patch_inspector_h = (insp_h - dy).clamp(156.0, (total_h - 190.0).max(260.0));
+        }
+        ui.add_space(2.0);
+
+        // Bottom Selected Node Inspector + Presets (with Adjustable Vertical Splitter)
         ink_frame(pal, pal.surface).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(insp_h - 16.0);
+            ui.set_min_height((insp_h - 16.0).max(120.0));
             let total_w = ui.available_width();
-            let left_w = (total_w * 0.71).max(400.0);
-            let right_w = (total_w - left_w - 12.0).max(200.0);
+            let right_w = self.s.patch_presets_w.clamp(176.0, (total_w * 0.45).max(190.0));
+            let left_w = (total_w - right_w - 14.0).max(320.0);
 
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.allocate_ui_with_layout(
                     egui::vec2(left_w, insp_h - 20.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(left_w);
-                        self.patch_inspector_ui(ui, pal, insp_h - 56.0);
+                        self.patch_inspector_ui(ui, pal, insp_h - 92.0);
                     },
                 );
+                let dx = splitter_v(ui, pal, insp_h - 22.0);
+                if dx.abs() > 0.01 {
+                    self.s.patch_presets_w = (right_w - dx).clamp(176.0, (total_w * 0.45).max(190.0));
+                }
                 ui.allocate_ui_with_layout(
                     egui::vec2(right_w, insp_h - 20.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -2719,25 +2812,47 @@ impl VoiceApp {
                 });
                 ui.add_space(6.0);
                 let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
+                let rtx_ready = match &self.state {
+                    EngineState::Running { info, .. } => info.rtx_loaded,
+                    _ => crate::nvafx::NvDenoiser::is_available(),
+                };
                 let mut m = NsMode::from_u32(self.s.ns_mode);
                 if ink_segmented(
                     ui,
                     pal,
                     &mut m,
-                    &[(NsMode::Off, "OFF"), (NsMode::Light, "LIGHT"), (NsMode::Fast, "FAST"), (NsMode::Best, "BEST")],
+                    &[
+                        (NsMode::Off, "OFF"),
+                        (NsMode::Light, "LIGHT"),
+                        (NsMode::Fast, "FAST"),
+                        (NsMode::Best, "BEST"),
+                        (NsMode::NvidiaRtx, if rtx_ready { "RTX" } else { "RTX (N/A)" }),
+                    ],
                     !recording,
                 ) {
-                    self.s.ns_mode = m as u32;
+                    if m != NsMode::NvidiaRtx || rtx_ready {
+                        self.s.ns_mode = m as u32;
+                    }
                 }
                 ui.add_space(6.0);
-                if m == NsMode::Light {
+                if m == NsMode::NvidiaRtx {
+                    let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
+                    ui.horizontal(|ui| {
+                        ink_scrub_bar_fmt(ui, pal, "RTX INTENSITY", &mut self.s.ns_rtx_intensity, 0.0..=1.0, 0.90, true, w2, |v| {
+                            format!("{:.0}%", v * 100.0)
+                        });
+                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w2, |v| {
+                            if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
+                        });
+                    });
+                } else if m == NsMode::Light {
                     ink_scrub_bar_fmt(
                         ui,
                         pal,
                         "KB / CLICK SHIELD",
                         &mut self.s.ns_keyboard_guard,
                         0.0..=1.0,
-                        0.75,
+                        0.60,
                         true,
                         avail_w * 0.78,
                         |v| if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) },
@@ -2752,19 +2867,19 @@ impl VoiceApp {
                         ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w3, |v| {
                             if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
                         });
-                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.75, true, w3, |v| {
+                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w3, |v| {
                             if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
                         });
                     });
                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
                 }
                 ui.add_space(3.0);
-                ui.label(
-                    RichText::new("FAST = 20ms low-latency (recommended) · KB SHIELD uses neural voice detection (0ms added) to block mechanical clicks.")
-                        .monospace()
-                        .size(10.0)
-                        .color(pal.muted),
-                );
+                let note = if m == NsMode::NvidiaRtx {
+                    "NVIDIA RTX TensorRT 48kHz (10ms) · GPU voice isolation + neural KB SHIELD."
+                } else {
+                    "FAST = 20ms low-latency · RTX = 10ms GPU TensorRT · KB SHIELD blocks mechanical clicks."
+                };
+                ui.label(RichText::new(note).monospace().size(10.0).color(pal.muted));
             }
             BlueprintKind::Gate => {
                 ui.horizontal(|ui| {
@@ -2776,18 +2891,99 @@ impl VoiceApp {
                 ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=-20.0, -55.0, " dB", self.s.gate_on, avail_w * 0.78);
             }
             BlueprintKind::Eq => {
+                if self.s.eq_bands.is_empty() {
+                    self.s.eq_bands = default_eq_bands();
+                }
+                self.selected_eq_band = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("EQ // LIVE VOICE SPECTROGRAM (40Hz–16kHz)").monospace().strong());
-                    ui.add_space(6.0);
-                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 74.0, 22.0);
-                    ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 94.0, 22.0);
-                    ink_toggle_w(ui, pal, "EXPAND", &mut self.eq_expanded, 76.0, 22.0);
-                    if ink_button_w(ui, pal, "FLAT", false, true, 52.0, 22.0) {
-                        self.s.eq_gain_db = [0.0; EQ_BANDS];
+                    ui.label(RichText::new(format!("EQ // PARAMETRIC ({}/{MAX_EQ_BANDS})", self.s.eq_bands.len())).monospace().strong());
+                    ui.add_space(4.0);
+                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 72.0, 22.0);
+                    ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 88.0, 22.0);
+                    let scale_lbl = if self.eq_scale_18db { "±18dB" } else { "±12dB" };
+                    if ink_button_w(ui, pal, scale_lbl, self.eq_scale_18db, true, 54.0, 22.0) {
+                        self.eq_scale_18db = !self.eq_scale_18db;
+                    }
+                    if ink_button_w(ui, pal, "+ BAND", true, self.s.eq_bands.len() < MAX_EQ_BANDS, 64.0, 22.0) {
+                        self.s.eq_bands.push(EqBandCfg {
+                            freq: 1_200.0,
+                            gain_db: 0.0,
+                            q: 1.2,
+                            shape: EqShape::Bell,
+                            enabled: true,
+                        });
+                        self.selected_eq_band = self.s.eq_bands.len() - 1;
+                    }
+                    if ink_button_w(ui, pal, "FLAT", false, true, 50.0, 22.0) {
+                        self.s.eq_bands = default_eq_bands();
+                        self.s.eq_gain_db = [0.0; 5];
+                        self.selected_eq_band = 0;
+                        self.eq_solo_band = None;
                     }
                 });
                 ui.add_space(4.0);
-                self.halftone_eq_canvas(ui, pal, eq_avail_h.max(122.0));
+                self.halftone_eq_canvas(ui, pal, (eq_avail_h - 32.0).max(118.0));
+                ui.add_space(4.0);
+
+                // Selected Band Parameter Strip (Type, Freq, Gain, Q, Solo, On, Delete)
+                let sel = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
+                let mut del_sel = false;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ink_button_w(ui, pal, &format!("#{}", sel + 1), true, true, 30.0, 22.0) {
+                        self.selected_eq_band = (sel + 1) % self.s.eq_bands.len();
+                    }
+                    let shape = self.s.eq_bands[sel].shape;
+                    if ink_button_w(ui, pal, shape.short_label(), false, true, 60.0, 22.0) {
+                        self.s.eq_bands[sel].shape = match shape {
+                            EqShape::Bell => EqShape::LowShelf,
+                            EqShape::LowShelf => EqShape::HighShelf,
+                            EqShape::HighShelf => EqShape::LowCut,
+                            EqShape::LowCut => EqShape::HighCut,
+                            EqShape::HighCut => EqShape::Notch,
+                            EqShape::Notch => EqShape::Bell,
+                        };
+                    }
+                    let rem = (avail_w - 270.0).max(180.0);
+                    let sw = (rem / 3.0).max(58.0);
+                    let mut log_f = self.s.eq_bands[sel].freq.clamp(20.0, 20_000.0).log10();
+                    ink_scrub_bar_fmt(ui, pal, "FREQ", &mut log_f, 20.0f32.log10()..=20_000.0f32.log10(), 1000.0f32.log10(), true, sw, |v| {
+                        let hz = 10.0f32.powf(v);
+                        if hz >= 1000.0 { format!("{:.2}k", hz / 1000.0) } else { format!("{hz:.0}Hz") }
+                    });
+                    self.s.eq_bands[sel].freq = 10.0f32.powf(log_f).clamp(20.0, 20_000.0);
+
+                    let max_db = if self.eq_scale_18db { 18.0 } else { 12.0 };
+                    ink_scrub_bar(
+                        ui,
+                        pal,
+                        "GAIN",
+                        &mut self.s.eq_bands[sel].gain_db,
+                        -max_db..=max_db,
+                        0.0,
+                        " dB",
+                        shape.uses_gain(),
+                        sw,
+                    );
+                    ink_scrub_bar_fmt(ui, pal, "Q", &mut self.s.eq_bands[sel].q, 0.25..=12.0, 1.0, true, sw, |v| {
+                        format!("{v:.2}")
+                    });
+                    ink_toggle_w(ui, pal, "ON", &mut self.s.eq_bands[sel].enabled, 48.0, 22.0);
+                    let mut is_solo = self.eq_solo_band == Some(sel);
+                    if ink_toggle_w(ui, pal, "SOLO", &mut is_solo, 56.0, 22.0) {
+                        self.eq_solo_band = if is_solo { Some(sel) } else { None };
+                    }
+                    if ink_button_w(ui, pal, "DEL", false, self.s.eq_bands.len() > 1, 38.0, 22.0) {
+                        del_sel = true;
+                    }
+                });
+                if del_sel && self.s.eq_bands.len() > 1 {
+                    self.s.eq_bands.remove(sel);
+                    if self.eq_solo_band == Some(sel) {
+                        self.eq_solo_band = None;
+                    }
+                    self.selected_eq_band = sel.min(self.s.eq_bands.len() - 1);
+                }
             }
             BlueprintKind::DeEss => {
                 ui.horizontal(|ui| {
@@ -2881,6 +3077,9 @@ impl VoiceApp {
     }
 
     fn halftone_eq_canvas(&mut self, ui: &mut egui::Ui, pal: Palette, height: f32) {
+        if self.s.eq_bands.is_empty() {
+            self.s.eq_bands = default_eq_bands();
+        }
         let w = ui.available_width().max(240.0);
         let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::click_and_drag());
         let rect = snap_rect(raw_rect);
@@ -2890,24 +3089,76 @@ impl VoiceApp {
 
         let pad_x = 12.0;
         let inner_w = (rect.width() - pad_x * 2.0).max(40.0);
-        let band_x = |i: usize| -> f32 { rect.left() + pad_x + freq_to_norm_x(EQ_FREQS[i]) * inner_w };
-        let db_to_y = |db: f32| -> f32 { rect.center().y - (db / 15.0) * (rect.height() * 0.42) };
-        let y_to_db = |y: f32| -> f32 { (((rect.center().y - y) / (rect.height() * 0.42)) * 15.0).clamp(-12.0, 12.0) };
+        let max_db = if self.eq_scale_18db { 18.0 } else { 12.0 };
+        let span_db = max_db * 1.25;
+        let band_pos = |b: &EqBandCfg| -> Pos2 {
+            let x = rect.left() + pad_x + freq_to_norm_x(b.freq) * inner_w;
+            let g = if b.shape.uses_gain() { b.gain_db } else { 0.0 };
+            let y = rect.center().y - (g / span_db) * (rect.height() * 0.42);
+            Pos2::new(x, y)
+        };
+        let db_to_y = |db: f32| -> f32 { rect.center().y - (db / span_db) * (rect.height() * 0.42) };
+        let y_to_db = |y: f32| -> f32 { (((rect.center().y - y) / (rect.height() * 0.42)) * span_db).clamp(-max_db, max_db) };
+        let x_to_freq = |x: f32| -> f32 {
+            let nx = ((x - (rect.left() + pad_x)) / inner_w).clamp(0.0, 1.0);
+            norm_x_to_freq(nx).clamp(20.0, 20_000.0)
+        };
         let spec_db_to_y = |db: f32| -> f32 {
             let norm = ((db + 66.0) / 60.0).clamp(0.0, 1.0);
             rect.bottom() - 16.0 - norm * (rect.height() - 26.0)
         };
 
+        let nearest_band = |bands: &[EqBandCfg], pos: Pos2| -> Option<(usize, f32)> {
+            bands
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (i, band_pos(b).distance(pos)))
+                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        };
+
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
+                    if dist < 24.0 {
+                        self.selected_eq_band = i;
+                    }
+                }
+            }
+        }
+        if resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
+                    if dist < 20.0 && self.s.eq_bands.len() > 1 {
+                        self.s.eq_bands.remove(i);
+                        if self.eq_solo_band == Some(i) {
+                            self.eq_solo_band = None;
+                        }
+                        self.selected_eq_band = i.min(self.s.eq_bands.len() - 1);
+                    }
+                }
+            }
+        }
         if resp.drag_started() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                self.drag_eq_band = (0..EQ_BANDS).min_by(|&a, &b| (pos.x - band_x(a)).abs().partial_cmp(&(pos.x - band_x(b)).abs()).unwrap());
+                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
+                    if dist < 36.0 {
+                        self.drag_eq_band = Some(i);
+                        self.selected_eq_band = i;
+                    }
+                }
             }
         }
         if resp.dragged() {
             if let (Some(b), Some(pos)) = (self.drag_eq_band, resp.interact_pointer_pos()) {
-                let fine = ui.input(|i| i.modifiers.shift);
-                let raw = y_to_db(pos.y);
-                self.s.eq_gain_db[b] = if fine { (raw * 10.0).round() / 10.0 } else { (raw * 2.0).round() / 2.0 };
+                if b < self.s.eq_bands.len() {
+                    let fine = ui.input(|i| i.modifiers.shift);
+                    let f = x_to_freq(pos.x);
+                    self.s.eq_bands[b].freq = if fine { f } else { f.round() };
+                    if self.s.eq_bands[b].shape.uses_gain() {
+                        let raw = y_to_db(pos.y);
+                        self.s.eq_bands[b].gain_db = if fine { (raw * 10.0).round() / 10.0 } else { (raw * 2.0).round() / 2.0 };
+                    }
+                }
             }
         } else {
             self.drag_eq_band = None;
@@ -2916,16 +3167,36 @@ impl VoiceApp {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.1 {
                 if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                    if let Some(b) = (0..EQ_BANDS).min_by(|&a, &b| (pos.x - band_x(a)).abs().partial_cmp(&(pos.x - band_x(b)).abs()).unwrap()) {
-                        self.s.eq_gain_db[b] = (self.s.eq_gain_db[b] + scroll.signum() * 0.5).clamp(-12.0, 12.0);
-                    }
+                    let target = nearest_band(&self.s.eq_bands, pos)
+                        .filter(|(_, d)| *d < 28.0)
+                        .map(|(i, _)| i)
+                        .unwrap_or_else(|| self.selected_eq_band.min(self.s.eq_bands.len() - 1));
+                    self.selected_eq_band = target;
+                    let step = if scroll > 0.0 { 1.12 } else { 1.0 / 1.12 };
+                    self.s.eq_bands[target].q = (self.s.eq_bands[target].q * step).clamp(0.25, 12.0);
                 }
             }
         }
         if resp.double_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some(b) = (0..EQ_BANDS).min_by(|&a, &b| (pos.x - band_x(a)).abs().partial_cmp(&(pos.x - band_x(b)).abs()).unwrap()) {
-                    self.s.eq_gain_db[b] = 0.0;
+                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
+                    if dist < 20.0 {
+                        if self.s.eq_bands[i].shape.uses_gain() {
+                            self.s.eq_bands[i].gain_db = 0.0;
+                        } else {
+                            self.s.eq_bands[i].enabled = !self.s.eq_bands[i].enabled;
+                        }
+                        self.selected_eq_band = i;
+                    } else if self.s.eq_bands.len() < MAX_EQ_BANDS {
+                        self.s.eq_bands.push(EqBandCfg {
+                            freq: x_to_freq(pos.x).round(),
+                            gain_db: (y_to_db(pos.y) * 2.0).round() / 2.0,
+                            q: 1.4,
+                            shape: EqShape::Bell,
+                            enabled: true,
+                        });
+                        self.selected_eq_band = self.s.eq_bands.len() - 1;
+                    }
                 }
             }
         }
@@ -3018,21 +3289,34 @@ impl VoiceApp {
         }
 
         let zero_y = db_to_y(0.0);
+        let sel_idx = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
+        let sel_band = self.s.eq_bands[sel_idx];
         let mut prev_curve: Option<Pos2> = None;
         for s in 0..96 {
             let nx = s as f32 / 95.0;
             let freq = norm_x_to_freq(nx);
-            let db = composite_eq_response_db(
+            let cx = rect.left() + pad_x + nx * inner_w;
+
+            // Selected individual band highlight fill (Pro-Q style)
+            let sb_db = single_band_response_db(48_000.0, &sel_band, freq);
+            let sb_y = db_to_y(sb_db).clamp(rect.top() + 3.0, rect.bottom() - 16.0);
+            if (sb_y - zero_y).abs() > 1.0 {
+                p.line_segment(
+                    [Pos2::new(cx, zero_y), Pos2::new(cx, sb_y)],
+                    Stroke::new(inner_w / 95.0 + 0.5, pal.accent.linear_multiply(0.14)),
+                );
+            }
+
+            let db = composite_parametric_eq_response_db(
                 48_000.0,
                 self.s.lowcut_on,
                 self.s.lowcut_hz,
                 self.s.eq_on,
-                &self.s.eq_gain_db,
+                &self.s.eq_bands,
                 self.s.deesser_on,
                 self.deess_gr_db,
                 freq,
             );
-            let cx = rect.left() + pad_x + nx * inner_w;
             let cy = db_to_y(db).clamp(rect.top() + 3.0, rect.bottom() - 16.0);
             let cur = Pos2::new(cx, cy);
             if (cy - zero_y).abs() > 1.5 {
@@ -3052,15 +3336,30 @@ impl VoiceApp {
             prev_curve = Some(cur);
         }
 
-        // Interactive 5-Band Handles
-        for (i, &freq) in EQ_FREQS.iter().enumerate() {
-            let g = if self.s.eq_on { self.s.eq_gain_db[i] } else { 0.0 };
-            let pt = Pos2::new(band_x(i), db_to_y(g));
+        // Interactive Parametric Band Handles (1..12)
+        for (i, band) in self.s.eq_bands.iter().enumerate() {
+            let pt = band_pos(band);
+            let is_sel = i == sel_idx;
             let active_drag = self.drag_eq_band == Some(i);
-            p.circle_filled(pt, if active_drag { 6.5 } else { 5.0 }, if self.s.eq_on { pal.accent } else { pal.muted });
-            p.circle_stroke(pt, if active_drag { 6.5 } else { 5.0 }, Stroke::new(1.5, pal.ink));
-            let lbl = if freq >= 1000.0 { format!("{:.1}k", freq / 1000.0) } else { format!("{freq:.0}") };
-            p.text(Pos2::new(pt.x, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(9.0), pal.muted);
+            let is_solo = self.eq_solo_band == Some(i);
+            let r = if active_drag { 8.5 } else if is_sel { 7.5 } else { 6.0 };
+            let fill = if !self.s.eq_on || !band.enabled {
+                pal.muted
+            } else if is_solo {
+                pal.ok
+            } else if is_sel {
+                pal.accent
+            } else {
+                pal.surface
+            };
+            p.circle_filled(pt, r, fill);
+            p.circle_stroke(pt, r, Stroke::new(if is_sel { 2.0 } else { 1.5 }, pal.ink));
+            p.text(pt, egui::Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::monospace(8.5), if is_sel || is_solo { Color32::WHITE } else { pal.ink });
+        }
+        for &gf in &[60.0f32, 100.0, 300.0, 1000.0, 3500.0, 9000.0, 16000.0] {
+            let gx = rect.left() + pad_x + freq_to_norm_x(gf) * inner_w;
+            let lbl = if gf >= 1000.0 { format!("{:.0}k", gf / 1000.0) } else { format!("{gf:.0}") };
+            p.text(Pos2::new(gx, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(8.5), pal.muted);
         }
 
         // Fixed-Position Top-Left Cursor HUD
@@ -3068,12 +3367,12 @@ impl VoiceApp {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let nx = ((pos.x - (rect.left() + pad_x)) / inner_w).clamp(0.0, 1.0);
                 let freq = norm_x_to_freq(nx);
-                let eq_db = composite_eq_response_db(
+                let eq_db = composite_parametric_eq_response_db(
                     48_000.0,
                     self.s.lowcut_on,
                     self.s.lowcut_hz,
                     self.s.eq_on,
-                    &self.s.eq_gain_db,
+                    &self.s.eq_bands,
                     self.s.deesser_on,
                     self.deess_gr_db,
                     freq,
@@ -3085,11 +3384,11 @@ impl VoiceApp {
                 } else {
                     format!("{:.0}Hz", freq)
                 };
-                let hud_txt = format!("{freq_s} · FILTER {eq_db:+.1}dB · VOICE {v_db:+.0}dB");
-                let hud_r = Rect::from_min_size(rect.min + egui::vec2(6.0, 4.0), egui::vec2(262.0, 18.0));
+                let hud_txt = format!("{freq_s} · FILTER {eq_db:+.1}dB · VOICE {v_db:+.0}dB · DBL-CLK ADD · R-CLK DEL");
+                let hud_r = Rect::from_min_size(rect.min + egui::vec2(6.0, 4.0), egui::vec2(396.0, 18.0));
                 p.rect_filled(hud_r, 0.0, pal.surface.linear_multiply(0.92));
                 p.rect_stroke(hud_r, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                p.text(hud_r.center(), egui::Align2::CENTER_CENTER, hud_txt, egui::FontId::monospace(9.5), pal.ink);
+                p.text(hud_r.center(), egui::Align2::CENTER_CENTER, hud_txt, egui::FontId::monospace(9.0), pal.ink);
             }
         }
     }
@@ -3167,8 +3466,9 @@ impl VoiceApp {
     fn studio_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let left_w = (total_w * 0.64).max(460.0);
-        let right_w = (total_w - left_w - 10.0).max(270.0);
+        let ratio = self.s.studio_split_ratio.clamp(0.42, 0.78);
+        let left_w = ((total_w - 14.0) * ratio).max(400.0);
+        let right_w = (total_w - left_w - 14.0).max(270.0);
 
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -3178,7 +3478,7 @@ impl VoiceApp {
         let recording = rec.as_ref().is_some_and(|r| r.is_recording());
 
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
 
             // Left 64%: Full-Height Editorial Audiobook / Lyrics Stage (or Full Bayer Wave in Singing)
             ui.allocate_ui_with_layout(
@@ -3208,7 +3508,13 @@ impl VoiceApp {
                 },
             );
 
-            // Right 36%: Studio Engineer Rack (Mode, Transport + Wave, ACX, Monitor, Takes)
+            // Adjustable Vertical Splitter between Reader and Studio Engineer Rack
+            let dx = splitter_v(ui, pal, total_h);
+            if dx.abs() > 0.01 {
+                self.s.studio_split_ratio = ((left_w + dx) / (total_w - 14.0).max(1.0)).clamp(0.42, 0.78);
+            }
+
+            // Right Column: Studio Engineer Rack (Mode, Transport + Wave, ACX, Monitor, Takes)
             ui.allocate_ui_with_layout(egui::vec2(right_w, total_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(right_w);
 
@@ -3220,7 +3526,7 @@ impl VoiceApp {
                             ui,
                             pal,
                             &mut self.studio_mode,
-                            &[(StudioMode::Audiobook, "▤ AUDIOBOOK ACX"), (StudioMode::Singing, "♪ SINGING")],
+                            &[(StudioMode::Audiobook, "AUDIOBOOK ACX"), (StudioMode::Singing, "SINGING")],
                             true,
                         );
                         if self.studio_mode == StudioMode::Singing {
@@ -3506,7 +3812,7 @@ impl VoiceApp {
             );
 
             ink_toggle_w(ui, pal, "FOLLOW", &mut self.s.reader_follow_voice, 74.0, 24.0);
-            if ink_button_w(ui, pal, "↺ RETAKE", false, true, 76.0, 24.0) {
+            if ink_button_w(ui, pal, "RETAKE", false, true, 76.0, 24.0) {
                 self.reader_follower.retake_sentence(&self.reader_doc);
                 self.scroll_to_active_word = true;
             }

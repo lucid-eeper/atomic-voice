@@ -153,6 +153,7 @@ pub struct EngineInfo {
     pub cable_config: String,
     pub monitor_name: Option<String>,
     pub dfn_loaded: bool,
+    pub rtx_loaded: bool,
     pub dfn_lookahead: (usize, usize),
 }
 
@@ -259,7 +260,7 @@ impl Engine {
             "Loading noise suppression models{}…",
             if cfg.with_dfn { " (DeepFilterNet3 takes a few seconds)" } else { "" }
         );
-        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(bool, (usize, usize))>>(1);
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(bool, bool, (usize, usize))>>(1);
         let worker = {
             let params = params.clone();
             let stats = stats.clone();
@@ -270,9 +271,14 @@ impl Engine {
                 .name("voice-processing".into())
                 .spawn(move || {
                     // The models are not Send, so they are created on the thread that uses them.
-                    let ns = match Suppressor::new(with_dfn, params.ns_atten_lim_db.get(), params.ns_post_filter.get()) {
+                    let ns = match Suppressor::new(
+                        with_dfn,
+                        params.ns_atten_lim_db.get(),
+                        params.ns_post_filter.get(),
+                        params.ns_rtx_intensity.get(),
+                    ) {
                         Ok(ns) => {
-                            let _ = ready_tx.send(Ok((ns.has_dfn(), ns.dfn_lookahead_frames())));
+                            let _ = ready_tx.send(Ok((ns.has_dfn(), ns.has_rtx(), ns.dfn_lookahead_frames())));
                             ns
                         }
                         Err(e) => {
@@ -283,7 +289,7 @@ impl Engine {
                     processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx)
                 })?
         };
-        let (dfn_loaded, dfn_lookahead) = ready_rx
+        let (dfn_loaded, rtx_loaded, dfn_lookahead) = ready_rx
             .recv()
             .context("processing thread stopped while loading models")??;
         let info = EngineInfo {
@@ -293,6 +299,7 @@ impl Engine {
             cable_config: describe(&cable_cfg, cable_sup.sample_format()),
             monitor_name: mon.as_ref().map(|(d, _, _)| devices::device_name(d)),
             dfn_loaded,
+            rtx_loaded,
             dfn_lookahead,
         };
 
@@ -773,6 +780,9 @@ fn processing_thread(
         let bypass = p.bypass.load(Ordering::Relaxed);
         let muted = p.muted.load(Ordering::Relaxed);
         let mut mode = if bypass || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
+        if mode == NsMode::NvidiaRtx && !ns.has_rtx() {
+            mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
+        }
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
             mode = NsMode::Light;
         }
@@ -782,6 +792,7 @@ fn processing_thread(
         let atten = p.ns_atten_lim_db.get();
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
         let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
+        let rtx_int = p.ns_rtx_intensity.get().clamp(0.0, 1.0);
         let monitor_proc = p.monitor_on.load(Ordering::Relaxed) && p.monitor_processed.load(Ordering::Relaxed);
         mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
 
@@ -816,7 +827,7 @@ fn processing_thread(
                         }
                         *s = v;
                     }
-                    let (vad, kb_g) = ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta, kb_guard);
+                    let (vad, kb_g) = ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta, kb_guard, rtx_int);
                     stats.voice_vad.set(vad);
                     stats.kb_guard_gain.set(kb_g);
                     for i in 0..FRAME {

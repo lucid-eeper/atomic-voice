@@ -1,7 +1,7 @@
 //! Everything the app remembers between runs.
 
 use crate::engine::InputMode;
-use crate::params::{NsMode, Params, StageKind, EQ_BANDS, MAX_CHAIN_STAGES};
+use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, StageKind, EQ_BANDS, EQ_FREQS, EQ_Q, MAX_CHAIN_STAGES};
 use crate::record::RecFormat;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -111,10 +111,12 @@ pub struct Settings {
     pub ns_strength_db: f32,
     pub ns_post_filter: f32,
     pub ns_keyboard_guard: f32,
+    pub ns_rtx_intensity: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
     pub eq_on: bool,
     pub eq_gain_db: [f32; EQ_BANDS],
+    pub eq_bands: Vec<EqBandCfg>,
     pub deesser_on: bool,
     pub deesser_threshold_db: f32,
     pub deesser_amount_db: f32,
@@ -140,6 +142,10 @@ pub struct Settings {
     pub reader_wpm: f32,
     pub reader_font_size: f32,
     pub reader_follow_voice: bool,
+
+    pub patch_inspector_h: f32,
+    pub patch_presets_w: f32,
+    pub studio_split_ratio: f32,
 }
 
 impl Default for Settings {
@@ -186,10 +192,12 @@ impl Settings {
             ns_strength_db: p.ns_atten_lim_db.get(),
             ns_post_filter: p.ns_post_filter.get(),
             ns_keyboard_guard: p.ns_keyboard_guard.get(),
+            ns_rtx_intensity: p.ns_rtx_intensity.get(),
             gate_on: r(&p.gate_on),
             gate_threshold_db: p.gate_threshold_db.get(),
             eq_on: r(&p.eq_on),
             eq_gain_db: std::array::from_fn(|i| p.eq_gain_db[i].get()),
+            eq_bands: default_eq_bands(),
             deesser_on: r(&p.deesser_on),
             deesser_threshold_db: p.deesser_threshold_db.get(),
             deesser_amount_db: p.deesser_amount_db.get(),
@@ -214,6 +222,9 @@ impl Settings {
             reader_wpm: 155.0,
             reader_font_size: 18.5,
             reader_follow_voice: true,
+            patch_inspector_h: 204.0,
+            patch_presets_w: 250.0,
+            studio_split_ratio: 0.64,
         }
     }
 
@@ -300,11 +311,27 @@ impl Settings {
         p.ns_atten_lim_db.set(self.ns_strength_db);
         p.ns_post_filter.set(self.ns_post_filter.clamp(0.0, 0.05));
         p.ns_keyboard_guard.set(self.ns_keyboard_guard.clamp(0.0, 1.0));
+        p.ns_rtx_intensity.set(self.ns_rtx_intensity.clamp(0.0, 1.0));
         w(&p.gate_on, self.gate_on);
         p.gate_threshold_db.set(self.gate_threshold_db);
         w(&p.eq_on, self.eq_on);
-        for i in 0..EQ_BANDS {
-            p.eq_gain_db[i].set(self.eq_gain_db[i]);
+        if self.eq_bands.is_empty() {
+            let seeded: Vec<EqBandCfg> = (0..EQ_BANDS)
+                .map(|i| EqBandCfg {
+                    freq: EQ_FREQS[i],
+                    gain_db: self.eq_gain_db[i],
+                    q: EQ_Q[i],
+                    shape: match i {
+                        0 => EqShape::LowShelf,
+                        4 => EqShape::HighShelf,
+                        _ => EqShape::Bell,
+                    },
+                    enabled: true,
+                })
+                .collect();
+            p.set_eq_bands(&seeded);
+        } else {
+            p.set_eq_bands(&self.eq_bands);
         }
         w(&p.deesser_on, self.deesser_on);
         p.deesser_threshold_db.set(self.deesser_threshold_db);
@@ -330,6 +357,19 @@ impl Settings {
         if p.apply_preset(name) {
             let fresh = Settings::from_params(&p);
             self.eq_gain_db = fresh.eq_gain_db;
+            self.eq_bands = (0..EQ_BANDS)
+                .map(|i| EqBandCfg {
+                    freq: EQ_FREQS[i],
+                    gain_db: fresh.eq_gain_db[i],
+                    q: EQ_Q[i],
+                    shape: match i {
+                        0 => EqShape::LowShelf,
+                        4 => EqShape::HighShelf,
+                        _ => EqShape::Bell,
+                    },
+                    enabled: true,
+                })
+                .collect();
             self.deesser_on = fresh.deesser_on;
             self.deesser_threshold_db = fresh.deesser_threshold_db;
             self.deesser_amount_db = fresh.deesser_amount_db;

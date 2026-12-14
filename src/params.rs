@@ -4,7 +4,7 @@
 //! Each DSP block reads its settings once per buffer and only recomputes
 //! filter coefficients when a value actually changed.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 /// An `f32` stored in an `AtomicU32`.
 #[derive(Debug)]
@@ -48,6 +48,8 @@ pub enum NsMode {
     Fast = 2,
     /// DeepFilterNet3 standard model (2 frames look-ahead). About 40 ms added.
     Best = 3,
+    /// NVIDIA Audio Effects SDK (TensorRT on RTX GPU). 10 ms frame.
+    NvidiaRtx = 4,
 }
 
 impl NsMode {
@@ -56,6 +58,7 @@ impl NsMode {
             1 => NsMode::Light,
             2 => NsMode::Fast,
             3 => NsMode::Best,
+            4 => NsMode::NvidiaRtx,
             _ => NsMode::Off,
         }
     }
@@ -65,6 +68,7 @@ impl NsMode {
             "light" | "rnnoise" | "rnn" => Some(NsMode::Light),
             "fast" | "dfn-fast" | "dfn3-ll" | "ll" => Some(NsMode::Fast),
             "best" | "dfn" | "dfn3" | "dfn-best" => Some(NsMode::Best),
+            "rtx" | "nvidia" | "nvafx" | "nvidia-rtx" => Some(NsMode::NvidiaRtx),
             _ => None,
         }
     }
@@ -74,6 +78,7 @@ impl NsMode {
             NsMode::Light => "Light (RNNoise)",
             NsMode::Fast => "Fast (DeepFilterNet3, no look-ahead)",
             NsMode::Best => "Best (DeepFilterNet3)",
+            NsMode::NvidiaRtx => "NVIDIA RTX (TensorRT)",
         }
     }
     /// Nominal algorithmic delay of the noise suppressor in milliseconds.
@@ -83,13 +88,14 @@ impl NsMode {
             NsMode::Light => 20.0,
             NsMode::Fast => 20.0,
             NsMode::Best => 40.0,
+            NsMode::NvidiaRtx => 10.0,
         }
     }
     /// Samples the suppressor's output lags its input (measured offline; framing not included).
     pub fn delay_samples(self) -> u64 {
         match self {
             NsMode::Off => 0,
-            NsMode::Light | NsMode::Fast => 480,
+            NsMode::Light | NsMode::Fast | NsMode::NvidiaRtx => 480,
             NsMode::Best => 1440,
         }
     }
@@ -125,11 +131,75 @@ impl StageKind {
 
 pub const MAX_CHAIN_STAGES: usize = 8;
 
-/// Number of EQ bands and their fixed centre frequencies.
+/// Number of default EQ bands and their fixed centre frequencies.
 pub const EQ_BANDS: usize = 5;
+/// Maximum number of parametric EQ bands.
+pub const MAX_EQ_BANDS: usize = 12;
 /// Band 0 is a low shelf, band 4 a high shelf, the rest are peaking filters.
 pub const EQ_FREQS: [f32; EQ_BANDS] = [100.0, 300.0, 1_000.0, 3_500.0, 9_000.0];
 pub const EQ_Q: [f32; EQ_BANDS] = [0.7, 1.0, 1.0, 1.0, 0.7];
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EqShape {
+    Bell = 0,
+    LowShelf = 1,
+    HighShelf = 2,
+    LowCut = 3,
+    HighCut = 4,
+    Notch = 5,
+}
+
+impl EqShape {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => EqShape::LowShelf,
+            2 => EqShape::HighShelf,
+            3 => EqShape::LowCut,
+            4 => EqShape::HighCut,
+            5 => EqShape::Notch,
+            _ => EqShape::Bell,
+        }
+    }
+    pub fn short_label(self) -> &'static str {
+        match self {
+            EqShape::Bell => "BELL",
+            EqShape::LowShelf => "L-SHLF",
+            EqShape::HighShelf => "H-SHLF",
+            EqShape::LowCut => "L-CUT",
+            EqShape::HighCut => "H-CUT",
+            EqShape::Notch => "NOTCH",
+        }
+    }
+    pub fn uses_gain(self) -> bool {
+        matches!(self, EqShape::Bell | EqShape::LowShelf | EqShape::HighShelf)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EqBandCfg {
+    pub freq: f32,
+    pub gain_db: f32,
+    pub q: f32,
+    pub shape: EqShape,
+    pub enabled: bool,
+}
+
+pub fn default_eq_bands() -> Vec<EqBandCfg> {
+    (0..EQ_BANDS)
+        .map(|i| EqBandCfg {
+            freq: EQ_FREQS[i],
+            gain_db: 0.0,
+            q: EQ_Q[i],
+            shape: match i {
+                0 => EqShape::LowShelf,
+                4 => EqShape::HighShelf,
+                _ => EqShape::Bell,
+            },
+            enabled: true,
+        })
+        .collect()
+}
 
 #[derive(Debug)]
 pub struct Params {
@@ -149,6 +219,8 @@ pub struct Params {
     pub ns_post_filter: AtomicF32,
     /// Neural keyboard & impulsive click shield (0.0 = off, 0.75 = default, 1.0 = strict).
     pub ns_keyboard_guard: AtomicF32,
+    /// NVIDIA RTX Audio Effects intensity (0.0..=1.0).
+    pub ns_rtx_intensity: AtomicF32,
 
     pub gate_on: AtomicBool,
     pub gate_threshold_db: AtomicF32,
@@ -156,6 +228,14 @@ pub struct Params {
 
     pub eq_on: AtomicBool,
     pub eq_gain_db: [AtomicF32; EQ_BANDS],
+    pub eq_band_count: AtomicU32,
+    pub eq_freq: [AtomicF32; MAX_EQ_BANDS],
+    pub eq_gain: [AtomicF32; MAX_EQ_BANDS],
+    pub eq_q: [AtomicF32; MAX_EQ_BANDS],
+    pub eq_shape: [AtomicU32; MAX_EQ_BANDS],
+    pub eq_band_on: [AtomicBool; MAX_EQ_BANDS],
+    /// -1 = off, >= 0 = audition bandpass around that band's frequency/Q.
+    pub eq_solo_band: AtomicI32,
 
     pub deesser_on: AtomicBool,
     pub deesser_threshold_db: AtomicF32,
@@ -193,6 +273,7 @@ impl Default for Params {
             ns_atten_lim_db: AtomicF32::new(100.0),
             ns_post_filter: AtomicF32::new(0.02),
             ns_keyboard_guard: AtomicF32::new(0.60),
+            ns_rtx_intensity: AtomicF32::new(0.90),
             gate_on: AtomicBool::new(true),
             gate_threshold_db: AtomicF32::new(-55.0),
             gate_range_db: AtomicF32::new(-20.0),
@@ -204,6 +285,20 @@ impl Default for Params {
                 AtomicF32::zero(),
                 AtomicF32::zero(),
             ],
+            eq_band_count: AtomicU32::new(EQ_BANDS as u32),
+            eq_freq: std::array::from_fn(|i| AtomicF32::new(if i < EQ_BANDS { EQ_FREQS[i] } else { 1000.0 })),
+            eq_gain: std::array::from_fn(|_| AtomicF32::zero()),
+            eq_q: std::array::from_fn(|i| AtomicF32::new(if i < EQ_BANDS { EQ_Q[i] } else { 1.0 })),
+            eq_shape: std::array::from_fn(|i| {
+                let sh = match i {
+                    0 => EqShape::LowShelf,
+                    4 => EqShape::HighShelf,
+                    _ => EqShape::Bell,
+                };
+                AtomicU32::new(sh as u32)
+            }),
+            eq_band_on: std::array::from_fn(|i| AtomicBool::new(i < EQ_BANDS)),
+            eq_solo_band: AtomicI32::new(-1),
             deesser_on: AtomicBool::new(false),
             deesser_threshold_db: AtomicF32::new(-24.0),
             deesser_amount_db: AtomicF32::new(-6.0),
@@ -297,9 +392,37 @@ impl Params {
             }
             _ => return false,
         }
-        for (a, v) in self.eq_gain_db.iter().zip(eq) {
-            a.set(v);
+        for (i, v) in eq.iter().enumerate() {
+            self.eq_gain_db[i].set(*v);
+            self.eq_gain[i].set(*v);
+            self.eq_freq[i].set(EQ_FREQS[i]);
+            self.eq_q[i].set(EQ_Q[i]);
+            self.eq_shape[i].store(
+                match i {
+                    0 => EqShape::LowShelf as u32,
+                    4 => EqShape::HighShelf as u32,
+                    _ => EqShape::Bell as u32,
+                },
+                Ordering::Relaxed,
+            );
+            self.eq_band_on[i].store(true, Ordering::Relaxed);
         }
+        self.eq_band_count.store(EQ_BANDS as u32, Ordering::Relaxed);
         true
+    }
+
+    pub fn set_eq_bands(&self, bands: &[EqBandCfg]) {
+        let count = bands.len().min(MAX_EQ_BANDS);
+        self.eq_band_count.store(count as u32, Ordering::Relaxed);
+        for (i, b) in bands.iter().take(count).enumerate() {
+            self.eq_freq[i].set(b.freq.clamp(20.0, 20_000.0));
+            self.eq_gain[i].set(b.gain_db.clamp(-18.0, 18.0));
+            self.eq_q[i].set(b.q.clamp(0.25, 12.0));
+            self.eq_shape[i].store(b.shape as u32, Ordering::Relaxed);
+            self.eq_band_on[i].store(b.enabled, Ordering::Relaxed);
+            if i < EQ_BANDS {
+                self.eq_gain_db[i].set(b.gain_db.clamp(-18.0, 18.0));
+            }
+        }
     }
 }
