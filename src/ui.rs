@@ -750,6 +750,49 @@ fn ink_scrub_bar(
     });
 }
 
+fn draw_toggle_icon(p: &egui::Painter, c: Pos2, label: &str, on: bool, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    match label {
+        "HEAR" | "MONITOR" => {
+            p.circle_stroke(c + egui::vec2(0.0, -1.0), 4.0, st);
+            p.rect_filled(Rect::from_center_size(c + egui::vec2(-4.0, 2.0), egui::vec2(2.4, 4.2)), 0.0, col);
+            p.rect_filled(Rect::from_center_size(c + egui::vec2(4.0, 2.0), egui::vec2(2.4, 4.2)), 0.0, col);
+        }
+        "MUTE" | "MUTED" => {
+            p.rect_stroke(Rect::from_center_size(c + egui::vec2(0.0, -1.5), egui::vec2(4.0, 6.0)), 1.5, st, egui::StrokeKind::Inside);
+            p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, 4.8)], st);
+            p.line_segment([c + egui::vec2(-3.0, 4.8), c + egui::vec2(3.0, 4.8)], st);
+            if on {
+                p.line_segment([c + egui::vec2(-4.5, -4.5), c + egui::vec2(4.5, 4.5)], Stroke::new(1.5, col));
+            }
+        }
+        "BYPASS" => {
+            p.line_segment([c + egui::vec2(-4.5, 0.0), c + egui::vec2(4.5, 0.0)], st);
+            p.line_segment([c + egui::vec2(1.5, -3.0), c + egui::vec2(4.5, 0.0)], st);
+            p.line_segment([c + egui::vec2(1.5, 3.0), c + egui::vec2(4.5, 0.0)], st);
+        }
+        "GRID" => {
+            for dx in [-2.5f32, 2.5] {
+                for dy in [-2.5f32, 2.5] {
+                    p.circle_filled(c + egui::vec2(dx, dy), 1.3, col);
+                }
+            }
+        }
+        "FOLLOW" => {
+            p.line_segment([c + egui::vec2(-3.5, -2.0), c + egui::vec2(-3.5, 2.0)], st);
+            p.line_segment([c + egui::vec2(0.0, -4.2), c + egui::vec2(0.0, 4.2)], st);
+            p.line_segment([c + egui::vec2(3.5, -2.5), c + egui::vec2(3.5, 2.5)], st);
+        }
+        _ => {
+            if on {
+                p.circle_filled(c, 3.6, col);
+            } else {
+                p.circle_stroke(c, 3.4, st);
+            }
+        }
+    }
+}
+
 fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, width: f32, height: f32) -> bool {
     let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
     let rect = snap_rect(raw_rect);
@@ -761,11 +804,13 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
     let txt_col = if *value { Color32::WHITE } else { pal.muted };
     let press_y = if pressed { 1.0 } else { 0.0 };
+    let icon_c = Pos2::new(rect.left() + 11.0, rect.center().y + press_y);
+    draw_toggle_icon(p, icon_c, label, *value, txt_col);
     p.text(
-        rect.center() + egui::vec2(0.0, press_y),
+        Pos2::new(rect.left() + 20.0 + (rect.width() - 22.0) * 0.5, rect.center().y + press_y),
         egui::Align2::CENTER_CENTER,
-        format!("{} {}", if *value { "■" } else { "□" }, label),
-        egui::FontId::monospace(10.5),
+        label,
+        egui::FontId::monospace(10.0),
         txt_col,
     );
     if resp.clicked() {
@@ -1986,6 +2031,8 @@ impl VoiceApp {
                     NsMode::Fast => "FAST · 20ms",
                     NsMode::Best => "BEST · 40ms",
                     NsMode::NvidiaRtx => "RTX · 10ms",
+                    NsMode::NvidiaRtxDereverb => "RTX+ECHO · 10ms",
+                    NsMode::NvidiaDereverb => "DE-ECHO · 10ms",
                 };
                 ("DENOISE", m.to_string(), self.s.ns_mode != NsMode::Off as u32)
             }
@@ -2817,25 +2864,26 @@ impl VoiceApp {
                     _ => crate::nvafx::NvDenoiser::is_available(),
                 };
                 let mut m = NsMode::from_u32(self.s.ns_mode);
-                if ink_segmented(
-                    ui,
-                    pal,
-                    &mut m,
-                    &[
-                        (NsMode::Off, "OFF"),
-                        (NsMode::Light, "LIGHT"),
-                        (NsMode::Fast, "FAST"),
-                        (NsMode::Best, "BEST"),
-                        (NsMode::NvidiaRtx, if rtx_ready { "RTX" } else { "RTX (N/A)" }),
-                    ],
-                    !recording,
-                ) {
-                    if m != NsMode::NvidiaRtx || rtx_ready {
+                let mut modes = vec![
+                    (NsMode::Off, "OFF"),
+                    (NsMode::Light, "LIGHT"),
+                    (NsMode::Fast, "FAST"),
+                    (NsMode::Best, "BEST"),
+                ];
+                if rtx_ready {
+                    modes.push((NsMode::NvidiaRtx, "RTX"));
+                    modes.push((NsMode::NvidiaRtxDereverb, "RTX+ECHO"));
+                    modes.push((NsMode::NvidiaDereverb, "DE-ECHO"));
+                } else {
+                    modes.push((NsMode::NvidiaRtx, "RTX (N/A)"));
+                }
+                if ink_segmented(ui, pal, &mut m, &modes, !recording) {
+                    if !matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) || rtx_ready {
                         self.s.ns_mode = m as u32;
                     }
                 }
                 ui.add_space(6.0);
-                if m == NsMode::NvidiaRtx {
+                if matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) {
                     let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
                     ui.horizontal(|ui| {
                         ink_scrub_bar_fmt(ui, pal, "RTX INTENSITY", &mut self.s.ns_rtx_intensity, 0.0..=1.0, 0.90, true, w2, |v| {
@@ -2874,10 +2922,11 @@ impl VoiceApp {
                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
                 }
                 ui.add_space(3.0);
-                let note = if m == NsMode::NvidiaRtx {
-                    "NVIDIA RTX TensorRT 48kHz (10ms) · GPU voice isolation + neural KB SHIELD."
-                } else {
-                    "FAST = 20ms low-latency · RTX = 10ms GPU TensorRT · KB SHIELD blocks mechanical clicks."
+                let note = match m {
+                    NsMode::NvidiaRtx => "NVIDIA RTX Denoiser 48kHz (10ms) · GPU voice isolation + KB SHIELD.",
+                    NsMode::NvidiaRtxDereverb => "NVIDIA RTX + Echo 48kHz (10ms) · Removes room echo AND background noise.",
+                    NsMode::NvidiaDereverb => "NVIDIA Room De-Echo 48kHz (10ms) · Removes room reverb only (natural room tone).",
+                    _ => "FAST = 20ms low-latency · RTX / RTX+ECHO = 10ms GPU TensorRT · KB SHIELD blocks clicks.",
                 };
                 ui.label(RichText::new(note).monospace().size(10.0).color(pal.muted));
             }
@@ -3588,10 +3637,10 @@ impl VoiceApp {
                         dp.text(disp_r.center(), egui::Align2::CENTER_CENTER, big_txt, egui::FontId::monospace(17.5), if recording { pal.accent } else { pal.ink });
 
                         if recording {
-                            if ink_button_w(ui, pal, "■ STOP", true, true, 108.0, 32.0) {
+                            if ink_button_w(ui, pal, "STOP", true, true, 108.0, 32.0) {
                                 self.toggle_recording();
                             }
-                        } else if ink_button_w(ui, pal, "● RECORD", rec.is_some(), rec.is_some(), 108.0, 32.0) {
+                        } else if ink_button_w(ui, pal, "RECORD", rec.is_some(), rec.is_some(), 108.0, 32.0) {
                             self.toggle_recording();
                         }
 
@@ -3781,17 +3830,18 @@ impl VoiceApp {
             let locked = self.reader_follower.match_flash > 0.0;
             let spk = self.reader_follower.speaking && self.s.reader_follow_voice;
             let (st_lbl, st_bg, st_fg) = if locked {
-                ("● WORD LOCK", pal.ok, Color32::WHITE)
+                ("WORD LOCK", pal.ok, Color32::WHITE)
             } else if spk {
-                ("● LISTENING", pal.accent, Color32::WHITE)
+                ("LISTENING", pal.accent, Color32::WHITE)
             } else {
-                ("○ READY", pal.surface, pal.muted)
+                ("READY", pal.surface, pal.muted)
             };
             let (sr, _) = ui.allocate_exact_size(egui::vec2(94.0, 24.0), egui::Sense::hover());
             let sr = snap_rect(sr);
             ui.painter().rect_filled(sr, 0.0, st_bg);
             ui.painter().rect_stroke(sr, 0.0, Stroke::new(1.5, if locked || spk { st_bg } else { pal.border }), egui::StrokeKind::Inside);
-            ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, st_lbl, egui::FontId::monospace(9.5), st_fg);
+            ui.painter().circle_filled(Pos2::new(sr.left() + 10.0, sr.center().y), 3.0, st_fg);
+            ui.painter().text(Pos2::new(sr.left() + 17.0, sr.center().y), egui::Align2::LEFT_CENTER, st_lbl, egui::FontId::monospace(9.5), st_fg);
 
             let heard_w = (ui.available_width() - 160.0).max(120.0);
             let (hr, _) = ui.allocate_exact_size(egui::vec2(heard_w, 24.0), egui::Sense::hover());
@@ -3994,7 +4044,7 @@ impl VoiceApp {
         let db_txt = if let EngineState::Running { rec, .. } = &self.state {
             if rec.is_recording() {
                 let t = rec.seconds();
-                format!("● {:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+                format!("REC {:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
             } else if self.s.muted {
                 "MUTED".to_string()
             } else if self.out_is_silent {
@@ -4137,7 +4187,7 @@ impl VoiceApp {
                             }
                         }
                         ink_toggle_w(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, &mut self.s.muted, 78.0, 26.0);
-                        if ink_button_w(ui, pal, "● STUDIO", true, true, 84.0, 26.0) {
+                        if ink_button_w(ui, pal, "STUDIO", true, true, 84.0, 26.0) {
                             self.page = AppPage::Studio;
                         }
                     });

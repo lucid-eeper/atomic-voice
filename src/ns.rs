@@ -70,6 +70,10 @@ pub struct Suppressor {
     best: Option<Dfn>,
     #[cfg(windows)]
     rtx: Option<crate::nvafx::NvDenoiser>,
+    #[cfg(windows)]
+    rtx_dereverb_denoise: Option<crate::nvafx::NvDenoiser>,
+    #[cfg(windows)]
+    rtx_dereverb: Option<crate::nvafx::NvDenoiser>,
     guard_gain: f32,
     hold_frames: u32,
     speech_streak: u32,
@@ -90,10 +94,14 @@ impl Suppressor {
             (None, None)
         };
         #[cfg(windows)]
-        let rtx = if with_dfn {
-            crate::nvafx::NvDenoiser::try_load(rtx_intensity).ok()
+        let (rtx, rtx_dereverb_denoise, rtx_dereverb) = if with_dfn {
+            (
+                crate::nvafx::NvDenoiser::try_load(rtx_intensity).ok(),
+                crate::nvafx::NvDenoiser::try_load_dereverb_denoiser(rtx_intensity).ok(),
+                crate::nvafx::NvDenoiser::try_load_dereverb(rtx_intensity).ok(),
+            )
         } else {
-            None
+            (None, None, None)
         };
         #[cfg(not(windows))]
         let _ = rtx_intensity;
@@ -105,6 +113,10 @@ impl Suppressor {
             best,
             #[cfg(windows)]
             rtx,
+            #[cfg(windows)]
+            rtx_dereverb_denoise,
+            #[cfg(windows)]
+            rtx_dereverb,
             guard_gain: 1.0,
             hold_frames: 0,
             speech_streak: 0,
@@ -225,12 +237,16 @@ impl Suppressor {
                     lsnr_p
                 }
             }
-            NsMode::NvidiaRtx => {
+            NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => {
                 #[cfg(windows)]
-                let rtx_ok = self
-                    .rtx
-                    .as_mut()
-                    .is_some_and(|r| r.process(input, output, rtx_intensity));
+                let rtx_opt = match mode {
+                    NsMode::NvidiaRtx => self.rtx.as_mut(),
+                    NsMode::NvidiaRtxDereverb => self.rtx_dereverb_denoise.as_mut(),
+                    NsMode::NvidiaDereverb => self.rtx_dereverb.as_mut(),
+                    _ => None,
+                };
+                #[cfg(windows)]
+                let rtx_ok = rtx_opt.is_some_and(|r| r.process(input, output, rtx_intensity));
                 #[cfg(not(windows))]
                 let rtx_ok = {
                     let _ = rtx_intensity;

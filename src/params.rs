@@ -50,6 +50,10 @@ pub enum NsMode {
     Best = 3,
     /// NVIDIA Audio Effects SDK (TensorRT on RTX GPU). 10 ms frame.
     NvidiaRtx = 4,
+    /// NVIDIA Audio Effects SDK Dereverb + Denoiser (room echo + noise). 10 ms frame.
+    NvidiaRtxDereverb = 5,
+    /// NVIDIA Audio Effects SDK Room Echo Removal (dereverb only). 10 ms frame.
+    NvidiaDereverb = 6,
 }
 
 impl NsMode {
@@ -59,6 +63,8 @@ impl NsMode {
             2 => NsMode::Fast,
             3 => NsMode::Best,
             4 => NsMode::NvidiaRtx,
+            5 => NsMode::NvidiaRtxDereverb,
+            6 => NsMode::NvidiaDereverb,
             _ => NsMode::Off,
         }
     }
@@ -69,6 +75,8 @@ impl NsMode {
             "fast" | "dfn-fast" | "dfn3-ll" | "ll" => Some(NsMode::Fast),
             "best" | "dfn" | "dfn3" | "dfn-best" => Some(NsMode::Best),
             "rtx" | "nvidia" | "nvafx" | "nvidia-rtx" => Some(NsMode::NvidiaRtx),
+            "rtx-echo" | "dereverb-denoiser" | "rtx+echo" => Some(NsMode::NvidiaRtxDereverb),
+            "de-echo" | "dereverb" => Some(NsMode::NvidiaDereverb),
             _ => None,
         }
     }
@@ -79,6 +87,8 @@ impl NsMode {
             NsMode::Fast => "Fast (DeepFilterNet3, no look-ahead)",
             NsMode::Best => "Best (DeepFilterNet3)",
             NsMode::NvidiaRtx => "NVIDIA RTX (TensorRT)",
+            NsMode::NvidiaRtxDereverb => "NVIDIA RTX + Echo (TensorRT)",
+            NsMode::NvidiaDereverb => "NVIDIA Room De-Echo (TensorRT)",
         }
     }
     /// Nominal algorithmic delay of the noise suppressor in milliseconds.
@@ -88,14 +98,18 @@ impl NsMode {
             NsMode::Light => 20.0,
             NsMode::Fast => 20.0,
             NsMode::Best => 40.0,
-            NsMode::NvidiaRtx => 10.0,
+            NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => 10.0,
         }
     }
     /// Samples the suppressor's output lags its input (measured offline; framing not included).
     pub fn delay_samples(self) -> u64 {
         match self {
             NsMode::Off => 0,
-            NsMode::Light | NsMode::Fast | NsMode::NvidiaRtx => 480,
+            NsMode::Light
+            | NsMode::Fast
+            | NsMode::NvidiaRtx
+            | NsMode::NvidiaRtxDereverb
+            | NsMode::NvidiaDereverb => 480,
             NsMode::Best => 1440,
         }
     }

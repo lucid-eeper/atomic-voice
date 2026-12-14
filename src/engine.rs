@@ -780,7 +780,7 @@ fn processing_thread(
         let bypass = p.bypass.load(Ordering::Relaxed);
         let muted = p.muted.load(Ordering::Relaxed);
         let mut mode = if bypass || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
-        if mode == NsMode::NvidiaRtx && !ns.has_rtx() {
+        if matches!(mode, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) && !ns.has_rtx() {
             mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
         }
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
