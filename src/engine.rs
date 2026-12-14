@@ -821,20 +821,6 @@ fn processing_thread(
                     stats.kb_guard_gain.set(kb_g);
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
-                        if let Some(stx) = &speech_tx {
-                            decim_buf[decim_i] = pre_spec;
-                            decim_i += 1;
-                            if decim_i >= 3 {
-                                decim_i = 0;
-                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
-                                pcm_i += 1;
-                                if pcm_i >= 480 {
-                                    pcm_i = 0;
-                                    let _ = stx.try_send(pcm_chunk);
-                                }
-                            }
-                        }
                         let mut post_spec = pre_spec;
                         for st in active_stages.iter().flatten() {
                             match st {
@@ -872,20 +858,6 @@ fn processing_thread(
                 if !bypass {
                     for s in frame_out[..n].iter_mut() {
                         let pre_spec = *s;
-                        if let Some(stx) = &speech_tx {
-                            decim_buf[decim_i] = pre_spec;
-                            decim_i += 1;
-                            if decim_i >= 3 {
-                                decim_i = 0;
-                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
-                                pcm_i += 1;
-                                if pcm_i >= 480 {
-                                    pcm_i = 0;
-                                    let _ = stx.try_send(pcm_chunk);
-                                }
-                            }
-                        }
                         let mut post_spec = pre_spec;
                         for st in active_stages.iter().flatten() {
                             match st {
@@ -917,20 +889,6 @@ fn processing_thread(
                     }
                 } else {
                     for &s in &frame_out[..n] {
-                        if let Some(stx) = &speech_tx {
-                            decim_buf[decim_i] = s;
-                            decim_i += 1;
-                            if decim_i >= 3 {
-                                decim_i = 0;
-                                let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                                pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
-                                pcm_i += 1;
-                                if pcm_i >= 480 {
-                                    pcm_i = 0;
-                                    let _ = stx.try_send(pcm_chunk);
-                                }
-                            }
-                        }
                         if spec_pre_ana.push_sample(s) {
                             for b in 0..SPECTRUM_BINS {
                                 peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
@@ -952,6 +910,20 @@ fn processing_thread(
             for &s in &frame_out[..n] {
                 let _ = tx.push(s);
                 rec.push(s);
+                if let Some(stx) = &speech_tx {
+                    decim_buf[decim_i] = s;
+                    decim_i += 1;
+                    if decim_i >= 3 {
+                        decim_i = 0;
+                        let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
+                        pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                        pcm_i += 1;
+                        if pcm_i >= 480 {
+                            pcm_i = 0;
+                            let _ = stx.try_send(pcm_chunk);
+                        }
+                    }
+                }
                 let mg = mon_gain.next();
                 if let Some(mtx) = mon_proc_tx.as_mut() {
                     if monitor_proc {

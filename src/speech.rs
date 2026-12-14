@@ -151,7 +151,7 @@ fn run_windows_stt(
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let vp_escaped = vocab_path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let vp_escaped = vocab_path.display().to_string().replace('\'', "''");
 
     let ps_script = format!(
         r#"
@@ -178,9 +178,14 @@ public class StdinPcmStream : Stream {{
     public override void SetLength(long value) {{}}
     public override void Write(byte[] buffer, int offset, int count) {{}}
     public override int Read(byte[] buffer, int offset, int count) {{
-        int n = _inner.Read(buffer, offset, count);
-        if (n > 0) _pos += n;
-        return n;
+        int total = 0;
+        while (total < count) {{
+            int n = _inner.Read(buffer, offset + total, count - total);
+            if (n <= 0) break;
+            total += n;
+        }}
+        _pos += total;
+        return total;
     }}
 }}
 
@@ -270,7 +275,7 @@ public static class LiveVoiceStt {{
 }}
 "@
 Add-Type -TypeDefinition $code -ReferencedAssemblies System.Speech
-[LiveVoiceStt]::Run("{vp_escaped}")
+[LiveVoiceStt]::Run('{vp_escaped}')
 "#
     );
 
@@ -333,7 +338,7 @@ Add-Type -TypeDefinition $code -ReferencedAssemblies System.Speech
                     raw_bytes[i * 2] = b[0];
                     raw_bytes[i * 2 + 1] = b[1];
                 }
-                if stdin.write_all(&raw_bytes).is_err() {
+                if stdin.write_all(&raw_bytes).is_err() || stdin.flush().is_err() {
                     break;
                 }
             }
