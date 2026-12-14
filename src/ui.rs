@@ -178,6 +178,8 @@ pub struct VoiceApp {
     out_is_silent: bool,
     ch_meters: [f32; 4],
     gate_open: bool,
+    voice_vad: f32,
+    kb_guard_gain: f32,
     deess_gr_db: f32,
     comp_gr_db: f32,
     lim_gr_db: f32,
@@ -288,6 +290,8 @@ impl VoiceApp {
             out_is_silent: true,
             ch_meters: [-90.0; 4],
             gate_open: true,
+            voice_vad: 0.0,
+            kb_guard_gain: 1.0,
             deess_gr_db: 0.0,
             comp_gr_db: 0.0,
             lim_gr_db: 0.0,
@@ -388,7 +392,14 @@ impl VoiceApp {
             self.s.monitor_device.clear();
         }
         if self.s.monitor_device.is_empty() {
-            if let Some(n) = devices::guess(&self.outputs, devices::SCARLETT_HINT) {
+            if let Some(n) = devices::guess(&self.outputs, devices::SCARLETT_HINT)
+                .or_else(|| {
+                    self.outputs
+                        .iter()
+                        .find(|o| !o.to_ascii_lowercase().contains("cable"))
+                        .cloned()
+                })
+            {
                 self.s.monitor_device = n;
             }
         }
@@ -434,7 +445,7 @@ impl VoiceApp {
             } else {
                 None
             },
-            cable_target_ms: 3.0,
+            cable_target_ms: 2.0,
             monitor_target_ms: 1.0,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
@@ -1196,6 +1207,8 @@ impl eframe::App for VoiceApp {
             }
 
             self.gate_open = stats.gate_gain.get() > 0.35;
+            self.voice_vad = stats.voice_vad.get();
+            self.kb_guard_gain = stats.kb_guard_gain.get();
             self.visual_accum += dt;
             while self.visual_accum >= VISUAL_STEP {
                 self.visual_accum -= VISUAL_STEP;
@@ -1303,6 +1316,8 @@ impl eframe::App for VoiceApp {
             self.out_is_silent = true;
             self.ch_meters = [-90.0; 4];
             self.gate_open = true;
+            self.voice_vad = 0.0;
+            self.kb_guard_gain = 1.0;
             self.deess_gr_db = 0.0;
             self.comp_gr_db = 0.0;
             self.lim_gr_db = 0.0;
@@ -1427,31 +1442,43 @@ impl eframe::App for VoiceApp {
                     }
 
                     ink_toggle_w(ui, pal, "MUTE", &mut self.s.muted, 60.0, 24.0);
-                    ink_toggle_w(ui, pal, "HEAR", &mut self.s.monitor_on, 60.0, 24.0);
+                    if ink_toggle_w(ui, pal, "HEAR", &mut self.s.monitor_on, 60.0, 24.0)
+                        && self.s.monitor_on
+                        && self.s.monitor_device.is_empty()
+                    {
+                        self.refresh_devices();
+                        if !self.s.monitor_device.is_empty() && matches!(self.state, EngineState::Running { .. }) {
+                            self.start();
+                        }
+                    }
 
                     // Fixed-width Telemetry Capsule (132 x 24)
                     let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(132.0, 24.0), egui::Sense::click());
                     let tel_r = snap_rect(tel_r);
                     let tp = ui.painter();
                     tp.rect_filled(tel_r, 0.0, pal.recessed);
-                    let (tel_txt, tel_col, has_err) = match &self.state {
+                    let (tel_txt, tel_col, has_err, tel_tip) = match &self.state {
                         EngineState::Running { stats, .. } => {
                             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
                             if stream_err.is_some() {
-                                ("RECONNECT!".to_string(), pal.accent, true)
+                                ("RECONNECT!".to_string(), pal.accent, true, stream_err)
                             } else {
                                 let mode = self.params.ns_mode();
                                 let in_ms = stats.input_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
                                 let cable_ms = stats.cable_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
                                 let fill_ms = stats.cable_fill.load(Ordering::Relaxed) as f32 / 48.0;
-                                let delay = in_ms + mode.nominal_delay_ms() + fill_ms + cable_ms;
+                                let ns_ms = mode.nominal_delay_ms();
+                                let delay = in_ms + ns_ms + fill_ms + cable_ms;
                                 let glitches = stats.cable_underruns.load(Ordering::Relaxed);
-                                (format!("CH{} · {:>2.0}ms · {}gl", self.s.input_channel, delay, glitches), pal.muted, false)
+                                let tip = format!(
+                                    "IN: {in_ms:.1}ms + NS: {ns_ms:.0}ms + BUF: {fill_ms:.1}ms + OUT: {cable_ms:.1}ms = {delay:.0}ms\nTip: Use DENOISE FAST (20ms) + ASIO 64-buf for lowest latency"
+                                );
+                                (format!("CH{} · {:>2.0}ms · {}gl", self.s.input_channel, delay, glitches), pal.muted, false, Some(tip))
                             }
                         }
-                        EngineState::Starting { .. } => ("LOADING…".to_string(), pal.amber, false),
-                        EngineState::Failed(_) => ("ERR · CLICK".to_string(), pal.accent, true),
-                        EngineState::Stopped => ("STANDBY".to_string(), pal.muted, false),
+                        EngineState::Starting { .. } => ("LOADING…".to_string(), pal.amber, false, None),
+                        EngineState::Failed(err) => ("ERR · CLICK".to_string(), pal.accent, true, Some(err.clone())),
+                        EngineState::Stopped => ("STANDBY".to_string(), pal.muted, false, None),
                     };
                     tp.rect_stroke(
                         tel_r,
@@ -1460,8 +1487,8 @@ impl eframe::App for VoiceApp {
                         egui::StrokeKind::Inside,
                     );
                     tp.text(tel_r.center(), egui::Align2::CENTER_CENTER, tel_txt, egui::FontId::monospace(10.0), tel_col);
-                    if let EngineState::Failed(err) = &self.state {
-                        let _ = tel_resp.clone().on_hover_text(err);
+                    if let Some(tip) = tel_tip {
+                        let _ = tel_resp.clone().on_hover_text(tip);
                     }
                     if has_err && tel_resp.clicked() {
                         self.start();
@@ -2673,7 +2700,22 @@ impl VoiceApp {
                 ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in EQ spectrogram).").monospace().size(10.5).color(pal.muted));
             }
             BlueprintKind::Denoise => {
-                ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong());
+                    ui.add_space(8.0);
+                    let active_ns = self.s.ns_mode != NsMode::Off as u32;
+                    let shield_on = active_ns && self.s.ns_keyboard_guard > 0.01;
+                    let (vad_lbl, vad_col) = if !active_ns {
+                        ("BYPASSED", pal.muted)
+                    } else if self.voice_vad >= 0.45 && self.kb_guard_gain > 0.5 {
+                        ("VOICE OPEN", pal.ok)
+                    } else if shield_on {
+                        ("SHIELDED", pal.accent)
+                    } else {
+                        ("ACTIVE", pal.ok)
+                    };
+                    ui.label(RichText::new(format!("VAD: {vad_lbl}")).monospace().size(10.0).color(vad_col));
+                });
                 ui.add_space(6.0);
                 let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
                 let mut m = NsMode::from_u32(self.s.ns_mode);
@@ -2686,20 +2728,42 @@ impl VoiceApp {
                 ) {
                     self.s.ns_mode = m as u32;
                 }
-                ui.add_space(8.0);
-                if matches!(m, NsMode::Fast | NsMode::Best) {
+                ui.add_space(6.0);
+                if m == NsMode::Light {
+                    ink_scrub_bar_fmt(
+                        ui,
+                        pal,
+                        "KB / CLICK SHIELD",
+                        &mut self.s.ns_keyboard_guard,
+                        0.0..=1.0,
+                        0.75,
+                        true,
+                        avail_w * 0.78,
+                        |v| if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) },
+                    );
+                } else if matches!(m, NsMode::Fast | NsMode::Best) {
                     let mut str_db = self.s.ns_strength_db.min(60.0);
-                    let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
+                    let w3 = ((avail_w - 16.0) / 3.0).max(120.0);
                     ui.horizontal(|ui| {
-                        ink_scrub_bar_fmt(ui, pal, "MAX NOISE REMOVAL", &mut str_db, 6.0..=60.0, 60.0, true, w2, |v| {
+                        ink_scrub_bar_fmt(ui, pal, "MAX REMOVAL", &mut str_db, 6.0..=60.0, 60.0, true, w3, |v| {
                             if v >= 60.0 { "FULL".into() } else { format!("{v:.0} dB") }
                         });
-                        ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w2, |v| {
+                        ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w3, |v| {
                             if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
+                        });
+                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.75, true, w3, |v| {
+                            if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
                         });
                     });
                     self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
                 }
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("FAST = 20ms low-latency (recommended) · KB SHIELD uses neural voice detection (0ms added) to block mechanical clicks.")
+                        .monospace()
+                        .size(10.0)
+                        .color(pal.muted),
+                );
             }
             BlueprintKind::Gate => {
                 ui.horizontal(|ui| {
@@ -2783,6 +2847,13 @@ impl VoiceApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ink_toggle(ui, pal, "MONITOR", &mut self.s.monitor_on);
+                    ink_segmented(
+                        ui,
+                        pal,
+                        &mut self.s.monitor_processed,
+                        &[(true, "PROCESSED"), (false, "DIRECT 0ms")],
+                        true,
+                    );
                     ink_toggle(ui, pal, "AUTO-LIVE", &mut self.s.start_on_launch);
                     if cfg!(windows) {
                         let before = self.start_with_windows;

@@ -147,6 +147,8 @@ pub struct Params {
     pub ns_atten_lim_db: AtomicF32,
     /// DeepFilterNet3 psychoacoustic post-filter strength (0.0 = off, 0.02 = default, 0.05 = strong).
     pub ns_post_filter: AtomicF32,
+    /// Neural keyboard & impulsive click shield (0.0 = off, 0.75 = default, 1.0 = strict).
+    pub ns_keyboard_guard: AtomicF32,
 
     pub gate_on: AtomicBool,
     pub gate_threshold_db: AtomicF32,
@@ -171,6 +173,8 @@ pub struct Params {
 
     pub monitor_on: AtomicBool,
     pub monitor_gain_db: AtomicF32,
+    /// True = monitor full post-Denoise/Blueprint chain; false = zero-latency direct tone chain.
+    pub monitor_processed: AtomicBool,
 
     pub chain_order: [AtomicU32; MAX_CHAIN_STAGES],
     pub chain_len: AtomicU32,
@@ -188,6 +192,7 @@ impl Default for Params {
             ns_mode: AtomicU32::new(NsMode::Fast as u32),
             ns_atten_lim_db: AtomicF32::new(100.0),
             ns_post_filter: AtomicF32::new(0.02),
+            ns_keyboard_guard: AtomicF32::new(0.75),
             gate_on: AtomicBool::new(true),
             gate_threshold_db: AtomicF32::new(-55.0),
             gate_range_db: AtomicF32::new(-20.0),
@@ -212,6 +217,7 @@ impl Default for Params {
             output_gain_db: AtomicF32::new(0.0),
             monitor_on: AtomicBool::new(false),
             monitor_gain_db: AtomicF32::new(0.0),
+            monitor_processed: AtomicBool::new(true),
             chain_order: [
                 AtomicU32::new(StageKind::Hpf as u32),
                 AtomicU32::new(StageKind::Denoise as u32),
@@ -286,7 +292,8 @@ impl Params {
                 self.comp_threshold_db.set(-24.0);
                 self.comp_ratio.set(3.0);
                 self.comp_makeup_db.set(6.0);
-                self.set_ns_mode(NsMode::Best);
+                self.set_ns_mode(NsMode::Fast);
+                self.ns_keyboard_guard.set(0.85);
             }
             _ => return false,
         }

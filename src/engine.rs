@@ -67,6 +67,8 @@ pub struct Stats {
     pub channel_peaks: [AtomicF32; 4],
     pub input_channels: AtomicU64,
     pub gate_gain: AtomicF32,
+    pub voice_vad: AtomicF32,
+    pub kb_guard_gain: AtomicF32,
     pub deesser_gr_db: AtomicF32,
     pub comp_gr_db: AtomicF32,
     pub limiter_gr_db: AtomicF32,
@@ -100,6 +102,8 @@ impl Default for Stats {
             ],
             input_channels: AtomicU64::new(0),
             gate_gain: AtomicF32::new(1.0),
+            voice_vad: AtomicF32::zero(),
+            kb_guard_gain: AtomicF32::new(1.0),
             deesser_gr_db: AtomicF32::zero(),
             comp_gr_db: AtomicF32::zero(),
             limiter_gr_db: AtomicF32::zero(),
@@ -237,8 +241,12 @@ impl Engine {
         // One second of room each; the drift control below keeps them short.
         let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
         let (cable_tx, cable_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
-        let (mon_tx, mon_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
+        let (mon_direct_tx, mon_direct_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
+        let (mon_proc_tx, mon_proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
         let (recorder, rec_raw, rec_proc) = Recorder::new()?;
+
+        let has_monitor = mon.is_some();
+        let mon_proc_tx = if has_monitor { Some(mon_proc_tx) } else { None };
 
         // --- Processing thread (loads noise suppression before audio starts) --
         eprintln!(
@@ -266,7 +274,7 @@ impl Engine {
                             return;
                         }
                     };
-                    processing_thread(sr, ns, proc_rx, cable_tx, rec_proc, params, stats, stop, speech_tx)
+                    processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx)
                 })?
         };
         let (dfn_loaded, dfn_lookahead) = ready_rx
@@ -293,11 +301,11 @@ impl Engine {
 
         let mon_tx = if let Some((d, s, c)) = &mon {
             let target = (cfg.monitor_target_ms.max(0.0) * sr / 1000.0) as usize;
-            let st = with_sample_type!(s.sample_format(), T => build_output::<T>(
-                d, c, mon_rx, target, stats.clone(), false,
+            let st = with_sample_type!(s.sample_format(), T => build_monitor_output::<T>(
+                d, c, mon_direct_rx, mon_proc_rx, target, params.clone(), stats.clone(),
             )?);
             streams.push(st);
-            Some(mon_tx)
+            Some(mon_direct_tx)
         } else {
             None
         };
@@ -420,13 +428,14 @@ impl InputState {
         let p = &*self.params;
         self.pre.update(p);
         let monitor_on = p.monitor_on.load(Ordering::Relaxed);
+        let monitor_direct = monitor_on && !p.monitor_processed.load(Ordering::Relaxed);
         let bypass = p.bypass.load(Ordering::Relaxed);
         let ch_count = channels.max(1);
         let ch_idx = (p.input_channel.load(Ordering::Relaxed) as usize)
             .saturating_sub(1)
             .min(ch_count - 1);
         self.mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
-        if monitor_on {
+        if monitor_direct {
             self.mon_chain.update(p);
         }
         let mut peak = 0f32;
@@ -455,7 +464,7 @@ impl InputState {
             }
             let mg = self.mon_gain.next();
             if let Some(tx) = self.mon_tx.as_mut() {
-                if monitor_on {
+                if monitor_direct {
                     let m = if bypass {
                         x
                     } else {
@@ -530,9 +539,9 @@ where
             let avail = rx.slots();
             // Clock drift control: the Scarlett and VB-Cable run on different clocks.
             // If too much audio has piled up, drop the excess so delay never creeps up.
-            let high = target + frames + 2 * FRAME;
+            let high = target + frames + (FRAME / 2);
             if avail > high {
-                let drop = avail - target - frames;
+                let drop = (avail - target - (frames / 2)).min(avail);
                 if let Ok(c) = rx.read_chunk(drop) {
                     c.commit_all();
                 }
@@ -542,7 +551,7 @@ where
             }
             // Wait until a little cushion is queued before playing (and after any underrun).
             if !primed {
-                if rx.slots() >= target + frames.min(FRAME) {
+                if rx.slots() >= target + (frames / 2).max(128).min(FRAME / 2) {
                     primed = true;
                 } else {
                     for s in out.iter_mut() {
@@ -596,6 +605,91 @@ where
     Ok(stream)
 }
 
+fn build_monitor_output<T>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    mut direct_rx: Consumer<f32>,
+    mut proc_rx: Consumer<f32>,
+    target: usize,
+    params: Arc<Params>,
+    stats: Arc<Stats>,
+) -> Result<Stream>
+where
+    T: SizedSample + Sample + FromSample<f32>,
+{
+    let channels = cfg.channels as usize;
+    let mut primed = false;
+    let mut last_use_proc = params.monitor_processed.load(Ordering::Relaxed);
+    let cb_stats = stats.clone();
+    let err_stats = stats;
+    let stream = dev.build_output_stream::<T, _, _>(
+        cfg.clone(),
+        move |out: &mut [T], _info| {
+            let frames = out.len() / channels;
+            let use_proc = params.monitor_processed.load(Ordering::Relaxed);
+            if use_proc != last_use_proc {
+                last_use_proc = use_proc;
+                primed = false;
+            }
+            let (rx, inactive) = if use_proc {
+                (&mut proc_rx, &mut direct_rx)
+            } else {
+                (&mut direct_rx, &mut proc_rx)
+            };
+            let stale = inactive.slots();
+            if stale > 0 {
+                if let Ok(c) = inactive.read_chunk(stale) {
+                    c.commit_all();
+                }
+            }
+            let avail = rx.slots();
+            let high = target + frames + (FRAME / 2);
+            if avail > high {
+                let drop = (avail - target - (frames / 2)).min(avail);
+                if let Ok(c) = rx.read_chunk(drop) {
+                    c.commit_all();
+                }
+            }
+            if !primed {
+                if rx.slots() >= target + (frames / 2).max(128).min(FRAME / 2) {
+                    primed = true;
+                } else {
+                    for s in out.iter_mut() {
+                        *s = T::EQUILIBRIUM;
+                    }
+                    return;
+                }
+            }
+            let mut missing = 0u64;
+            for f in 0..frames {
+                let v = match rx.pop() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        missing += 1;
+                        0.0
+                    }
+                };
+                let s = T::from_sample(v);
+                for c in 0..channels {
+                    out[f * channels + c] = s;
+                }
+            }
+            if missing > 0 {
+                primed = false;
+                cb_stats.monitor_underruns.fetch_add(1, Ordering::Relaxed);
+            }
+        },
+        move |e| {
+            eprintln!("[monitor] stream error: {e}");
+            if let Ok(mut guard) = err_stats.stream_error.lock() {
+                *guard = Some(format!("monitor stream error: {e}"));
+            }
+        },
+        None,
+    )?;
+    Ok(stream)
+}
+
 // ---------------------------------------------------------------------------
 // Processing thread
 // ---------------------------------------------------------------------------
@@ -605,6 +699,7 @@ fn processing_thread(
     mut ns: Suppressor,
     mut rx: Consumer<f32>,
     mut tx: Producer<f32>,
+    mut mon_proc_tx: Option<Producer<f32>>,
     mut rec: Tap,
     params: Arc<Params>,
     stats: Arc<Stats>,
@@ -613,6 +708,7 @@ fn processing_thread(
 ) {
     set_time_critical();
     let mut tone = ToneChain::new(sr, true);
+    let mut mon_gain = Smoother::new(8.0, sr, 1.0);
     let mut viz_hpf = HighPass::new(sr);
     let mut viz_eq = Eq::new(sr);
     let mut viz_deess = DeEsser::new(sr);
@@ -648,6 +744,9 @@ fn processing_thread(
         }
         let atten = p.ns_atten_lim_db.get();
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
+        let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
+        let monitor_proc = p.monitor_on.load(Ordering::Relaxed) && p.monitor_processed.load(Ordering::Relaxed);
+        mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
 
         loop {
             let avail = rx.slots();
@@ -680,7 +779,9 @@ fn processing_thread(
                         }
                         *s = v;
                     }
-                    ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta);
+                    let (vad, kb_g) = ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta, kb_guard);
+                    stats.voice_vad.set(vad);
+                    stats.kb_guard_gain.set(kb_g);
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
                         if let Some(stx) = &speech_tx {
@@ -729,6 +830,8 @@ fn processing_thread(
                 }
             } else {
                 frame_out[..n].copy_from_slice(&frame_in[..n]);
+                stats.voice_vad.set(1.0);
+                stats.kb_guard_gain.set(1.0);
                 if !bypass {
                     for s in frame_out[..n].iter_mut() {
                         let pre_spec = *s;
@@ -812,6 +915,12 @@ fn processing_thread(
             for &s in &frame_out[..n] {
                 let _ = tx.push(s);
                 rec.push(s);
+                let mg = mon_gain.next();
+                if let Some(mtx) = mon_proc_tx.as_mut() {
+                    if monitor_proc {
+                        let _ = mtx.push(s * mg);
+                    }
+                }
             }
             stats.gate_gain.set(tone.gate.last_gain);
             stats.deesser_gr_db.set(tone.deesser.last_gr_db);

@@ -109,6 +109,7 @@ pub struct Settings {
     pub ns_mode: u32,
     pub ns_strength_db: f32,
     pub ns_post_filter: f32,
+    pub ns_keyboard_guard: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
     pub eq_on: bool,
@@ -126,6 +127,7 @@ pub struct Settings {
     pub output_gain_db: f32,
     pub monitor_on: bool,
     pub monitor_gain_db: f32,
+    pub monitor_processed: bool,
     pub custom_presets: Vec<CustomPreset>,
     pub graph_nodes: Vec<BlueprintNode>,
     pub graph_wires: Vec<BlueprintWire>,
@@ -181,6 +183,7 @@ impl Settings {
             ns_mode: p.ns_mode() as u32,
             ns_strength_db: p.ns_atten_lim_db.get(),
             ns_post_filter: p.ns_post_filter.get(),
+            ns_keyboard_guard: p.ns_keyboard_guard.get(),
             gate_on: r(&p.gate_on),
             gate_threshold_db: p.gate_threshold_db.get(),
             eq_on: r(&p.eq_on),
@@ -198,6 +201,7 @@ impl Settings {
             output_gain_db: p.output_gain_db.get(),
             monitor_on: r(&p.monitor_on),
             monitor_gain_db: p.monitor_gain_db.get(),
+            monitor_processed: r(&p.monitor_processed),
             custom_presets: Vec::new(),
             graph_nodes: Self::default_graph().0,
             graph_wires: Self::default_graph().1,
@@ -293,6 +297,7 @@ impl Settings {
         p.set_ns_mode(NsMode::from_u32(self.ns_mode));
         p.ns_atten_lim_db.set(self.ns_strength_db);
         p.ns_post_filter.set(self.ns_post_filter.clamp(0.0, 0.05));
+        p.ns_keyboard_guard.set(self.ns_keyboard_guard.clamp(0.0, 1.0));
         w(&p.gate_on, self.gate_on);
         p.gate_threshold_db.set(self.gate_threshold_db);
         w(&p.eq_on, self.eq_on);
@@ -312,6 +317,7 @@ impl Settings {
         p.output_gain_db.set(self.output_gain_db);
         w(&p.monitor_on, self.monitor_on);
         p.monitor_gain_db.set(self.monitor_gain_db);
+        w(&p.monitor_processed, self.monitor_processed);
         p.set_chain(&self.active_chain());
     }
 
