@@ -6,6 +6,7 @@ pub mod devices;
 pub mod dsp;
 pub mod engine;
 pub mod file;
+pub mod logo;
 pub mod measure;
 pub mod ns;
 #[cfg(windows)]

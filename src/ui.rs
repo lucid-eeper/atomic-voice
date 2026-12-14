@@ -1523,7 +1523,9 @@ impl eframe::App for VoiceApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let (led_r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    let (logo_r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                    draw_logo_vector(ui.painter(), snap_rect(logo_r));
+                    let (led_r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                     ui.painter().rect_filled(snap_rect(led_r), 0.0, dot);
                     ui.label(RichText::new("ATOMIC VOICE").monospace().strong().size(13.0).color(pal.ink));
                     ui.add_space(4.0);
@@ -4451,10 +4453,42 @@ fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32
     }
 }
 
+fn draw_logo_vector(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let bg = Color32::from_rgb(11, 12, 14);
+    let fg = Color32::from_rgb(244, 244, 240);
+    let orange = Color32::from_rgb(255, 82, 26);
+
+    p.rect_filled(rect, s * 0.22, bg);
+    let r = s * 0.38;
+    let mut pts = Vec::with_capacity(6);
+    for k in 0..6 {
+        let ang = std::f32::consts::FRAC_PI_2 + (k as f32) * std::f32::consts::FRAC_PI_3;
+        pts.push(Pos2::new(c.x + r * ang.cos(), c.y + r * ang.sin()));
+    }
+    p.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+
+    let bw = (s * 0.088).max(1.4);
+    let side_h = s * 0.28;
+    let sub_h = s * 0.13;
+    p.rect_filled(Rect::from_center_size(Pos2::new(c.x - s * 0.155, c.y), egui::vec2(bw, side_h)), bw * 0.5, bg);
+    p.rect_filled(Rect::from_center_size(Pos2::new(c.x + s * 0.155, c.y), egui::vec2(bw, side_h)), bw * 0.5, bg);
+    p.rect_filled(Rect::from_center_size(Pos2::new(c.x, c.y - s * 0.155), egui::vec2(bw, sub_h)), bw * 0.5, bg);
+    p.rect_filled(Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.155), egui::vec2(bw, sub_h)), bw * 0.5, bg);
+    p.circle_filled(c, (s * 0.072).max(1.5), orange);
+}
+
 pub fn run() -> eframe::Result {
+    let icon = egui::IconData {
+        rgba: crate::logo::render_rgba(64),
+        width: 64,
+        height: 64,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Atomic Voice")
+            .with_icon(Arc::new(icon))
             .with_decorations(false)
             .with_inner_size([1080.0, 660.0])
             .with_min_inner_size([880.0, 540.0]),

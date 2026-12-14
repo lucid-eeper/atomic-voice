@@ -239,10 +239,12 @@ fn wide_z(s: &str) -> Vec<u16> {
 
 fn create_tray_icon() -> isize {
     unsafe {
+        let sz = 32usize;
+        let rgba = crate::logo::render_rgba(sz as u32);
         let bmi = BitmapInfoHeader {
             bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-            bi_width: 16,
-            bi_height: -16,
+            bi_width: sz as i32,
+            bi_height: -(sz as i32),
             bi_planes: 1,
             bi_bit_count: 32,
             bi_compression: BI_RGB,
@@ -255,23 +257,19 @@ fn create_tray_icon() -> isize {
         let mut bits: *mut u8 = std::ptr::null_mut();
         let hbm_color = CreateDIBSection(0, &bmi, DIB_RGB_COLORS, &mut bits, 0, 0);
         if hbm_color != 0 && !bits.is_null() {
-            let px = std::slice::from_raw_parts_mut(bits as *mut u32, 16 * 16);
-            for y in 0..16 {
-                for x in 0..16 {
-                    let border = x == 0 || x == 15 || y == 0 || y == 15;
-                    let core = (5..=10).contains(&x) && (5..=10).contains(&y);
-                    // BGRA premultiplied little-endian 0xAARRGGBB
-                    px[y * 16 + x] = if border {
-                        0xFFFF_521A
-                    } else if core {
-                        0xFFFF_FFFF
-                    } else {
-                        0xFF14_1518
-                    };
-                }
+            let px = std::slice::from_raw_parts_mut(bits, sz * sz * 4);
+            for i in 0..(sz * sz) {
+                let r = rgba[i * 4];
+                let g = rgba[i * 4 + 1];
+                let b = rgba[i * 4 + 2];
+                let a = rgba[i * 4 + 3];
+                px[i * 4] = b;
+                px[i * 4 + 1] = g;
+                px[i * 4 + 2] = r;
+                px[i * 4 + 3] = a;
             }
-            let mask_bits = [0u8; 64];
-            let hbm_mask = CreateBitmap(16, 16, 1, 1, mask_bits.as_ptr() as *const c_void);
+            let mask_bits = vec![0u8; (sz * sz) / 8];
+            let hbm_mask = CreateBitmap(sz as i32, sz as i32, 1, 1, mask_bits.as_ptr() as *const c_void);
             let ii = IconInfo {
                 f_icon: 1,
                 x_hotspot: 0,
