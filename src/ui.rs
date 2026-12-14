@@ -1996,16 +1996,16 @@ impl VoiceApp {
         if !path.is_empty() {
             let n = path.len().max(2);
             let split = n.div_ceil(2);
+            let step_x = 0.215f32;
             for (idx, id) in path.iter().enumerate() {
                 if let Some(node) = self.s.graph_nodes.iter_mut().find(|x| x.id == *id) {
                     if idx < split {
-                        node.x = 0.03 + (idx as f32 / split.max(1) as f32) * 0.80;
-                        node.y = 0.14;
+                        node.x = 0.02 + idx as f32 * step_x;
+                        node.y = 0.12;
                     } else {
                         let j = idx - split;
-                        let rem = (n - split).max(1);
-                        node.x = 0.08 + (j as f32 / rem as f32) * 0.78;
-                        node.y = 0.56;
+                        node.x = 0.08 + j as f32 * step_x;
+                        node.y = 0.62;
                     }
                     placed.push(*id);
                 }
@@ -2015,12 +2015,12 @@ impl VoiceApp {
         for node in &mut self.s.graph_nodes {
             if !placed.contains(&node.id) {
                 if node.kind == BlueprintKind::Studio {
-                    node.x = 0.84;
-                    node.y = 0.72;
+                    node.x = 0.90;
+                    node.y = 0.86;
                 } else {
-                    node.x = extra_x.clamp(0.03, 0.84);
-                    node.y = 0.80;
-                    extra_x += 0.16;
+                    node.x = extra_x;
+                    node.y = 1.05;
+                    extra_x += 0.215;
                 }
             }
         }

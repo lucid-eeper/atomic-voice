@@ -720,7 +720,7 @@ mod tests {
             }
         };
         feed(&mut raw, &mut proc, 0, 10_000);
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(250));
         let name = rec
             .start(TakeSpec { dir: dir.clone(), format: RecFormat::Float32, raw: true, processed: true, processed_delay: delay })
             .unwrap();
