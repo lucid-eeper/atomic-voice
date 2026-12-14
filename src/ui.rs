@@ -207,6 +207,9 @@ pub struct VoiceApp {
     selected_eq_band: usize,
     eq_solo_band: Option<usize>,
     eq_scale_18db: bool,
+    graph_zoom: f32,
+    graph_pan: egui::Vec2,
+    panning_graph: bool,
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
@@ -317,6 +320,9 @@ impl VoiceApp {
             selected_eq_band: 0,
             eq_solo_band: None,
             eq_scale_18db: false,
+            graph_zoom: 1.0,
+            graph_pan: egui::Vec2::ZERO,
+            panning_graph: false,
             speech,
             reader_doc,
             reader_follower,
@@ -2100,12 +2106,50 @@ impl VoiceApp {
         let shift_held = ui.input(|i| i.modifiers.shift);
         let alt_held = ui.input(|i| i.modifiers.alt);
         let ctrl_held = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let space_held = ui.input(|i| i.key_down(egui::Key::Space));
+        let mid_down = ui.input(|i| i.pointer.middle_down());
 
-        let card_w = 158.0;
-        let card_h = 72.0;
+        // Fixed world-space Blueprint workspace (resizing inspector covers workspace cleanly instead of squishing nodes)
+        const WORLD_W: f32 = 1220.0;
+        const WORLD_H: f32 = 460.0;
+        const BASE_CARD_W: f32 = 158.0;
+        const BASE_CARD_H: f32 = 72.0;
+        const WORLD_SPAN_X: f32 = WORLD_W - BASE_CARD_W - 36.0;
+        const WORLD_SPAN_Y: f32 = WORLD_H - BASE_CARD_H - 52.0;
+
+        if self.spawn_menu_pos.is_none() {
+            if let Some(ptr) = pointer_pos {
+                if canvas_rect.contains(ptr) {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll.abs() > 0.1 {
+                        let old_z = self.graph_zoom;
+                        let new_z = (old_z * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.45, 1.85);
+                        let rel = ptr - canvas_rect.min - self.graph_pan;
+                        self.graph_pan -= rel * (new_z / old_z - 1.0);
+                        self.graph_zoom = new_z;
+                    }
+                }
+            }
+        }
+
+        let over_canvas = pointer_pos.is_some_and(|pt| canvas_rect.contains(pt));
+        if over_canvas && (mid_down || (space_held && canvas_resp.dragged())) {
+            self.panning_graph = true;
+            self.graph_pan += ui.input(|i| i.pointer.delta());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if pointer_released || !mid_down {
+            self.panning_graph = false;
+        }
+
+        let z = self.graph_zoom;
+        let pan = self.graph_pan;
+        let card_w = (BASE_CARD_W * z).round();
+        let card_h = (BASE_CARD_H * z).round();
         let node_rect = |x: f32, y: f32| -> Rect {
-            let px = (canvas_rect.left() + x * (canvas_rect.width() - card_w - 24.0) + 12.0).round();
-            let py = (canvas_rect.top() + y * (canvas_rect.height() - card_h - 24.0) + 12.0).round();
+            let wx = 18.0 + x * WORLD_SPAN_X;
+            let wy = 36.0 + y * WORLD_SPAN_Y;
+            let px = (canvas_rect.left() + pan.x + wx * z).round();
+            let py = (canvas_rect.top() + pan.y + wy * z).round();
             Rect::from_min_size(Pos2::new(px, py), egui::vec2(card_w, card_h))
         };
 
@@ -2138,7 +2182,7 @@ impl VoiceApp {
                 self.wire_click_mode = false;
             }
         }
-        if canvas_resp.drag_started() && self.active_wire.is_none() {
+        if canvas_resp.drag_started() && self.active_wire.is_none() && !self.panning_graph && !mid_down && !space_held {
             if let Some(pos) = pointer_pos {
                 self.marquee_start = Some(pos);
             }
@@ -2149,9 +2193,8 @@ impl VoiceApp {
             self.delete_selected_nodes(shift_held);
         }
 
-        let p = ui.painter();
-        p.rect_filled(canvas_rect, 0.0, pal.recessed);
-        p.rect_stroke(canvas_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(canvas_rect, 0.0, pal.recessed);
+        let p = &ui.painter().with_clip_rect(canvas_rect);
         draw_cad_dots(p, canvas_rect, pal);
 
         let active_path = self.active_path_ids();
@@ -2291,8 +2334,9 @@ impl VoiceApp {
             p.rect_filled(rect, 0.0, fill);
             p.rect_stroke(rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.5 }, border), egui::StrokeKind::Inside);
 
-            // Colored UE5 Category Header Bar (19px)
-            let hdr_rect = Rect::from_min_size(rect.min, egui::vec2(card_w, 19.0));
+            // Colored UE5 Category Header Bar (scaled by zoom)
+            let hdr_h = (19.0 * z).round();
+            let hdr_rect = Rect::from_min_size(rect.min, egui::vec2(card_w, hdr_h));
             let hdr_col = node_header_color(n.kind, active, pal);
             p.rect_filled(hdr_rect, 0.0, hdr_col);
             let title_lbl = if let Some(ord) = path_order {
@@ -2304,33 +2348,36 @@ impl VoiceApp {
             } else {
                 title.to_string()
             };
+            let title_fs = (9.5 * z).clamp(7.0, 14.0);
+            let body_fs = (9.5 * z).clamp(7.0, 14.0);
+            let pin_fs = (8.5 * z).clamp(6.5, 12.0);
             p.text(
-                Pos2::new(hdr_rect.left() + 7.0, hdr_rect.center().y),
+                Pos2::new(hdr_rect.left() + 7.0 * z, hdr_rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 title_lbl,
-                egui::FontId::monospace(9.5),
+                egui::FontId::monospace(title_fs),
                 Color32::WHITE,
             );
 
             // Pin labels inside card body + main parameter value
             if has_in {
-                p.text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, "IN", egui::FontId::monospace(8.5), pal.muted);
+                p.text(Pos2::new(rect.left() + 10.0 * z, rect.center().y), egui::Align2::LEFT_CENTER, "IN", egui::FontId::monospace(pin_fs), pal.muted);
             }
             if has_out {
-                p.text(Pos2::new(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, "OUT", egui::FontId::monospace(8.5), pal.muted);
+                p.text(Pos2::new(rect.right() - 10.0 * z, rect.center().y), egui::Align2::RIGHT_CENTER, "OUT", egui::FontId::monospace(pin_fs), pal.muted);
             }
             p.text(
                 Pos2::new(rect.center().x, rect.center().y + 1.0),
                 egui::Align2::CENTER_CENTER,
                 if active { val.as_str() } else { "BYPASSED" },
-                egui::FontId::monospace(9.5),
+                egui::FontId::monospace(body_fs),
                 if active { pal.ink } else { pal.muted },
             );
 
             // Bottom live telemetry strip
             let bar_rect = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 11.0),
-                Pos2::new(rect.right() - 8.0, rect.bottom() - 5.0),
+                Pos2::new(rect.left() + 8.0 * z, rect.bottom() - 11.0 * z),
+                Pos2::new(rect.right() - 8.0 * z, rect.bottom() - 5.0 * z),
             );
             match n.kind {
                 BlueprintKind::Input => {
@@ -2384,8 +2431,12 @@ impl VoiceApp {
                 _ => {}
             }
 
-            // 1) Node body hitbox (shrunk left/right by 11px so pins are completely unobstructed)
-            let body_rect = rect.shrink2(egui::vec2(11.0, 0.0));
+            if !rect.intersects(canvas_rect) {
+                continue;
+            }
+
+            // 1) Node body hitbox (clipped to canvas_rect and shrunk left/right so pins are unobstructed)
+            let body_rect = rect.shrink2(egui::vec2(11.0 * z, 0.0)).intersect(canvas_rect);
             let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
             if resp.drag_started() && self.active_wire.is_none() {
                 if !self.selected_nodes.contains(&n.id) {
@@ -2402,8 +2453,8 @@ impl VoiceApp {
             }
             if resp.dragged() && self.active_wire.is_none() {
                 let d = resp.drag_delta();
-                let dx = d.x / (canvas_rect.width() - card_w - 24.0).max(1.0);
-                let dy = d.y / (canvas_rect.height() - card_h - 24.0).max(1.0);
+                let dx = d.x / (WORLD_SPAN_X * z).max(1.0);
+                let dy = d.y / (WORLD_SPAN_Y * z).max(1.0);
                 let move_ids = if self.selected_nodes.contains(&n.id) {
                     self.selected_nodes.clone()
                 } else {
@@ -2411,8 +2462,8 @@ impl VoiceApp {
                 };
                 for node in &mut self.s.graph_nodes {
                     if move_ids.contains(&node.id) {
-                        node.x = (node.x + dx).clamp(0.0, 1.0);
-                        node.y = (node.y + dy).clamp(0.0, 1.0);
+                        node.x = (node.x + dx).clamp(-0.5, 2.0);
+                        node.y = (node.y + dy).clamp(-0.5, 2.0);
                     }
                 }
             }
@@ -2468,21 +2519,21 @@ impl VoiceApp {
             }
 
             // 2) Delete × hitbox (AFTER body_rect so it wins Z-order)
-            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 21.0, rect.top() + 2.0), egui::vec2(18.0, 16.0));
-            if can_delete {
-                let del_resp = ui.interact(del_rect, ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
+            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 21.0 * z, rect.top() + 2.0 * z), egui::vec2(18.0 * z, 16.0 * z));
+            if can_delete && del_rect.intersects(canvas_rect) {
+                let del_resp = ui.interact(del_rect.intersect(canvas_rect), ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
                 if del_resp.hovered() {
                     p.rect_filled(del_rect, 0.0, pal.accent);
                 }
-                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace(11.5), Color32::WHITE);
+                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace((11.5 * z).clamp(8.0, 15.0)), Color32::WHITE);
                 if del_resp.clicked() {
                     to_delete = Some(n.id);
                 }
             }
 
             // 3) Input & Output Wedge Pins (HIGHEST Z-order — drag OR click-to-wire!)
-            if has_in {
-                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(24.0, 24.0));
+            if has_in && canvas_rect.contains(in_pin_pos) {
+                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(24.0 * z, 24.0 * z)).intersect(canvas_rect);
                 let in_resp = ui.interact(in_rect, ui.scope_id().with(("in_pin", n.id)), egui::Sense::click_and_drag());
                 let hot = in_resp.hovered() || (can_drop_here && pointer_inside);
                 if in_resp.hovered() {
@@ -2515,11 +2566,11 @@ impl VoiceApp {
                 } else {
                     pal.ink
                 };
-                draw_ue5_exec_pin(p, in_pin_pos, if hot { 8.0 } else { 6.5 }, in_wired, pin_col, pal.bg);
+                draw_ue5_exec_pin(p, in_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, in_wired, pin_col, pal.bg);
             }
 
-            if has_out {
-                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(24.0, 24.0));
+            if has_out && canvas_rect.contains(out_pin_pos) {
+                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(24.0 * z, 24.0 * z)).intersect(canvas_rect);
                 let out_resp = ui.interact(out_rect, ui.scope_id().with(("out_pin", n.id)), egui::Sense::click_and_drag());
                 let hot = out_resp.hovered() || (can_drop_here && pointer_inside);
                 if out_resp.hovered() {
@@ -2552,7 +2603,7 @@ impl VoiceApp {
                 } else {
                     pal.ink
                 };
-                draw_ue5_exec_pin(p, out_pin_pos, if hot { 8.0 } else { 6.5 }, out_wired, pin_col, pal.bg);
+                draw_ue5_exec_pin(p, out_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, out_wired, pin_col, pal.bg);
             }
 
             // Drag-release drop onto pin or node card
@@ -2627,12 +2678,14 @@ impl VoiceApp {
             }
         }
 
+        ui.painter().rect_stroke(canvas_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+
         // Canvas Overlay Toolbar
         egui::Area::new(egui::Id::unique("patch_hint"))
             .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new("DRAG BOX TO MULTI-SELECT · CTRL+C/V/X/D/Z/Y · DRAG/CLICK PINS TO WIRE · RIGHT-CLICK TO SPAWN")
+                    RichText::new("SCROLL ZOOM · MID-DRAG PAN · DRAG BOX SELECT · CTRL+C/V/Z/Y · R-CLICK SPAWN")
                         .monospace()
                         .size(9.5)
                         .color(pal.muted),
@@ -2640,10 +2693,20 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 468.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 576.0, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if ink_button_w(ui, pal, "-", false, self.graph_zoom > 0.46, 22.0, 22.0) {
+                        self.graph_zoom = (self.graph_zoom / 1.15).clamp(0.45, 1.85);
+                    }
+                    if ink_button_w(ui, pal, &format!("{:.0}%", self.graph_zoom * 100.0), false, true, 46.0, 22.0) {
+                        self.graph_zoom = 1.0;
+                        self.graph_pan = egui::Vec2::ZERO;
+                    }
+                    if ink_button_w(ui, pal, "+", false, self.graph_zoom < 1.84, 22.0, 22.0) {
+                        self.graph_zoom = (self.graph_zoom * 1.15).clamp(0.45, 1.85);
+                    }
                     if ink_button_w(ui, pal, "UNDO", false, !self.undo_stack.is_empty(), 52.0, 22.0) {
                         self.undo_graph();
                     }
@@ -2654,6 +2717,8 @@ impl VoiceApp {
                     if ink_button_w(ui, pal, "AUTO-ALIGN", false, true, 88.0, 22.0) {
                         self.push_undo();
                         self.auto_align_graph();
+                        self.graph_zoom = 1.0;
+                        self.graph_pan = egui::Vec2::ZERO;
                     }
                     if ink_button_w(ui, pal, "+ ADD NODE", true, true, 90.0, 22.0) {
                         let k = self.s.graph_nodes.len();
@@ -2666,14 +2731,18 @@ impl VoiceApp {
                         let (n, w) = Settings::default_graph();
                         self.s.graph_nodes = n;
                         self.s.graph_wires = w;
+                        self.graph_zoom = 1.0;
+                        self.graph_pan = egui::Vec2::ZERO;
                     }
                 });
             });
 
         // Blueprint Spawn Menu (spawns at exact right-click position, or cuts/splices if clicked on wire)
         if let Some(pos) = self.spawn_menu_pos {
-            let nx = ((pos.x - canvas_rect.left() - card_w * 0.5) / (canvas_rect.width() - card_w - 24.0).max(1.0)).clamp(0.02, 0.94);
-            let ny = ((pos.y - canvas_rect.top() - card_h * 0.5) / (canvas_rect.height() - card_h - 24.0).max(1.0)).clamp(0.04, 0.88);
+            let wx = (pos.x - canvas_rect.left() - self.graph_pan.x) / z - BASE_CARD_W * 0.5;
+            let wy = (pos.y - canvas_rect.top() - self.graph_pan.y) / z - BASE_CARD_H * 0.5;
+            let nx = ((wx - 18.0) / WORLD_SPAN_X).clamp(-0.4, 1.9);
+            let ny = ((wy - 36.0) / WORLD_SPAN_Y).clamp(-0.4, 1.9);
             let near_wire = self.wire_near_point(pos, &node_rect);
             egui::Area::new(egui::Id::unique("bp_spawn_menu"))
                 .order(egui::Order::Foreground)
