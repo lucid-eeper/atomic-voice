@@ -109,9 +109,9 @@ pub(crate) fn spawn(
                 }
                 let frames = buf_frames;
                 let avail = rx.slots();
-                let high = target + frames + (FRAME / 2);
+                let high = target + frames + FRAME + (FRAME / 2);
                 if avail > high {
-                    let drop = (avail - target - (frames / 2)).min(avail);
+                    let drop = avail.saturating_sub(target + FRAME);
                     if let Ok(c) = rx.read_chunk(drop) {
                         c.commit_all();
                     }
@@ -119,7 +119,7 @@ pub(crate) fn spawn(
                 }
 
                 if !primed {
-                    if rx.slots() >= target + (frames / 2).max(128).min(FRAME / 2) {
+                    if rx.slots() >= target + FRAME {
                         primed = true;
                     } else {
                         buf.fill(0);

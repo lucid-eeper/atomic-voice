@@ -192,7 +192,7 @@ impl Default for Params {
             ns_mode: AtomicU32::new(NsMode::Fast as u32),
             ns_atten_lim_db: AtomicF32::new(100.0),
             ns_post_filter: AtomicF32::new(0.02),
-            ns_keyboard_guard: AtomicF32::new(0.75),
+            ns_keyboard_guard: AtomicF32::new(0.60),
             gate_on: AtomicBool::new(true),
             gate_threshold_db: AtomicF32::new(-55.0),
             gate_range_db: AtomicF32::new(-20.0),

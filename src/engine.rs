@@ -571,9 +571,9 @@ where
             let avail = rx.slots();
             // Clock drift control: the Scarlett and VB-Cable run on different clocks.
             // If too much audio has piled up, drop the excess so delay never creeps up.
-            let high = target + frames + (FRAME / 2);
+            let high = target + frames + FRAME + (FRAME / 2);
             if avail > high {
-                let drop = (avail - target - (frames / 2)).min(avail);
+                let drop = avail.saturating_sub(target + FRAME);
                 if let Ok(c) = rx.read_chunk(drop) {
                     c.commit_all();
                 }
@@ -583,7 +583,7 @@ where
             }
             // Wait until a little cushion is queued before playing (and after any underrun).
             if !primed {
-                if rx.slots() >= target + (frames / 2).max(128).min(FRAME / 2) {
+                if rx.slots() >= target + FRAME {
                     primed = true;
                 } else {
                     for s in out.iter_mut() {
@@ -675,15 +675,20 @@ where
                 }
             }
             let avail = rx.slots();
-            let high = target + frames + (FRAME / 2);
+            let high = target + frames + FRAME + (FRAME / 2);
             if avail > high {
-                let drop = (avail - target - (frames / 2)).min(avail);
+                let drop = avail.saturating_sub(target + FRAME);
                 if let Ok(c) = rx.read_chunk(drop) {
                     c.commit_all();
                 }
             }
+            let prime_need = if use_proc {
+                target + FRAME
+            } else {
+                target + frames.min(FRAME)
+            };
             if !primed {
-                if rx.slots() >= target + (frames / 2).max(128).min(FRAME / 2) {
+                if rx.slots() >= prime_need {
                     primed = true;
                 } else {
                     for s in out.iter_mut() {

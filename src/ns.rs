@@ -204,11 +204,11 @@ impl Suppressor {
         };
 
         if guard > 0.01 {
-            let thresh = 0.20 + 0.45 * guard;
-            let floor_lin = 10.0_f32.powf((-48.0 * guard) / 20.0);
-            let is_impulsive = crest > 4.2 && rnn_vad < 0.40;
+            let thresh = 0.12 + 0.33 * guard;
+            let floor_lin = 10.0_f32.powf((-36.0 * guard) / 20.0);
+            let is_impulsive = crest > 4.2 && rnn_vad < 0.72;
 
-            let strong_voice = rnn_vad >= thresh && voice_prob >= thresh;
+            let strong_voice = !is_impulsive && rnn_vad >= thresh && voice_prob >= thresh;
             let sustained_voice = voice_prob >= thresh * 0.82 && self.speech_streak >= 1;
             if strong_voice || sustained_voice {
                 self.hold_frames = 18; // 180 ms speech holdover
