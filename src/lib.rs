@@ -15,6 +15,8 @@ pub mod reader;
 pub mod record;
 pub mod settings;
 pub mod speech;
+#[cfg(windows)]
+pub mod tray;
 pub mod ui;
 #[cfg(windows)]
 pub mod wasapi_in;

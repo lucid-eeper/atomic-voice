@@ -210,6 +210,9 @@ pub struct VoiceApp {
     graph_zoom: f32,
     graph_pan: egui::Vec2,
     panning_graph: bool,
+    #[cfg(windows)]
+    tray: crate::tray::SystemTray,
+    quitting: bool,
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
@@ -254,6 +257,8 @@ impl VoiceApp {
         let mut reader_follower = VoiceFollower::default();
         reader_follower.jump_to(&reader_doc, s.reader_word_idx);
 
+        #[cfg(windows)]
+        let tray = crate::tray::SystemTray::start(cc.egui_ctx.clone(), params.clone());
         let mut app = VoiceApp {
             s,
             params,
@@ -323,6 +328,9 @@ impl VoiceApp {
             graph_zoom: 1.0,
             graph_pan: egui::Vec2::ZERO,
             panning_graph: false,
+            #[cfg(windows)]
+            tray,
+            quitting: false,
             speech,
             reader_doc,
             reader_follower,
@@ -1182,6 +1190,31 @@ impl eframe::App for VoiceApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
+        #[cfg(windows)]
+        for cmd in self.tray.poll() {
+            match cmd {
+                crate::tray::TrayCmd::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::TrayCmd::ToggleMute => {
+                    self.s.muted = self.params.muted.load(Ordering::Relaxed);
+                }
+                crate::tray::TrayCmd::ToggleMonitor => {
+                    self.s.monitor_on = self.params.monitor_on.load(Ordering::Relaxed);
+                }
+                crate::tray::TrayCmd::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        if cfg!(windows) && !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
         self.is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         self.is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
 
@@ -1540,7 +1573,11 @@ impl eframe::App for VoiceApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ink_win_icon_button(ui, pal, WinIcon::Close, false) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if cfg!(windows) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                     if ink_win_icon_button(ui, pal, if self.is_maximized { WinIcon::Restore } else { WinIcon::Maximize }, self.is_maximized) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
@@ -2123,7 +2160,8 @@ impl VoiceApp {
                     let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                     if scroll.abs() > 0.1 {
                         let old_z = self.graph_zoom;
-                        let new_z = (old_z * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.45, 1.85);
+                        let factor = (scroll * 0.0018).exp().clamp(0.94, 1.06);
+                        let new_z = (old_z * factor).clamp(0.45, 1.85);
                         let rel = ptr - canvas_rect.min - self.graph_pan;
                         self.graph_pan -= rel * (new_z / old_z - 1.0);
                         self.graph_zoom = new_z;
@@ -2698,14 +2736,14 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ink_button_w(ui, pal, "-", false, self.graph_zoom > 0.46, 22.0, 22.0) {
-                        self.graph_zoom = (self.graph_zoom / 1.15).clamp(0.45, 1.85);
+                        self.graph_zoom = (self.graph_zoom / 1.06).clamp(0.45, 1.85);
                     }
                     if ink_button_w(ui, pal, &format!("{:.0}%", self.graph_zoom * 100.0), false, true, 46.0, 22.0) {
                         self.graph_zoom = 1.0;
                         self.graph_pan = egui::Vec2::ZERO;
                     }
                     if ink_button_w(ui, pal, "+", false, self.graph_zoom < 1.84, 22.0, 22.0) {
-                        self.graph_zoom = (self.graph_zoom * 1.15).clamp(0.45, 1.85);
+                        self.graph_zoom = (self.graph_zoom * 1.06).clamp(0.45, 1.85);
                     }
                     if ink_button_w(ui, pal, "UNDO", false, !self.undo_stack.is_empty(), 52.0, 22.0) {
                         self.undo_graph();
