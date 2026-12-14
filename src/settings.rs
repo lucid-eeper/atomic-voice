@@ -88,6 +88,7 @@ pub struct Settings {
     pub input_channel: usize,
     pub input_mode: InputMode,
     pub output_device: String,
+    pub cable_exclusive: bool,
     pub monitor_device: String,
     /// ASIO driver used when input_mode is Asio (e.g. "Focusrite USB ASIO").
     pub asio_device: String,
@@ -166,6 +167,7 @@ impl Settings {
             input_channel: p.input_channel.load(Ordering::Relaxed).max(1) as usize,
             input_mode: InputMode::LowLatency,
             output_device: String::new(),
+            cable_exclusive: cfg!(windows),
             monitor_device: String::new(),
             asio_device: String::new(),
             asio_buffer: 0,

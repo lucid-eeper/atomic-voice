@@ -16,4 +16,6 @@ pub mod speech;
 pub mod ui;
 #[cfg(windows)]
 pub mod wasapi_in;
+#[cfg(windows)]
+pub mod wasapi_out;
 pub mod startup;

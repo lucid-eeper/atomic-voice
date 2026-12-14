@@ -55,6 +55,8 @@ pub struct EngineConfig {
     /// How much audio to keep queued for VB-Cable, in ms. Lower = less delay, more risk of clicks.
     pub cable_target_ms: f32,
     pub monitor_target_ms: f32,
+    /// Use WASAPI Exclusive mode for `cable` output on Windows (bypasses Windows mixer / Process Loopback).
+    pub cable_exclusive: bool,
     pub with_dfn: bool,
     pub speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
 }
@@ -124,7 +126,7 @@ impl Default for Stats {
     }
 }
 
-fn peak_hold(a: &AtomicF32, v: f32) {
+pub(crate) fn peak_hold(a: &AtomicF32, v: f32) {
     if v > a.get() {
         a.set(v);
     }
@@ -137,6 +139,7 @@ pub struct Engine {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     capture_thread: Option<JoinHandle<()>>,
+    cable_thread: Option<JoinHandle<()>>,
     _streams: Vec<Stream>,
     /// Writes takes to disk (raw and processed). Dropped after the streams stop.
     pub recorder: Recorder,
@@ -166,6 +169,9 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(c) = self.capture_thread.take() {
+            let _ = c.join();
+        }
+        if let Some(c) = self.cable_thread.take() {
             let _ = c.join();
         }
         if let Some(w) = self.worker.take() {
@@ -292,12 +298,36 @@ impl Engine {
 
         // --- Streams --------------------------------------------------------
         let mut streams = Vec::new();
+        #[allow(unused_mut)]
+        let mut cable_thread = None;
+        let mut cable_desc = describe(&cable_cfg, cable_sup.sample_format());
 
         let cable_target = (cfg.cable_target_ms.max(0.0) * sr / 1000.0) as usize;
-        let cable_stream = with_sample_type!(cable_sup.sample_format(), T => build_output::<T>(
-            &cable_dev, &cable_cfg, cable_rx, cable_target, stats.clone(), true,
-        )?);
-        streams.push(cable_stream);
+        let cable_rx_rem = if cfg!(windows) && cfg.cable_exclusive {
+            #[cfg(windows)]
+            match crate::wasapi_out::spawn(&info.cable_name, cable_rx, cable_target, stats.clone(), stop.clone()) {
+                Ok((h, desc)) => {
+                    cable_thread = Some(h);
+                    cable_desc = desc;
+                    None
+                }
+                Err((e, rx_back)) => {
+                    eprintln!("[cable] exclusive unavailable ({e:#}), falling back to shared");
+                    cable_desc = format!("{cable_desc} (shared fallback)");
+                    Some(rx_back)
+                }
+            }
+            #[cfg(not(windows))]
+            Some(cable_rx)
+        } else {
+            Some(cable_rx)
+        };
+        if let Some(rx_shared) = cable_rx_rem {
+            let cable_stream = with_sample_type!(cable_sup.sample_format(), T => build_output::<T>(
+                &cable_dev, &cable_cfg, rx_shared, cable_target, stats.clone(), true,
+            )?);
+            streams.push(cable_stream);
+        }
 
         let mon_tx = if let Some((d, s, c)) = &mon {
             let target = (cfg.monitor_target_ms.max(0.0) * sr / 1000.0) as usize;
@@ -362,9 +392,11 @@ impl Engine {
         }
         let mut info = info;
         info.input_config = input_desc;
+        info.cable_config = cable_desc;
 
         Ok(Engine {
             capture_thread,
+            cable_thread,
             params,
             stats,
             info,

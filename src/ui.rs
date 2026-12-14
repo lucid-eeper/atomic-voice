@@ -447,6 +447,7 @@ impl VoiceApp {
             },
             cable_target_ms: 2.0,
             monitor_target_ms: 1.0,
+            cable_exclusive: self.s.cable_exclusive,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
         };
@@ -2856,6 +2857,13 @@ impl VoiceApp {
                     );
                     ink_toggle(ui, pal, "AUTO-LIVE", &mut self.s.start_on_launch);
                     if cfg!(windows) {
+                        if ink_toggle(ui, pal, "EXCL OUT", &mut self.s.cable_exclusive)
+                            && matches!(self.state, EngineState::Running { .. })
+                        {
+                            self.start();
+                        }
+                    }
+                    if cfg!(windows) {
                         let before = self.start_with_windows;
                         if ink_toggle(ui, pal, "WIN START", &mut self.start_with_windows)
                             && crate::startup::set_enabled(self.start_with_windows).is_err()
@@ -2864,7 +2872,8 @@ impl VoiceApp {
                         }
                     }
                     if let EngineState::Running { info, .. } = &self.state {
-                        ui.label(RichText::new(format!("{} -> {} (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
+                        let out_mode = if info.cable_config.starts_with("exclusive") { "EXCL" } else { "SHARED" };
+                        ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
                     }
                 });
             }
