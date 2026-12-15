@@ -570,57 +570,23 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut primed = false;
+    let mut resampler = DriftResampler::new();
     let cb_stats = stats.clone();
     let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
         cfg.clone(),
         move |out: &mut [T], _info| {
             let frames = out.len() / channels;
-            let avail = rx.slots();
-            // Clock drift control: the Scarlett and VB-Cable run on different clocks.
-            // If too much audio has piled up, drop the excess so delay never creeps up.
-            let high = target + frames + FRAME + (FRAME / 2);
-            if avail > high {
-                let drop = avail.saturating_sub(target + FRAME);
-                if let Ok(c) = rx.read_chunk(drop) {
-                    c.commit_all();
-                }
-                if is_cable {
-                    cb_stats.cable_dropped.fetch_add(drop as u64, Ordering::Relaxed);
-                }
-            }
-            // Wait until a little cushion is queued before playing (and after any underrun).
-            if !primed {
-                if rx.slots() >= target + FRAME {
-                    primed = true;
-                } else {
-                    for s in out.iter_mut() {
-                        *s = T::EQUILIBRIUM;
-                    }
-                    return;
-                }
-            }
-            let mut peak = 0f32;
-            let mut sum_sq = 0f32;
-            let mut missing = 0u64;
-            for f in 0..frames {
-                let v = match rx.pop() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        missing += 1;
-                        0.0
-                    }
-                };
-                peak = peak.max(v.abs());
-                sum_sq += v * v;
+            let (dropped, underrun, peak, rms) = resampler.read_block(&mut rx, frames, target, |f, v| {
                 let s = T::from_sample(v);
                 for c in 0..channels {
                     out[f * channels + c] = s;
                 }
+            });
+            if dropped > 0 && is_cable {
+                cb_stats.cable_dropped.fetch_add(dropped, Ordering::Relaxed);
             }
-            if missing > 0 {
-                primed = false;
+            if underrun {
                 if is_cable {
                     cb_stats.cable_underruns.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -629,7 +595,7 @@ where
             }
             if is_cable {
                 peak_hold(&cb_stats.output_peak, peak);
-                cb_stats.output_rms.set((sum_sq / frames.max(1) as f32).sqrt());
+                cb_stats.output_rms.set(rms);
                 cb_stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
                 cb_stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
             }
@@ -659,7 +625,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut primed = false;
+    let mut resampler = DriftResampler::new();
     let mut last_use_proc = params.monitor_processed.load(Ordering::Relaxed);
     let cb_stats = stats.clone();
     let err_stats = stats;
@@ -670,7 +636,7 @@ where
             let use_proc = params.monitor_processed.load(Ordering::Relaxed);
             if use_proc != last_use_proc {
                 last_use_proc = use_proc;
-                primed = false;
+                resampler.reset();
             }
             let (rx, inactive) = if use_proc {
                 (&mut proc_rx, &mut direct_rx)
@@ -683,45 +649,13 @@ where
                     c.commit_all();
                 }
             }
-            let avail = rx.slots();
-            let high = target + frames + FRAME + (FRAME / 2);
-            if avail > high {
-                let drop = avail.saturating_sub(target + FRAME);
-                if let Ok(c) = rx.read_chunk(drop) {
-                    c.commit_all();
-                }
-            }
-            let prime_need = if use_proc {
-                target + FRAME
-            } else {
-                target + frames.min(FRAME)
-            };
-            if !primed {
-                if rx.slots() >= prime_need {
-                    primed = true;
-                } else {
-                    for s in out.iter_mut() {
-                        *s = T::EQUILIBRIUM;
-                    }
-                    return;
-                }
-            }
-            let mut missing = 0u64;
-            for f in 0..frames {
-                let v = match rx.pop() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        missing += 1;
-                        0.0
-                    }
-                };
+            let (_dropped, underrun, _peak, _rms) = resampler.read_block(rx, frames, target, |f, v| {
                 let s = T::from_sample(v);
                 for c in 0..channels {
                     out[f * channels + c] = s;
                 }
-            }
-            if missing > 0 {
-                primed = false;
+            });
+            if underrun {
                 cb_stats.monitor_underruns.fetch_add(1, Ordering::Relaxed);
             }
         },
@@ -973,6 +907,195 @@ fn processing_thread(
             let us = t0.elapsed().as_micros() as u64;
             stats.proc_frame_us_last.store(us, Ordering::Relaxed);
             stats.proc_frame_us_max.fetch_max(us, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Lock-free, zero-allocation adaptive sample-rate converter for output rings.
+///
+/// Tracks the asynchronous clock skew between the capture device (e.g. Focusrite
+/// USB ASIO) and render device (e.g. VB-Cable) using a PI controller on ring fill
+/// and Catmull-Rom cubic interpolation, preventing periodic sample-drop clicks.
+pub(crate) struct DriftResampler {
+    s0: f32,
+    s1: f32,
+    s2: f32,
+    s3: f32,
+    phase: f64,
+    fill_ema: f64,
+    err_int: f64,
+    primed: bool,
+    fade_in: u32,
+    last_out: f32,
+}
+
+impl DriftResampler {
+    pub(crate) fn new() -> Self {
+        Self {
+            s0: 0.0,
+            s1: 0.0,
+            s2: 0.0,
+            s3: 0.0,
+            phase: 0.0,
+            fill_ema: 0.0,
+            err_int: 0.0,
+            primed: false,
+            fade_in: 0,
+            last_out: 0.0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.primed = false;
+        self.err_int = 0.0;
+        self.phase = 0.0;
+        self.fade_in = 0;
+    }
+
+    pub(crate) fn read_block<F: FnMut(usize, f32)>(
+        &mut self,
+        rx: &mut Consumer<f32>,
+        frames: usize,
+        target: usize,
+        mut emit: F,
+    ) -> (u64, bool, f32, f32) {
+        let target_fill = (target + FRAME + frames / 2) as f64;
+        let avail = rx.slots();
+        let high = target + frames + FRAME * 4;
+        let mut dropped = 0u64;
+
+        if avail > high {
+            let drop = avail.saturating_sub(target + FRAME);
+            if let Ok(c) = rx.read_chunk(drop) {
+                c.commit_all();
+                dropped = drop as u64;
+                self.fade_in = 32;
+            }
+        }
+
+        if !self.primed {
+            if rx.slots() >= target + FRAME + 4 {
+                self.s0 = rx.pop().unwrap_or(0.0);
+                self.s1 = rx.pop().unwrap_or(0.0);
+                self.s2 = rx.pop().unwrap_or(0.0);
+                self.s3 = rx.pop().unwrap_or(0.0);
+                self.phase = 0.0;
+                self.fill_ema = rx.slots() as f64;
+                self.err_int = 0.0;
+                self.primed = true;
+                self.fade_in = 64;
+            } else {
+                for f in 0..frames {
+                    self.last_out *= 0.96;
+                    emit(f, self.last_out);
+                }
+                return (dropped, false, 0.0, 0.0);
+            }
+        }
+
+        self.fill_ema += 0.04 * (rx.slots() as f64 - self.fill_ema);
+        let err = self.fill_ema - target_fill;
+        self.err_int = (self.err_int + err).clamp(-150_000.0, 150_000.0);
+        let ratio = (1.0 + 2.0e-6 * err + 1.5e-8 * self.err_int).clamp(0.995, 1.005);
+
+        let mut peak = 0.0f32;
+        let mut sum_sq = 0.0f32;
+        let mut underrun = false;
+
+        for f in 0..frames {
+            let t = self.phase as f32;
+            let a0 = -0.5 * self.s0 + 1.5 * self.s1 - 1.5 * self.s2 + 0.5 * self.s3;
+            let a1 = self.s0 - 2.5 * self.s1 + 2.0 * self.s2 - 0.5 * self.s3;
+            let a2 = -0.5 * self.s0 + 0.5 * self.s2;
+            let a3 = self.s1;
+            let mut v = ((a0 * t + a1) * t + a2) * t + a3;
+            if !v.is_finite() {
+                v = 0.0;
+            }
+
+            if self.fade_in > 0 {
+                let alpha = (64 - self.fade_in.min(64)) as f32 / 64.0;
+                v = self.last_out * (1.0 - alpha) + v * alpha;
+                self.fade_in -= 1;
+            }
+            self.last_out = v;
+            peak = peak.max(v.abs());
+            sum_sq += v * v;
+            emit(f, v);
+
+            self.phase += ratio;
+            while self.phase >= 1.0 {
+                self.phase -= 1.0;
+                self.s0 = self.s1;
+                self.s1 = self.s2;
+                self.s2 = self.s3;
+                match rx.pop() {
+                    Ok(next) => self.s3 = next,
+                    Err(_) => {
+                        underrun = true;
+                        self.s3 *= 0.96;
+                    }
+                }
+            }
+        }
+
+        if underrun {
+            self.primed = false;
+            self.err_int = 0.0;
+        }
+
+        let rms = (sum_sq / frames.max(1) as f32).sqrt();
+        (dropped, underrun, peak, rms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drift_resampler_tracks_clock_skew_without_glitches() {
+        for skew in [1.0002f64, 0.9998f64] {
+            let (mut tx, mut rx) = RingBuffer::<f32>::new(48000);
+            let mut resampler = DriftResampler::new();
+            let target = 288usize;
+            let block = 128usize;
+
+            let mut in_phase = 0.0f64;
+            let mut in_acc = 0.0f64;
+            let mut total_dropped = 0u64;
+            let mut total_underruns = 0u64;
+            let mut out_samples = 0usize;
+
+            // Pre-fill ~20 ms
+            for _ in 0..960 {
+                let s = (in_phase * 2.0 * std::f64::consts::PI * 440.0 / 48000.0).sin() as f32 * 0.5;
+                in_phase += 1.0;
+                let _ = tx.push(s);
+            }
+
+            while out_samples < 100_000 {
+                in_acc += (block as f64) * skew;
+                while in_acc >= 1.0 {
+                    in_acc -= 1.0;
+                    let s = (in_phase * 2.0 * std::f64::consts::PI * 440.0 / 48000.0).sin() as f32 * 0.5;
+                    in_phase += 1.0;
+                    let _ = tx.push(s);
+                }
+
+                let (dropped, underrun, peak, _rms) = resampler.read_block(&mut rx, block, target, |_, v| {
+                    assert!(v.is_finite() && v.abs() <= 1.1);
+                });
+                assert!(peak <= 1.1);
+                total_dropped += dropped;
+                if underrun {
+                    total_underruns += 1;
+                }
+                out_samples += block;
+            }
+
+            assert_eq!(total_dropped, 0, "dropped samples at skew {skew}");
+            assert_eq!(total_underruns, 0, "underruns at skew {skew}");
         }
     }
 }

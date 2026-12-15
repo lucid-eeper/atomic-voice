@@ -4,8 +4,8 @@
 //! Loopback (used by Discord Entire Screen Share) from capturing the processed mic,
 //! and cuts output buffering down to a single ~2.67 ms driver period.
 
-use crate::engine::{peak_hold, Stats};
-use crate::ns::{FRAME, SAMPLE_RATE};
+use crate::engine::{peak_hold, DriftResampler, Stats};
+use crate::ns::SAMPLE_RATE;
 use anyhow::{anyhow, bail, Context, Result};
 use rtrb::Consumer;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,60 +101,28 @@ pub(crate) fn spawn(
             let frame_bytes = fmt.bytes() * channels;
             let sample_bytes = fmt.bytes();
             let mut buf = vec![0u8; buf_frames * frame_bytes];
-            let mut primed = false;
+            let mut resampler = DriftResampler::new();
 
             while !stop.load(Ordering::Relaxed) {
                 if event.wait_for_event(50).is_err() {
                     continue;
                 }
                 let frames = buf_frames;
-                let avail = rx.slots();
-                let high = target + frames + FRAME + (FRAME / 2);
-                if avail > high {
-                    let drop = avail.saturating_sub(target + FRAME);
-                    if let Ok(c) = rx.read_chunk(drop) {
-                        c.commit_all();
-                    }
-                    stats.cable_dropped.fetch_add(drop as u64, Ordering::Relaxed);
-                }
-
-                if !primed {
-                    if rx.slots() >= target + FRAME {
-                        primed = true;
-                    } else {
-                        buf.fill(0);
-                        if let Err(e) = render.write_to_device(&buf, None) {
-                            eprintln!("[cable-excl] write error: {e}");
-                        }
-                        continue;
-                    }
-                }
-
-                let mut peak = 0f32;
-                let mut sum_sq = 0f32;
-                let mut missing = 0u64;
-                for f in 0..frames {
-                    let v = match rx.pop() {
-                        Ok(v) => v,
-                        Err(_) => {
-                            missing += 1;
-                            0.0
-                        }
-                    };
-                    peak = peak.max(v.abs());
-                    sum_sq += v * v;
+                let (dropped, underrun, peak, rms) = resampler.read_block(&mut rx, frames, target, |f, v| {
                     let base = f * frame_bytes;
                     for c in 0..channels {
                         let off = base + c * sample_bytes;
                         fmt.write(v, &mut buf[off..off + sample_bytes]);
                     }
+                });
+                if dropped > 0 {
+                    stats.cable_dropped.fetch_add(dropped, Ordering::Relaxed);
                 }
-                if missing > 0 {
-                    primed = false;
+                if underrun {
                     stats.cable_underruns.fetch_add(1, Ordering::Relaxed);
                 }
                 peak_hold(&stats.output_peak, peak);
-                stats.output_rms.set((sum_sq / frames.max(1) as f32).sqrt());
+                stats.output_rms.set(rms);
                 stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
                 stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
 

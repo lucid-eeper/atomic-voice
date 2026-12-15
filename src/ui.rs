@@ -480,8 +480,8 @@ impl VoiceApp {
             } else {
                 None
             },
-            cable_target_ms: 2.0,
-            monitor_target_ms: 1.0,
+            cable_target_ms: 6.0,
+            monitor_target_ms: 4.0,
             cable_exclusive: self.s.cable_exclusive,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
