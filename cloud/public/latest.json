@@ -1,7 +1,7 @@
 {
-    "version":  "0.2.0",
-    "sha256":  "1a8336d73612317b36c3896c417e87633e9e715f3c9ec6e3e15e1804c3e71784",
-    "size":  53134365,
+    "version":  "0.2.1",
+    "sha256":  "ac8202a53706db778ba6eb4fb3ab045367cc7c45042aae42a7bf72d365952fd6",
+    "size":  53134117,
     "chunks":  [
                    "part00",
                    "part01",
@@ -9,6 +9,6 @@
                    "part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Initial cloud installer with auto-update, AI Voice (RVC), and drift-free audio",
-    "released_at":  "2026-12-15T18:39:45.7847251Z"
+    "notes":  "Move Check Updates to CABLE OUT header so it is always visible",
+    "released_at":  "2026-12-15T19:06:50.3780226Z"
 }

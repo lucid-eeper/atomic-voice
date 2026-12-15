@@ -3433,7 +3433,43 @@ impl VoiceApp {
                 );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
-                ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ink_button(ui, pal, "CHECK UPDATES", false, true, 20.0) {
+                            self.updater.check_now();
+                        }
+                        match self.updater.state() {
+                            crate::updater::UpdateState::Checking => {
+                                ui.label(RichText::new("Checking...").monospace().size(10.5).color(pal.amber));
+                            }
+                            crate::updater::UpdateState::UpToDate => {
+                                ui.label(RichText::new("Up to date").monospace().size(10.5).color(pal.ok));
+                            }
+                            crate::updater::UpdateState::Available(m) => {
+                                if ink_button(ui, pal, &format!("INSTALL v{}", m.version), true, true, 20.0) {
+                                    self.updater.download_and_install(m);
+                                }
+                            }
+                            crate::updater::UpdateState::Downloading(v) => {
+                                ui.label(RichText::new(format!("Downloading v{v}...")).monospace().size(10.5).color(pal.amber));
+                            }
+                            crate::updater::UpdateState::ReadyToRestart(_) => {
+                                ui.label(RichText::new("Restarting...").monospace().size(10.5).color(pal.ok));
+                            }
+                            crate::updater::UpdateState::Error(e) => {
+                                ui.label(RichText::new(e).monospace().size(10.0).color(pal.accent));
+                            }
+                            crate::updater::UpdateState::Idle => {}
+                        }
+                        ui.label(
+                            RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
+                                .monospace()
+                                .size(10.5)
+                                .color(pal.muted),
+                        );
+                    });
+                });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
@@ -3475,41 +3511,6 @@ impl VoiceApp {
                     if let EngineState::Running { info, .. } = &self.state {
                         let out_mode = if info.cable_config.starts_with("exclusive") { "EXCL" } else { "SHARED" };
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
-                            .monospace()
-                            .size(10.5)
-                            .color(pal.muted),
-                    );
-                    if ink_button(ui, pal, "CHECK UPDATES", false, true, 20.0) {
-                        self.updater.check_now();
-                    }
-                    match self.updater.state() {
-                        crate::updater::UpdateState::Checking => {
-                            ui.label(RichText::new("Checking...").monospace().size(10.5).color(pal.amber));
-                        }
-                        crate::updater::UpdateState::UpToDate => {
-                            ui.label(RichText::new("Up to date").monospace().size(10.5).color(pal.ok));
-                        }
-                        crate::updater::UpdateState::Available(m) => {
-                            if ink_button(ui, pal, &format!("INSTALL v{}", m.version), true, true, 20.0) {
-                                self.updater.download_and_install(m);
-                            }
-                        }
-                        crate::updater::UpdateState::Downloading(v) => {
-                            ui.label(RichText::new(format!("Downloading v{v}...")).monospace().size(10.5).color(pal.amber));
-                        }
-                        crate::updater::UpdateState::ReadyToRestart(_) => {
-                            ui.label(RichText::new("Restarting to apply update...").monospace().size(10.5).color(pal.ok));
-                        }
-                        crate::updater::UpdateState::Error(e) => {
-                            ui.label(RichText::new(e).monospace().size(10.0).color(pal.accent));
-                        }
-                        crate::updater::UpdateState::Idle => {}
                     }
                 });
             }
