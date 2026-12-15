@@ -63,13 +63,12 @@ pub enum Theme {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CustomPreset {
     pub name: String,
     pub lowcut_on: bool,
     pub lowcut_hz: f32,
-    #[serde(default)]
     pub highcut_on: bool,
-    #[serde(default)]
     pub highcut_hz: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
@@ -89,8 +88,38 @@ pub struct CustomPreset {
     pub comp_makeup_db: f32,
     pub limiter_ceiling_db: f32,
     pub output_gain_db: f32,
-    #[serde(default)]
     pub eq_bands: Vec<EqBandCfg>,
+}
+
+impl Default for CustomPreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            lowcut_on: true,
+            lowcut_hz: 80.0,
+            highcut_on: false,
+            highcut_hz: 16_000.0,
+            gate_on: true,
+            gate_threshold_db: -50.0,
+            gate_range_db: -60.0,
+            gate_hold_ms: 80.0,
+            gate_release_ms: 150.0,
+            eq_on: true,
+            eq_gain_db: [0.0; EQ_BANDS],
+            deesser_on: false,
+            deesser_threshold_db: -24.0,
+            deesser_amount_db: -6.0,
+            comp_on: true,
+            comp_threshold_db: -24.0,
+            comp_ratio: 3.0,
+            comp_attack_ms: 5.0,
+            comp_release_ms: 120.0,
+            comp_makeup_db: 6.0,
+            limiter_ceiling_db: -1.0,
+            output_gain_db: 0.0,
+            eq_bands: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,47 +343,72 @@ impl Settings {
         (nodes, wires)
     }
 
-    /// Walk the wired path from `Input` to `Output` and return the active DSP stage order.
-    pub fn active_chain(&self) -> Vec<StageKind> {
-        let Some(start) = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id) else {
-            return vec![];
-        };
-        let Some(end) = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id) else {
-            return vec![];
-        };
-        // Find shortest/directed path from Input to Output (preferring non-Studio branch).
-        let mut cur = start;
+    /// Walk the wired path from `Input` to `Output` and return `Some(stages)` if connected.
+    pub fn trace_chain(&self) -> Option<Vec<StageKind>> {
+        let start = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id)?;
+        let end = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id)?;
         let mut visited = vec![start];
         let mut stages = Vec::new();
-        for _ in 0..32 {
-            if cur == end {
-                return stages;
-            }
-            let next = self
-                .graph_wires
-                .iter()
-                .filter(|w| w.from == cur && !visited.contains(&w.to))
-                .find(|w| {
-                    self.graph_nodes
-                        .iter()
-                        .find(|n| n.id == w.to)
-                        .is_some_and(|n| n.kind != BlueprintKind::Studio)
-                })
-                .map(|w| w.to);
-            let Some(nxt) = next else {
-                break;
-            };
-            visited.push(nxt);
-            if let Some(node) = self.graph_nodes.iter().find(|n| n.id == nxt) {
-                if let Some(st) = node.kind.as_stage() {
-                    if stages.len() < MAX_CHAIN_STAGES {
-                        stages.push(st);
-                    }
-                }
-            }
-            cur = nxt;
+        if self.dfs_chain(start, end, &mut visited, &mut stages) {
+            Some(stages)
+        } else {
+            None
         }
-        vec![]
+    }
+
+    fn dfs_chain(
+        &self,
+        cur: u32,
+        end: u32,
+        visited: &mut Vec<u32>,
+        stages: &mut Vec<StageKind>,
+    ) -> bool {
+        if cur == end {
+            return true;
+        }
+        if visited.len() >= 32 {
+            return false;
+        }
+        for w in &self.graph_wires {
+            if w.from != cur || visited.contains(&w.to) {
+                continue;
+            }
+            let Some(node) = self.graph_nodes.iter().find(|n| n.id == w.to) else {
+                continue;
+            };
+            if node.kind == BlueprintKind::Studio {
+                continue;
+            }
+            visited.push(w.to);
+            let pushed = if let Some(st) = node.kind.as_stage() {
+                if stages.len() < MAX_CHAIN_STAGES {
+                    stages.push(st);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if self.dfs_chain(w.to, end, visited, stages) {
+                return true;
+            }
+            if pushed {
+                stages.pop();
+            }
+            visited.pop();
+        }
+        false
+    }
+
+    /// Walk the wired path from `Input` to `Output` and return the active DSP stage order.
+    pub fn active_chain(&self) -> Vec<StageKind> {
+        self.trace_chain().unwrap_or_default()
+    }
+
+    /// True if a continuous wire path connects `Input` to `Output`.
+    pub fn is_chain_connected(&self) -> bool {
+        self.trace_chain().is_some()
     }
 
     /// Push every sound setting into the live engine (lock-free, cheap).
@@ -425,7 +479,9 @@ impl Settings {
         p.ai_chunk_ms.set(self.ai_chunk_ms.clamp(80.0, 240.0));
         p.ai_mix.set(self.ai_mix.clamp(0.0, 1.0));
         p.ai_protect.set(self.ai_protect.clamp(0.0, 0.5));
-        p.set_chain(&self.active_chain());
+        let traced = self.trace_chain();
+        w(&p.chain_connected, traced.is_some());
+        p.set_chain(&traced.unwrap_or_default());
     }
 
     pub fn apply_voice_preset(&mut self, preset: VoicePreset) {
@@ -673,6 +729,32 @@ mod tests {
 
         s.delete_custom_preset("MY CLEAN");
         assert!(!s.load_custom_preset("MY CLEAN"));
+    }
+
+    #[test]
+    fn cut_wire_marks_chain_disconnected() {
+        let mut s = Settings::default();
+        assert!(s.is_chain_connected());
+        // Cut the wire feeding Output (id 9)
+        s.graph_wires.retain(|w| w.to != 9);
+        assert!(!s.is_chain_connected());
+        assert!(s.active_chain().is_empty());
+
+        // Direct Input (1) -> Output (9) wire is connected with 0 stages
+        s.graph_wires.push(BlueprintWire { from: 1, to: 9 });
+        assert!(s.is_chain_connected());
+        assert!(s.active_chain().is_empty());
+    }
+
+    #[test]
+    fn legacy_custom_preset_deserializes_with_defaults() {
+        let mut s = Settings::default();
+        s.custom_presets.push(CustomPreset {
+            name: "LEGACY".into(),
+            ..CustomPreset::default()
+        });
+        assert_eq!(s.custom_presets[0].gate_range_db, -60.0);
+        assert_eq!(s.custom_presets[0].highcut_hz, 16_000.0);
     }
 }
 

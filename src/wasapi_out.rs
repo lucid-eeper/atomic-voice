@@ -193,7 +193,7 @@ fn open(name: &str) -> Result<Opened> {
         anyhow!("\"{name}\" does not accept 48 kHz in exclusive mode")
     })?;
 
-    let (def, _min) = client.get_device_period().map_err(e)?;
+    let (def, min) = client.get_device_period().map_err(e)?;
     let period = client
         .calculate_aligned_period_near(def, Some(128), &f)
         .map_err(e)?;
@@ -204,11 +204,19 @@ fn open(name: &str) -> Result<Opened> {
         None,
     );
     if let Err(err) = res {
-        let frames = client.get_buffer_size().unwrap_or(0);
-        if frames == 0 {
-            return Err(err).context("initializing exclusive render stream");
-        }
-        let aligned = calculate_period_100ns(frames as i64, SAMPLE_RATE as i64);
+        let fallback_period = client
+            .calculate_aligned_period_near(min, Some(128), &f)
+            .ok()
+            .filter(|&p| p != period);
+        let aligned = if let Some(p) = fallback_period {
+            p
+        } else {
+            let frames = client.get_buffer_size().unwrap_or(0);
+            if frames == 0 {
+                return Err(err).context("initializing exclusive render stream");
+            }
+            calculate_period_100ns(frames as i64, SAMPLE_RATE as i64)
+        };
         client = device.get_iaudioclient().map_err(e)?;
         client
             .initialize_client(

@@ -690,6 +690,7 @@ fn processing_thread(
     set_time_critical();
     let mut tone = ToneChain::new(sr, true);
     let mut mon_gain = Smoother::new(8.0, sr, 1.0);
+    let mut conn_gain = Smoother::new(5.0, sr, 1.0);
     let mut viz_hpf = HighPass::new(sr);
     let mut viz_lpf = LowPass::new(sr);
     let mut viz_eq = Eq::new(sr);
@@ -719,7 +720,9 @@ fn processing_thread(
         let has_limiter = active_stages.contains(&Some(StageKind::Limiter));
         let bypass = p.bypass.load(Ordering::Relaxed);
         let muted = p.muted.load(Ordering::Relaxed);
-        let mut mode = if bypass || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
+        let connected = p.chain_connected.load(Ordering::Relaxed);
+        conn_gain.set_target(if connected { 1.0 } else { 0.0 });
+        let mut mode = if bypass || !connected || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
         if matches!(mode, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) && !ns.has_rtx() {
             mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
         }
@@ -734,7 +737,7 @@ fn processing_thread(
         let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
         let rtx_int = p.ns_rtx_intensity.get().clamp(0.0, 1.0);
         let has_ai_voice = active_stages.contains(&Some(StageKind::AiVoice));
-        let ai_active = !bypass && has_ai_voice && p.ai_on.load(Ordering::Relaxed);
+        let ai_active = !bypass && connected && has_ai_voice && p.ai_on.load(Ordering::Relaxed);
         let ai_mix = p.ai_mix.get().clamp(0.0, 1.0);
         if let Some(ref bridge) = rvc {
             bridge.update_params(
@@ -891,11 +894,14 @@ fn processing_thread(
                     }
                 }
             }
-            for &s in &frame_out[..n] {
-                let _ = tx.push(s);
-                rec.push(s);
+            for s in frame_out[..n].iter_mut() {
+                let cg = conn_gain.next();
+                let out_s = *s * cg;
+                *s = out_s;
+                let _ = tx.push(out_s);
+                rec.push(out_s);
                 if let Some(stx) = &speech_tx {
-                    decim_buf[decim_i] = s;
+                    decim_buf[decim_i] = out_s;
                     decim_i += 1;
                     if decim_i >= 3 {
                         decim_i = 0;
@@ -911,7 +917,7 @@ fn processing_thread(
                 let mg = mon_gain.next();
                 if let Some(mtx) = mon_proc_tx.as_mut() {
                     if monitor_proc {
-                        let _ = mtx.push(s * mg);
+                        let _ = mtx.push(out_s * mg);
                     }
                 }
             }

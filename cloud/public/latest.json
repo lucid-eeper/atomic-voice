@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.5",
-    "sha256":  "c9ec1038bae3ca258cc68c18ee35d82e67958ce7bf8f44b6bd258c9dfbd91d73",
-    "size":  53199032,
+    "version":  "0.2.6",
+    "sha256":  "308eaf3fda075dfcc13c693092b832772241e32cacaabd56b545bce6e4e88753",
+    "size":  53198124,
     "chunks":  [
-                   "v0.2.5-part00",
-                   "v0.2.5-part01",
-                   "v0.2.5-part02",
-                   "v0.2.5-part03"
+                   "v0.2.6-part00",
+                   "v0.2.6-part01",
+                   "v0.2.6-part02",
+                   "v0.2.6-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Integrate HPF+LPF into EQ, upgrade Gate with full mute range + live waveform scope, 2-step preset delete, fix VB-Cable Exclusive quality",
-    "released_at":  "2026-12-15T20:35:25.3233519Z"
+    "notes":  "Fix settings migration on update, silence virtual cable when Blueprint wire is cut, add MAX dB peak-hold meter to Gate \u0026 Comp",
+    "released_at":  "2026-12-15T20:44:51.8387222Z"
 }

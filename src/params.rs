@@ -361,6 +361,7 @@ pub struct Params {
 
     pub chain_order: [AtomicU32; MAX_CHAIN_STAGES],
     pub chain_len: AtomicU32,
+    pub chain_connected: AtomicBool,
 
     pub fx_on: AtomicBool,
     pub fx_pitch_st: AtomicF32,
@@ -451,6 +452,7 @@ impl Default for Params {
                 AtomicU32::new(0),
             ],
             chain_len: AtomicU32::new(7),
+            chain_connected: AtomicBool::new(true),
             fx_on: AtomicBool::new(false),
             fx_pitch_st: AtomicF32::zero(),
             fx_formant: AtomicF32::zero(),

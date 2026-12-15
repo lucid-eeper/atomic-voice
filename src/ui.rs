@@ -171,6 +171,7 @@ pub struct VoiceApp {
     pending_spec_post: [f32; SPECTRUM_BINS],
     meter_in: f32,
     meter_out: f32,
+    peak_hold_in_db: f32,
     disp_in_db: f32,
     disp_out_db: f32,
     disp_text_timer: f32,
@@ -307,6 +308,7 @@ impl VoiceApp {
             pending_spec_post: [0.0; SPECTRUM_BINS],
             meter_in: -90.0,
             meter_out: -90.0,
+            peak_hold_in_db: -90.0,
             disp_in_db: -90.0,
             disp_out_db: -90.0,
             disp_text_timer: 0.0,
@@ -1525,6 +1527,9 @@ impl eframe::App for VoiceApp {
                 self.pending_out_peak = 0.0;
                 self.meter_in = if pin > self.meter_in { pin } else { (self.meter_in - 1.5).max(pin) };
                 self.meter_out = if pout > self.meter_out { pout } else { (self.meter_out - 1.5).max(pout) };
+                if pin > self.peak_hold_in_db {
+                    self.peak_hold_in_db = pin;
+                }
 
                 let a = (VISUAL_STEP * 9.0).clamp(0.05, 0.45);
                 self.disp_in_db += (self.meter_in - self.disp_in_db) * a;
@@ -3312,6 +3317,15 @@ impl VoiceApp {
                     ui.add_space(6.0);
                     ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.gate_on, 72.0, 22.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let max_lbl = if self.peak_hold_in_db > -79.0 {
+                            format!("MAX {:.1} dB", self.peak_hold_in_db)
+                        } else {
+                            "MAX --".to_string()
+                        };
+                        if ink_button(ui, pal, &max_lbl, false, true, 20.0) {
+                            self.peak_hold_in_db = -90.0;
+                        }
+                        ui.add_space(6.0);
                         let (st_lbl, st_col) = if !self.s.gate_on {
                             ("BYPASSED".to_string(), pal.muted)
                         } else if self.gate_open {
@@ -3328,6 +3342,7 @@ impl VoiceApp {
                     pal,
                     &self.gate_wave,
                     &mut self.s.gate_threshold_db,
+                    self.peak_hold_in_db,
                     -80.0..=0.0,
                     self.s.gate_on,
                     72.0,
@@ -3462,6 +3477,15 @@ impl VoiceApp {
                     ui.add_space(8.0);
                     ink_toggle(ui, pal, "ACTIVE", &mut self.s.comp_on);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let max_lbl = if self.peak_hold_in_db > -79.0 {
+                            format!("MAX {:.1} dB", self.peak_hold_in_db)
+                        } else {
+                            "MAX --".to_string()
+                        };
+                        if ink_button(ui, pal, &max_lbl, false, true, 20.0) {
+                            self.peak_hold_in_db = -90.0;
+                        }
+                        ui.add_space(6.0);
                         let gr_lbl = if self.comp_gr_db < -0.2 {
                             format!("GR {:.1} dB", self.comp_gr_db)
                         } else {
@@ -3476,6 +3500,7 @@ impl VoiceApp {
                     pal,
                     &self.gate_wave,
                     &mut self.s.comp_threshold_db,
+                    self.peak_hold_in_db,
                     -50.0..=0.0,
                     self.s.comp_on,
                     48.0,
@@ -5063,6 +5088,7 @@ fn draw_thresh_scope(
     pal: Palette,
     history: &VecDeque<(f32, f32, bool)>,
     threshold_db: &mut f32,
+    peak_hold_db: f32,
     range: std::ops::RangeInclusive<f32>,
     enabled: bool,
     height: f32,
@@ -5127,6 +5153,24 @@ fn draw_thresh_scope(
             Rect::from_min_max(Pos2::new(x0, rect.bottom() - bar_h), Pos2::new(x1, rect.bottom())),
             0.0,
             bar_col,
+        );
+    }
+
+    // Peak-hold MAX line
+    if peak_hold_db > min_db + 1.0 {
+        let pk_norm = ((peak_hold_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
+        let pk_y = (rect.bottom() - pk_norm * rect.height()).round();
+        let pk_col = pal.ok.linear_multiply(0.8);
+        p.line_segment(
+            [Pos2::new(rect.left(), pk_y), Pos2::new(rect.right(), pk_y)],
+            Stroke::new(1.0, pk_col),
+        );
+        p.text(
+            Pos2::new(rect.left() + 26.0, (pk_y - 2.0).max(rect.top() + 10.0)),
+            egui::Align2::LEFT_BOTTOM,
+            format!("MAX {:.1} dB", peak_hold_db),
+            egui::FontId::monospace(9.5),
+            pk_col,
         );
     }
 
