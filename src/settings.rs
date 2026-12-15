@@ -82,6 +82,8 @@ pub struct CustomPreset {
     pub comp_makeup_db: f32,
     pub limiter_ceiling_db: f32,
     pub output_gain_db: f32,
+    #[serde(default)]
+    pub eq_bands: Vec<EqBandCfg>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +138,7 @@ pub struct Settings {
     pub monitor_gain_db: f32,
     pub monitor_processed: bool,
     pub custom_presets: Vec<CustomPreset>,
+    pub presets_seeded: bool,
     pub graph_nodes: Vec<BlueprintNode>,
     pub graph_wires: Vec<BlueprintWire>,
 
@@ -235,6 +238,7 @@ impl Settings {
             monitor_gain_db: p.monitor_gain_db.get(),
             monitor_processed: r(&p.monitor_processed),
             custom_presets: Vec::new(),
+            presets_seeded: false,
             graph_nodes: Self::default_graph().0,
             graph_wires: Self::default_graph().1,
             reader_path: String::new(),
@@ -446,6 +450,69 @@ impl Settings {
         }
     }
 
+    /// Seed the 3 starter presets into `custom_presets` once so users can edit, rename, or delete them.
+    pub fn ensure_presets_seeded(&mut self) {
+        if self.presets_seeded {
+            return;
+        }
+        self.presets_seeded = true;
+        for (key, display) in [("natural", "NATURAL"), ("broadcast", "BROADCAST"), ("noisy", "NOISY")] {
+            if !self.custom_presets.iter().any(|p| p.name.eq_ignore_ascii_case(display)) {
+                let p = Params::default();
+                if p.apply_preset(key) {
+                    let mut fresh = Settings::from_params(&p);
+                    fresh.eq_bands = (0..EQ_BANDS)
+                        .map(|i| EqBandCfg {
+                            freq: EQ_FREQS[i],
+                            gain_db: fresh.eq_gain_db[i],
+                            q: EQ_Q[i],
+                            shape: match i {
+                                0 => EqShape::LowShelf,
+                                4 => EqShape::HighShelf,
+                                _ => EqShape::Bell,
+                            },
+                            enabled: true,
+                        })
+                        .collect();
+                    self.custom_presets.push(CustomPreset {
+                        name: display.to_string(),
+                        lowcut_on: fresh.lowcut_on,
+                        lowcut_hz: fresh.lowcut_hz,
+                        gate_on: fresh.gate_on,
+                        gate_threshold_db: fresh.gate_threshold_db,
+                        eq_on: fresh.eq_on,
+                        eq_gain_db: fresh.eq_gain_db,
+                        deesser_on: fresh.deesser_on,
+                        deesser_threshold_db: fresh.deesser_threshold_db,
+                        deesser_amount_db: fresh.deesser_amount_db,
+                        comp_on: fresh.comp_on,
+                        comp_threshold_db: fresh.comp_threshold_db,
+                        comp_ratio: fresh.comp_ratio,
+                        comp_attack_ms: fresh.comp_attack_ms,
+                        comp_release_ms: fresh.comp_release_ms,
+                        comp_makeup_db: fresh.comp_makeup_db,
+                        limiter_ceiling_db: fresh.limiter_ceiling_db,
+                        output_gain_db: fresh.output_gain_db,
+                        eq_bands: fresh.eq_bands,
+                    });
+                }
+            }
+        }
+        match self.preset.to_ascii_lowercase().as_str() {
+            "natural" => self.preset = "custom:NATURAL".into(),
+            "broadcast" => self.preset = "custom:BROADCAST".into(),
+            "noisy" => self.preset = "custom:NOISY".into(),
+            _ => {}
+        }
+    }
+
+    pub fn restore_default_presets(&mut self) {
+        self.presets_seeded = false;
+        self.custom_presets
+            .retain(|p| !matches!(p.name.to_ascii_uppercase().as_str(), "NATURAL" | "BROADCAST" | "NOISY"));
+        self.ensure_presets_seeded();
+    }
+
     /// Save the current tone/dynamics settings as a named custom preset (overwrites if name exists).
     pub fn save_custom_preset(&mut self, name: &str) {
         let trimmed = name.trim();
@@ -471,6 +538,7 @@ impl Settings {
             comp_makeup_db: self.comp_makeup_db,
             limiter_ceiling_db: self.limiter_ceiling_db,
             output_gain_db: self.output_gain_db,
+            eq_bands: self.eq_bands.clone(),
         };
         if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
             *existing = cp;
@@ -490,6 +558,23 @@ impl Settings {
         self.gate_threshold_db = cp.gate_threshold_db;
         self.eq_on = cp.eq_on;
         self.eq_gain_db = cp.eq_gain_db;
+        if !cp.eq_bands.is_empty() {
+            self.eq_bands = cp.eq_bands;
+        } else {
+            self.eq_bands = (0..EQ_BANDS)
+                .map(|i| EqBandCfg {
+                    freq: EQ_FREQS[i],
+                    gain_db: cp.eq_gain_db[i],
+                    q: EQ_Q[i],
+                    shape: match i {
+                        0 => EqShape::LowShelf,
+                        4 => EqShape::HighShelf,
+                        _ => EqShape::Bell,
+                    },
+                    enabled: true,
+                })
+                .collect();
+        }
         self.deesser_on = cp.deesser_on;
         self.deesser_threshold_db = cp.deesser_threshold_db;
         self.deesser_amount_db = cp.deesser_amount_db;
@@ -505,11 +590,57 @@ impl Settings {
         true
     }
 
+    pub fn rename_custom_preset(&mut self, old_name: &str, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let collision = self
+            .custom_presets
+            .iter()
+            .any(|p| p.name != old_name && p.name.eq_ignore_ascii_case(trimmed));
+        if collision {
+            return false;
+        }
+        let Some(entry) = self.custom_presets.iter_mut().find(|p| p.name == old_name) else {
+            return false;
+        };
+        entry.name = trimmed.to_string();
+        if self.preset == format!("custom:{old_name}") {
+            self.preset = format!("custom:{trimmed}");
+        }
+        true
+    }
+
     pub fn delete_custom_preset(&mut self, name: &str) {
         self.custom_presets.retain(|p| p.name != name);
         if self.preset == format!("custom:{name}") {
             self.preset.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_seed_save_rename_and_delete() {
+        let mut s = Settings::default();
+        s.ensure_presets_seeded();
+        assert_eq!(s.custom_presets.len(), 3);
+        assert_eq!(s.preset, "custom:NATURAL");
+
+        s.lowcut_hz = 110.0;
+        s.save_custom_preset("STREAM");
+        assert!(s.load_custom_preset("STREAM"));
+        assert_eq!(s.lowcut_hz, 110.0);
+
+        assert!(s.rename_custom_preset("NATURAL", "MY CLEAN"));
+        assert_eq!(s.custom_presets[0].name, "MY CLEAN");
+
+        s.delete_custom_preset("MY CLEAN");
+        assert!(!s.load_custom_preset("MY CLEAN"));
     }
 }
 

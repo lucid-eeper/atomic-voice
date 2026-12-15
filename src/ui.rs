@@ -203,6 +203,7 @@ pub struct VoiceApp {
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
     new_preset_name: String,
+    renaming_preset: Option<(String, String)>,
     drag_eq_band: Option<usize>,
     selected_eq_band: usize,
     eq_solo_band: Option<usize>,
@@ -240,6 +241,7 @@ impl VoiceApp {
             .storage
             .and_then(|st| eframe::get_value(st, SETTINGS_KEY))
             .unwrap_or_default();
+        s.ensure_presets_seeded();
         if s.reader_wpm < 60.0 {
             s.reader_wpm = 155.0;
         }
@@ -331,6 +333,7 @@ impl VoiceApp {
             master_rx: None,
             master_result: None,
             new_preset_name: String::new(),
+            renaming_preset: None,
             drag_eq_band: None,
             selected_eq_band: 0,
             eq_solo_band: None,
@@ -422,7 +425,9 @@ impl VoiceApp {
             }
         }
         if self.s.input_device.is_empty() || !self.inputs.contains(&self.s.input_device) {
-            if let Some(n) = devices::guess(&self.inputs, devices::SCARLETT_HINT) {
+            if let Some(n) = devices::guess(&self.inputs, devices::SCARLETT_HINT)
+                .or_else(|| self.inputs.first().cloned())
+            {
                 self.s.input_device = n;
             }
         }
@@ -611,7 +616,12 @@ impl VoiceApp {
             let pal = Palette::for_theme(self.s.theme, sys_dark);
             let mut v = if pal.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
             v.panel_fill = pal.bg;
-            v.window_fill = pal.surface;
+            v.window_fill = pal.bg;
+            v.window_stroke = Stroke::new(1.5, pal.accent);
+            v.window_corner_radius = egui::CornerRadius::ZERO;
+            v.menu_corner_radius = egui::CornerRadius::ZERO;
+            v.window_shadow = egui::Shadow::NONE;
+            v.popup_shadow = egui::Shadow::NONE;
             v.extreme_bg_color = pal.recessed;
             v.faint_bg_color = pal.surface;
             v.widgets.noninteractive.bg_fill = pal.surface;
@@ -624,7 +634,11 @@ impl VoiceApp {
             v.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
             v.selection.bg_fill = pal.accent.linear_multiply(0.32);
             v.selection.stroke = Stroke::new(1.0, pal.accent);
-            ctx.set_visuals(v);
+            ctx.all_styles_mut(|st| {
+                st.visuals = v.clone();
+                st.spacing.tooltip_width = 340.0;
+                st.text_styles.insert(egui::TextStyle::Body, egui::FontId::monospace(11.0));
+            });
             self.applied_theme = Some((self.s.theme, sys_dark));
         }
     }
@@ -2222,7 +2236,7 @@ impl VoiceApp {
 
     fn node_meta(&self, kind: BlueprintKind) -> (&'static str, String, bool) {
         match kind {
-            BlueprintKind::Input => ("SCARLETT IN", format!("CH{} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db), true),
+            BlueprintKind::Input => ("INPUT", format!("CH{} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db), true),
             BlueprintKind::Hpf => ("HPF", format!("{:.0} Hz", self.s.lowcut_hz), self.s.lowcut_on),
             BlueprintKind::Denoise => {
                 let m = match NsMode::from_u32(self.s.ns_mode) {
@@ -2290,7 +2304,7 @@ impl VoiceApp {
                 };
                 ("AI VOICE", txt, self.s.ai_on)
             }
-            BlueprintKind::Output => ("CABLE OUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
+            BlueprintKind::Output => ("OUTPUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
             BlueprintKind::Studio => ("STUDIO REC", "Book / Singing".into(), true),
         }
     }
@@ -3098,7 +3112,7 @@ impl VoiceApp {
 
         match sel_kind {
             BlueprintKind::Input => {
-                ui.label(RichText::new("SCARLETT IN // INTERFACE & CHANNEL").monospace().strong());
+                ui.label(RichText::new("INPUT // MICROPHONE & GAIN").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let mut modes = Vec::new();
@@ -3142,7 +3156,7 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
                 });
                 ui.add_space(3.0);
-                ui.label(RichText::new("Scarlett Solo Gen 4: Ch 2 = XLR (MV7X) · Gen 3 / USB: Ch 1 (switches live)").monospace().size(10.5).color(pal.muted));
+                ui.label(RichText::new("USB / 3.5mm mics: use LOW LAT or STD · Multi-channel XLR interfaces: pick Ch 1-4 or ASIO").monospace().size(10.5).color(pal.muted));
             }
             BlueprintKind::Hpf => {
                 ui.horizontal(|ui| {
@@ -3535,7 +3549,7 @@ impl VoiceApp {
                 );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
-                ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
+                ui.label(RichText::new("OUTPUT // ROUTING & MONITOR").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
@@ -3906,32 +3920,100 @@ impl VoiceApp {
             ink_toggle_w(ui, pal, "BYPASS", &mut self.s.bypass, 84.0, 24.0);
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            for (k, lbl) in [("natural", "NATURAL"), ("broadcast", "BROADCAST"), ("noisy", "NOISY")] {
-                if ink_button(ui, pal, lbl, self.s.preset == k, true, 24.0) {
-                    self.s.load_preset(k);
+        let active_name = self.s.preset.strip_prefix("custom:").map(|s| s.to_string());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ink_button(ui, pal, "DEFAULTS", false, true, 18.0) {
+                    self.s.restore_default_presets();
                 }
+                if let Some(ref cur) = active_name {
+                    if ink_button(ui, pal, "REN", false, true, 18.0) {
+                        self.renaming_preset = Some((cur.clone(), cur.clone()));
+                    }
+                    if ink_button(ui, pal, "SAVE", true, true, 18.0) {
+                        self.s.save_custom_preset(cur);
+                    }
+                }
+            });
+        });
+        ui.add_space(3.0);
+
+        if let Some((old_name, mut draft)) = self.renaming_preset.take() {
+            let mut keep_editing = true;
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text("Preset name...")
+                        .desired_width(116.0),
+                );
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if ink_button_w(ui, pal, "OK", true, !draft.trim().is_empty(), 34.0, 22.0) || (resp.lost_focus() && enter) {
+                    self.s.rename_custom_preset(&old_name, &draft);
+                    keep_editing = false;
+                } else if esc || ink_button_w(ui, pal, "×", false, true, 22.0, 22.0) {
+                    keep_editing = false;
+                }
+            });
+            if keep_editing {
+                self.renaming_preset = Some((old_name, draft));
             }
+            ui.add_space(3.0);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
             let custom_names: Vec<String> = self.s.custom_presets.iter().map(|p| p.name.clone()).collect();
             for name in custom_names {
-                let active = self.s.preset == format!("custom:{name}");
-                if ink_button(ui, pal, &name, active, true, 24.0) {
+                let active = active_name.as_deref() == Some(name.as_str());
+                let (btn_rect, resp) = ui.allocate_exact_size(
+                    egui::vec2((name.len() as f32 * 7.5 + 16.0).clamp(54.0, 150.0), 24.0),
+                    egui::Sense::click(),
+                );
+                let r = snap_rect(btn_rect);
+                let p = ui.painter();
+                p.rect_filled(r, 0.0, if active { pal.ink } else { pal.recessed });
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &name,
+                    egui::FontId::monospace(10.5),
+                    if active { pal.bg } else { pal.ink },
+                );
+                let resp = resp.on_hover_text("Click to load · Right-click to rename");
+                if resp.clicked() {
                     self.s.load_custom_preset(&name);
+                } else if resp.secondary_clicked() {
+                    self.renaming_preset = Some((name.clone(), name.clone()));
                 }
-                if ink_button_w(ui, pal, "×", false, true, 24.0, 24.0) {
+                if self.s.custom_presets.len() > 1 && ink_button_w(ui, pal, "×", false, true, 22.0, 24.0) {
                     self.s.delete_custom_preset(&name);
                 }
             }
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.new_preset_name).hint_text("Save as…").desired_width(110.0));
-            if ink_button_w(ui, pal, "SAVE", false, !self.new_preset_name.trim().is_empty(), 56.0, 24.0) {
+            let te_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_preset_name)
+                    .hint_text("New preset name...")
+                    .desired_width(116.0),
+            );
+            let enter = te_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let can_add = !self.new_preset_name.trim().is_empty();
+            if can_add && (enter || ink_button_w(ui, pal, "+ ADD", false, true, 56.0, 24.0)) {
                 let name = self.new_preset_name.trim().to_string();
                 self.s.save_custom_preset(&name);
                 self.new_preset_name.clear();
+            } else if !can_add {
+                let _ = ink_button_w(ui, pal, "+ ADD", false, false, 56.0, 24.0);
             }
         });
     }

@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.3",
-    "sha256":  "8a27691a9b55ba2798e5048406c40410bbca915bc4cad96b00ec056a7073d21e",
-    "size":  53174050,
+    "version":  "0.2.4",
+    "sha256":  "80c00aa04324b8df88bbcacc7f19d71639a0e1bbc60ca11a53d0e714291f8d4c",
+    "size":  53186697,
     "chunks":  [
-                   "v0.2.3-part00",
-                   "v0.2.3-part01",
-                   "v0.2.3-part02",
-                   "v0.2.3-part03"
+                   "v0.2.4-part00",
+                   "v0.2.4-part01",
+                   "v0.2.4-part02",
+                   "v0.2.4-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Fix double-click reset on sliders and add Right-click/Ctrl+Click to type exact values",
-    "released_at":  "2026-12-15T19:41:50.5949527Z"
+    "notes":  "Generic INPUT/OUTPUT naming, editable/renameable presets, and themed tooltips",
+    "released_at":  "2026-12-15T20:19:48.8802807Z"
 }
