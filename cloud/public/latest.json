@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.2",
-    "sha256":  "2c2f5c01fadc2a368596c67829419321c081b94d173a053aff1f13104eac7573",
-    "size":  53135866,
+    "version":  "0.2.3",
+    "sha256":  "8a27691a9b55ba2798e5048406c40410bbca915bc4cad96b00ec056a7073d21e",
+    "size":  53174050,
     "chunks":  [
-                   "part00",
-                   "part01",
-                   "part02",
-                   "part03"
+                   "v0.2.3-part00",
+                   "v0.2.3-part01",
+                   "v0.2.3-part02",
+                   "v0.2.3-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Move Check Updates to top-bar version pill and System Tray menu",
-    "released_at":  "2026-12-15T19:16:49.8238066Z"
+    "notes":  "Fix double-click reset on sliders and add Right-click/Ctrl+Click to type exact values",
+    "released_at":  "2026-12-15T19:41:50.5949527Z"
 }

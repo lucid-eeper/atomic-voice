@@ -80,7 +80,7 @@ try {
             $readTotal += $n
         }
         if ($readTotal -le 0) { break }
-        $partName = ("part{0:D2}" -f $idx)
+        $partName = ("v{0}-part{1:D2}" -f $Version, $idx)
         $partPath = Join-Path $chunksDir $partName
         $outFs = [System.IO.File]::Create($partPath)
         try {

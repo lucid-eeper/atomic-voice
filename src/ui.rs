@@ -678,22 +678,100 @@ fn ink_scrub_bar_fmt(
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
+    let formatted = fmt(*value);
+    let is_pct = formatted.ends_with('%') && max <= 1.01 && min >= -1.01;
+    let edit_store_id = egui::Id::unique("ink_scrub_edit_state");
+    let mut active_edit: Option<(egui::Id, String, bool)> =
+        ui.ctx().data(|d| d.get_temp(edit_store_id));
+
     let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
     let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(100.0).floor(), 26.0), sense);
     let rect = snap_rect(raw_rect);
-    let resp = resp.on_hover_text("Click or drag horizontally (Shift = fine) · Scroll · Double-click to reset");
+    let slider_id = resp.id;
+    let is_editing = enabled && active_edit.as_ref().is_some_and(|(id, _, _)| *id == slider_id);
+
+    if is_editing {
+        let (_, mut buf, select_all) = active_edit.take().unwrap();
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, pal.recessed);
+        p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+        p.text(
+            Pos2::new(rect.left() + 8.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::monospace(10.5),
+            pal.ink,
+        );
+
+        let edit_w = (rect.width() * 0.52).max(48.0).min(rect.width() - 42.0);
+        let edit_rect = Rect::from_min_max(
+            Pos2::new(rect.right() - edit_w - 6.0, rect.top() + 3.0),
+            Pos2::new(rect.right() - 6.0, rect.bottom() - 3.0),
+        );
+        let te_id = slider_id.with("num_edit");
+        let mut out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                ui.set_min_size(edit_rect.size());
+                egui::TextEdit::singleline(&mut buf)
+                    .id(te_id)
+                    .font(egui::FontId::monospace(11.0))
+                    .text_color(pal.ink)
+                    .frame(egui::Frame::NONE)
+                    .align(egui::Align2::RIGHT_CENTER)
+                    .desired_width(edit_rect.width())
+                    .show(ui)
+            })
+            .inner;
+
+        if select_all {
+            out.response.request_focus();
+            out.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(buf.chars().count()),
+            )));
+            out.state.store(ui.ctx(), te_id);
+        }
+
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc {
+            ui.ctx().data_mut(|d| d.remove::<(egui::Id, String, bool)>(edit_store_id));
+        } else if enter || (!select_all && out.response.lost_focus()) {
+            if let Some(parsed) = parse_slider_input(&buf, is_pct) {
+                *value = parsed.clamp(min, max);
+            }
+            ui.ctx().data_mut(|d| d.remove::<(egui::Id, String, bool)>(edit_store_id));
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(edit_store_id, (slider_id, buf, false)));
+        }
+        return;
+    }
+
+    let resp = resp.on_hover_text("Drag or click (Shift = fine) · Scroll · Double-click = reset · Right-click = type value");
 
     if enabled {
-        if resp.double_clicked() {
+        let ctrl_click = resp.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        if resp.secondary_clicked() || ctrl_click {
+            let init = if is_pct {
+                format!("{:.0}", *value * 100.0)
+            } else {
+                let s = format!("{:.2}", *value);
+                let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                if trimmed == "-0" || trimmed.is_empty() {
+                    "0".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(edit_store_id, (slider_id, init, true)));
+        } else if resp.double_clicked() {
             *value = default;
-        }
-        if resp.clicked() {
+        } else if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let norm = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
                 *value = min + norm * span;
             }
-        }
-        if resp.dragged() {
+        } else if resp.dragged() {
             let dx = resp.drag_delta().x;
             let fine = ui.input(|i| i.modifiers.shift);
             let mult = if fine { 0.25 } else { 1.0 };
@@ -4774,4 +4852,40 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(not(windows))]
     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {
+    let mut s = text.trim().to_ascii_lowercase();
+    for suffix in ["db", "hz", "ms", "st", ":1", "%"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    let mult = if let Some(stripped) = s.strip_suffix('k') {
+        s = stripped.trim().to_string();
+        1000.0
+    } else {
+        1.0
+    };
+    let v = s.parse::<f32>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    let scaled = v * mult;
+    Some(if is_pct { scaled / 100.0 } else { scaled })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_slider_input_handles_units_and_percentages() {
+        assert_eq!(parse_slider_input("-18.5", false), Some(-18.5));
+        assert_eq!(parse_slider_input("-18 dB", false), Some(-18.0));
+        assert_eq!(parse_slider_input("2.5k", false), Some(2500.0));
+        assert_eq!(parse_slider_input("50%", true), Some(0.5));
+        assert_eq!(parse_slider_input("75", true), Some(0.75));
+        assert_eq!(parse_slider_input("abc", false), None);
+    }
 }
