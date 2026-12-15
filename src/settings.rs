@@ -67,8 +67,15 @@ pub struct CustomPreset {
     pub name: String,
     pub lowcut_on: bool,
     pub lowcut_hz: f32,
+    #[serde(default)]
+    pub highcut_on: bool,
+    #[serde(default)]
+    pub highcut_hz: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
+    pub gate_range_db: f32,
+    pub gate_hold_ms: f32,
+    pub gate_release_ms: f32,
     pub eq_on: bool,
     pub eq_gain_db: [f32; EQ_BANDS],
     pub deesser_on: bool,
@@ -113,6 +120,10 @@ pub struct Settings {
     pub input_gain_db: f32,
     pub lowcut_on: bool,
     pub lowcut_hz: f32,
+    #[serde(default)]
+    pub highcut_on: bool,
+    #[serde(default)]
+    pub highcut_hz: f32,
     pub ns_mode: u32,
     pub ns_strength_db: f32,
     pub ns_post_filter: f32,
@@ -120,6 +131,9 @@ pub struct Settings {
     pub ns_rtx_intensity: f32,
     pub gate_on: bool,
     pub gate_threshold_db: f32,
+    pub gate_range_db: f32,
+    pub gate_hold_ms: f32,
+    pub gate_release_ms: f32,
     pub eq_on: bool,
     pub eq_gain_db: [f32; EQ_BANDS],
     pub eq_bands: Vec<EqBandCfg>,
@@ -213,6 +227,8 @@ impl Settings {
             input_gain_db: p.input_gain_db.get(),
             lowcut_on: r(&p.lowcut_on),
             lowcut_hz: p.lowcut_hz.get(),
+            highcut_on: r(&p.highcut_on),
+            highcut_hz: p.highcut_hz.get(),
             ns_mode: p.ns_mode() as u32,
             ns_strength_db: p.ns_atten_lim_db.get(),
             ns_post_filter: p.ns_post_filter.get(),
@@ -220,6 +236,9 @@ impl Settings {
             ns_rtx_intensity: p.ns_rtx_intensity.get(),
             gate_on: r(&p.gate_on),
             gate_threshold_db: p.gate_threshold_db.get(),
+            gate_range_db: p.gate_range_db.get(),
+            gate_hold_ms: p.gate_hold_ms.get(),
+            gate_release_ms: p.gate_release_ms.get(),
             eq_on: r(&p.eq_on),
             eq_gain_db: std::array::from_fn(|i| p.eq_gain_db[i].get()),
             eq_bands: default_eq_bands(),
@@ -273,19 +292,17 @@ impl Settings {
     pub fn default_graph() -> (Vec<BlueprintNode>, Vec<BlueprintWire>) {
         let nodes = vec![
             BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.30 },
-            BlueprintNode { id: 2, kind: BlueprintKind::Hpf, x: 0.17, y: 0.12 },
-            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.33, y: 0.12 },
-            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.49, y: 0.12 },
-            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.22, y: 0.50 },
-            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.38, y: 0.50 },
-            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.54, y: 0.50 },
+            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.17, y: 0.14 },
+            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.34, y: 0.14 },
+            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.24, y: 0.50 },
+            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.41, y: 0.50 },
+            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.56, y: 0.50 },
             BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.69, y: 0.26 },
             BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.84, y: 0.26 },
             BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.84, y: 0.64 },
         ];
         let wires = vec![
-            BlueprintWire { from: 1, to: 2 },
-            BlueprintWire { from: 2, to: 3 },
+            BlueprintWire { from: 1, to: 3 },
             BlueprintWire { from: 3, to: 4 },
             BlueprintWire { from: 4, to: 5 },
             BlueprintWire { from: 5, to: 6 },
@@ -349,13 +366,18 @@ impl Settings {
         p.input_gain_db.set(self.input_gain_db);
         w(&p.lowcut_on, self.lowcut_on);
         p.lowcut_hz.set(self.lowcut_hz);
+        w(&p.highcut_on, self.highcut_on);
+        p.highcut_hz.set(self.highcut_hz.clamp(2_000.0, 20_000.0));
         p.set_ns_mode(NsMode::from_u32(self.ns_mode));
         p.ns_atten_lim_db.set(self.ns_strength_db);
         p.ns_post_filter.set(self.ns_post_filter.clamp(0.0, 0.05));
         p.ns_keyboard_guard.set(self.ns_keyboard_guard.clamp(0.0, 1.0));
         p.ns_rtx_intensity.set(self.ns_rtx_intensity.clamp(0.0, 1.0));
         w(&p.gate_on, self.gate_on);
-        p.gate_threshold_db.set(self.gate_threshold_db);
+        p.gate_threshold_db.set(self.gate_threshold_db.clamp(-80.0, 0.0));
+        p.gate_range_db.set(self.gate_range_db.clamp(-80.0, 0.0));
+        p.gate_hold_ms.set(self.gate_hold_ms.clamp(10.0, 500.0));
+        p.gate_release_ms.set(self.gate_release_ms.clamp(15.0, 600.0));
         w(&p.eq_on, self.eq_on);
         if self.eq_bands.is_empty() {
             let seeded: Vec<EqBandCfg> = (0..EQ_BANDS)
@@ -478,8 +500,13 @@ impl Settings {
                         name: display.to_string(),
                         lowcut_on: fresh.lowcut_on,
                         lowcut_hz: fresh.lowcut_hz,
+                        highcut_on: fresh.highcut_on,
+                        highcut_hz: fresh.highcut_hz,
                         gate_on: fresh.gate_on,
                         gate_threshold_db: fresh.gate_threshold_db,
+                        gate_range_db: fresh.gate_range_db,
+                        gate_hold_ms: fresh.gate_hold_ms,
+                        gate_release_ms: fresh.gate_release_ms,
                         eq_on: fresh.eq_on,
                         eq_gain_db: fresh.eq_gain_db,
                         deesser_on: fresh.deesser_on,
@@ -523,8 +550,13 @@ impl Settings {
             name: trimmed.to_string(),
             lowcut_on: self.lowcut_on,
             lowcut_hz: self.lowcut_hz,
+            highcut_on: self.highcut_on,
+            highcut_hz: self.highcut_hz,
             gate_on: self.gate_on,
             gate_threshold_db: self.gate_threshold_db,
+            gate_range_db: self.gate_range_db,
+            gate_hold_ms: self.gate_hold_ms,
+            gate_release_ms: self.gate_release_ms,
             eq_on: self.eq_on,
             eq_gain_db: self.eq_gain_db,
             deesser_on: self.deesser_on,

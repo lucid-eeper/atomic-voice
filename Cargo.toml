@@ -1,6 +1,6 @@
 [package]
 name = "voice"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Low-latency mic processor for Shure MV7X + Scarlett Solo, outputs to a virtual mic"

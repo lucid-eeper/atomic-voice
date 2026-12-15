@@ -310,6 +310,8 @@ pub struct Params {
     pub input_gain_db: AtomicF32,
     pub lowcut_on: AtomicBool,
     pub lowcut_hz: AtomicF32,
+    pub highcut_on: AtomicBool,
+    pub highcut_hz: AtomicF32,
 
     pub ns_mode: AtomicU32,
     /// Maximum noise reduction for DeepFilterNet, in dB. 100 = unlimited.
@@ -324,6 +326,8 @@ pub struct Params {
     pub gate_on: AtomicBool,
     pub gate_threshold_db: AtomicF32,
     pub gate_range_db: AtomicF32,
+    pub gate_hold_ms: AtomicF32,
+    pub gate_release_ms: AtomicF32,
 
     pub eq_on: AtomicBool,
     pub eq_gain_db: [AtomicF32; EQ_BANDS],
@@ -384,14 +388,18 @@ impl Default for Params {
             input_gain_db: AtomicF32::new(0.0),
             lowcut_on: AtomicBool::new(true),
             lowcut_hz: AtomicF32::new(80.0),
+            highcut_on: AtomicBool::new(false),
+            highcut_hz: AtomicF32::new(16_000.0),
             ns_mode: AtomicU32::new(NsMode::Fast as u32),
             ns_atten_lim_db: AtomicF32::new(100.0),
             ns_post_filter: AtomicF32::new(0.02),
             ns_keyboard_guard: AtomicF32::new(0.60),
             ns_rtx_intensity: AtomicF32::new(0.90),
             gate_on: AtomicBool::new(true),
-            gate_threshold_db: AtomicF32::new(-55.0),
-            gate_range_db: AtomicF32::new(-20.0),
+            gate_threshold_db: AtomicF32::new(-50.0),
+            gate_range_db: AtomicF32::new(-60.0),
+            gate_hold_ms: AtomicF32::new(80.0),
+            gate_release_ms: AtomicF32::new(150.0),
             eq_on: AtomicBool::new(true),
             eq_gain_db: [
                 AtomicF32::zero(),

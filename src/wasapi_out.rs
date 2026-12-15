@@ -193,9 +193,9 @@ fn open(name: &str) -> Result<Opened> {
         anyhow!("\"{name}\" does not accept 48 kHz in exclusive mode")
     })?;
 
-    let (_def, min) = client.get_device_period().map_err(e)?;
+    let (def, _min) = client.get_device_period().map_err(e)?;
     let period = client
-        .calculate_aligned_period_near(min, Some(128), &f)
+        .calculate_aligned_period_near(def, Some(128), &f)
         .map_err(e)?;
     let res = client.initialize_client(
         &f,

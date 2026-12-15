@@ -296,6 +296,46 @@ impl HighPass {
     }
 }
 
+/// 24 dB/octave Butterworth low-pass filter integrated into the EQ stage.
+pub struct LowPass {
+    sr: f32,
+    lp: [Biquad; 2],
+    cached_hz: f32,
+}
+
+impl LowPass {
+    pub fn new(sr: f32) -> Self {
+        LowPass {
+            sr,
+            lp: [Biquad::passthrough(); 2],
+            cached_hz: -1.0,
+        }
+    }
+
+    pub fn update(&mut self, p: &Params) {
+        let hz = if p.highcut_on.load(Ordering::Relaxed) {
+            p.highcut_hz.get().clamp(2_000.0, 20_000.0)
+        } else {
+            0.0
+        };
+        if hz != self.cached_hz {
+            self.cached_hz = hz;
+            if hz <= 0.0 {
+                self.lp = [Biquad::passthrough(); 2];
+            } else {
+                self.lp[0].set(FilterKind::LowPass, self.sr, hz, 0.541, 0.0);
+                self.lp[1].set(FilterKind::LowPass, self.sr, hz, 1.307, 0.0);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.lp[0].process(x);
+        self.lp[1].process(y)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Parametric 12-band EQ (with Band Solo audition).
 // ---------------------------------------------------------------------------
@@ -457,7 +497,8 @@ impl Gate {
         self.on = p.gate_on.load(Ordering::Relaxed);
         self.threshold = db_to_lin(p.gate_threshold_db.get());
         self.floor = db_to_lin(p.gate_range_db.get().min(0.0));
-        let _ = self.sr;
+        self.hold = ((p.gate_hold_ms.get().clamp(10.0, 500.0) * 0.001) * self.sr) as u32;
+        self.rel = time_coef(p.gate_release_ms.get().clamp(15.0, 600.0), self.sr);
     }
 
     #[inline]
@@ -888,6 +929,7 @@ impl VoiceChanger {
 
 pub struct ToneChain {
     pub hpf: HighPass,
+    pub lpf: LowPass,
     pub gate: Gate,
     pub eq: Eq,
     pub deesser: DeEsser,
@@ -895,6 +937,7 @@ pub struct ToneChain {
     pub limiter: Limiter,
     pub voice_fx: VoiceChanger,
     use_gate: bool,
+    hpf_in_eq: bool,
 }
 
 impl ToneChain {
@@ -903,6 +946,7 @@ impl ToneChain {
         limiter.apply_mute = use_gate;
         ToneChain {
             hpf: HighPass::new(sr),
+            lpf: LowPass::new(sr),
             gate: Gate::new(sr),
             eq: Eq::new(sr),
             deesser: DeEsser::new(sr),
@@ -910,11 +954,15 @@ impl ToneChain {
             limiter,
             voice_fx: VoiceChanger::new(sr),
             use_gate,
+            hpf_in_eq: true,
         }
     }
 
     pub fn update(&mut self, p: &Params) {
+        let (st, len) = p.read_chain();
+        self.hpf_in_eq = !st[..len].contains(&Some(StageKind::Hpf));
         self.hpf.update(p);
+        self.lpf.update(p);
         self.gate.update(p);
         self.eq.update(p);
         self.deesser.update(p);
@@ -935,7 +983,11 @@ impl ToneChain {
                     x
                 }
             }
-            StageKind::Eq => self.eq.process(x),
+            StageKind::Eq => {
+                let mut v = if self.hpf_in_eq { self.hpf.process(x) } else { x };
+                v = self.lpf.process(v);
+                self.eq.process(v)
+            }
             StageKind::DeEss => self.deesser.process(x),
             StageKind::Comp => self.comp.process(x),
             StageKind::Limiter => self.limiter.process(x),
@@ -1026,6 +1078,17 @@ pub fn composite_eq_response_db(
         total_db += ds.mag_db_at(freq, sr);
     }
     total_db
+}
+
+pub fn lowpass_response_db(sr: f32, highcut_hz: f32, freq: f32) -> f32 {
+    if highcut_hz <= 10.0 {
+        return 0.0;
+    }
+    let mut lp0 = Biquad::passthrough();
+    let mut lp1 = Biquad::passthrough();
+    lp0.set(FilterKind::LowPass, sr, highcut_hz, 0.541, 0.0);
+    lp1.set(FilterKind::LowPass, sr, highcut_hz, 1.307, 0.0);
+    lp0.mag_db_at(freq, sr) + lp1.mag_db_at(freq, sr)
 }
 
 pub fn single_band_response_db(sr: f32, band: &EqBandCfg, freq: f32) -> f32 {
@@ -1260,7 +1323,7 @@ mod tests {
         for _ in 0..48_000 {
             y = g.process(1e-4);
         }
-        assert!((y - 1e-4 * db_to_lin(-20.0)).abs() < 1e-6);
+        assert!((y - 1e-4 * db_to_lin(-60.0)).abs() < 1e-6);
     }
 
     #[test]

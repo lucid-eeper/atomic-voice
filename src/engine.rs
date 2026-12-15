@@ -14,7 +14,7 @@
 
 use crate::devices::{self, Backend};
 use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
-use crate::dsp::{db_to_lin, DeEsser, Eq, HighPass, InputStage, Smoother, SpectrumAnalyzer, ToneChain, SPECTRUM_BINS};
+use crate::dsp::{db_to_lin, DeEsser, Eq, HighPass, InputStage, LowPass, Smoother, SpectrumAnalyzer, ToneChain, SPECTRUM_BINS};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{AtomicF32, NsMode, Params, StageKind};
 use anyhow::{Context, Result};
@@ -691,6 +691,7 @@ fn processing_thread(
     let mut tone = ToneChain::new(sr, true);
     let mut mon_gain = Smoother::new(8.0, sr, 1.0);
     let mut viz_hpf = HighPass::new(sr);
+    let mut viz_lpf = LowPass::new(sr);
     let mut viz_eq = Eq::new(sr);
     let mut viz_deess = DeEsser::new(sr);
     let mut spec_pre_ana = SpectrumAnalyzer::new(sr);
@@ -708,10 +709,12 @@ fn processing_thread(
         let p = &*params;
         tone.update(p);
         viz_hpf.update(p);
+        viz_lpf.update(p);
         viz_eq.update(p);
         viz_deess.update(p);
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
+        let hpf_in_eq = !active_stages.contains(&Some(StageKind::Hpf));
         let dfn_pos = active_stages.iter().position(|&s| s == Some(StageKind::Denoise));
         let has_limiter = active_stages.contains(&Some(StageKind::Limiter));
         let bypass = p.bypass.load(Ordering::Relaxed);
@@ -784,7 +787,13 @@ fn processing_thread(
                         for st in active_stages.iter().flatten() {
                             match st {
                                 StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                StageKind::Eq => post_spec = viz_eq.process(post_spec),
+                                StageKind::Eq => {
+                                    if hpf_in_eq {
+                                        post_spec = viz_hpf.process(post_spec);
+                                    }
+                                    post_spec = viz_lpf.process(post_spec);
+                                    post_spec = viz_eq.process(post_spec);
+                                }
                                 StageKind::DeEss => post_spec = viz_deess.process(post_spec),
                                 _ => {}
                             }
@@ -826,7 +835,13 @@ fn processing_thread(
                         for st in active_stages.iter().flatten() {
                             match st {
                                 StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                StageKind::Eq => post_spec = viz_eq.process(post_spec),
+                                StageKind::Eq => {
+                                    if hpf_in_eq {
+                                        post_spec = viz_hpf.process(post_spec);
+                                    }
+                                    post_spec = viz_lpf.process(post_spec);
+                                    post_spec = viz_eq.process(post_spec);
+                                }
                                 StageKind::DeEss => post_spec = viz_deess.process(post_spec),
                                 _ => {}
                             }

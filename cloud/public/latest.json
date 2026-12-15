@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.4",
-    "sha256":  "80c00aa04324b8df88bbcacc7f19d71639a0e1bbc60ca11a53d0e714291f8d4c",
-    "size":  53186697,
+    "version":  "0.2.5",
+    "sha256":  "c9ec1038bae3ca258cc68c18ee35d82e67958ce7bf8f44b6bd258c9dfbd91d73",
+    "size":  53199032,
     "chunks":  [
-                   "v0.2.4-part00",
-                   "v0.2.4-part01",
-                   "v0.2.4-part02",
-                   "v0.2.4-part03"
+                   "v0.2.5-part00",
+                   "v0.2.5-part01",
+                   "v0.2.5-part02",
+                   "v0.2.5-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Generic INPUT/OUTPUT naming, editable/renameable presets, and themed tooltips",
-    "released_at":  "2026-12-15T20:19:48.8802807Z"
+    "notes":  "Integrate HPF+LPF into EQ, upgrade Gate with full mute range + live waveform scope, 2-step preset delete, fix VB-Cable Exclusive quality",
+    "released_at":  "2026-12-15T20:35:25.3233519Z"
 }

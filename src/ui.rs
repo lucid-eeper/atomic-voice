@@ -186,6 +186,7 @@ pub struct VoiceApp {
     lim_gr_db: f32,
     clip_hold_until: f32,
     wave_history: VecDeque<(f32, f32)>,
+    gate_wave: VecDeque<(f32, f32, bool)>,
 
     // Live 48-band voice spectrum + scrolling waterfall
     spec_pre_db: [f32; SPECTRUM_BINS],
@@ -204,6 +205,7 @@ pub struct VoiceApp {
     master_result: Option<Result<(PathBuf, Loudness), String>>,
     new_preset_name: String,
     renaming_preset: Option<(String, String)>,
+    confirm_delete_preset: Option<(String, f32)>,
     drag_eq_band: Option<usize>,
     selected_eq_band: usize,
     eq_solo_band: Option<usize>,
@@ -320,6 +322,7 @@ impl VoiceApp {
             lim_gr_db: 0.0,
             clip_hold_until: -10.0,
             wave_history: VecDeque::from(vec![(0.0, 0.0); 140]),
+            gate_wave: VecDeque::from(vec![(-90.0, -90.0, true); 160]),
             spec_pre_db: [-72.0; SPECTRUM_BINS],
             spec_post_db: [-72.0; SPECTRUM_BINS],
             spectrogram: VecDeque::from(vec![[0.0; SPECTRUM_BINS]; 36]),
@@ -334,6 +337,7 @@ impl VoiceApp {
             master_result: None,
             new_preset_name: String::new(),
             renaming_preset: None,
+            confirm_delete_preset: None,
             drag_eq_band: None,
             selected_eq_band: 0,
             eq_solo_band: None,
@@ -1583,6 +1587,10 @@ impl eframe::App for VoiceApp {
                     self.wave_history.pop_front();
                 }
                 self.wave_history.push_back((in_norm, out_norm));
+                if self.gate_wave.len() >= 160 {
+                    self.gate_wave.pop_front();
+                }
+                self.gate_wave.push_back((self.meter_in, self.meter_out, self.gate_open));
             }
 
             // Poll offline Windows spoken-word recognizer and align against the active book/script
@@ -1935,6 +1943,39 @@ impl VoiceApp {
             self.s.graph_nodes = n;
             self.s.graph_wires = w;
         }
+        // Migrate legacy standalone HPF nodes cleanly into EQ.
+        let hpf_ids: Vec<u32> = self
+            .s
+            .graph_nodes
+            .iter()
+            .filter(|n| n.kind == BlueprintKind::Hpf)
+            .map(|n| n.id)
+            .collect();
+        for hid in hpf_ids {
+            let incoming: Vec<u32> = self
+                .s
+                .graph_wires
+                .iter()
+                .filter(|w| w.to == hid)
+                .map(|w| w.from)
+                .collect();
+            let outgoing: Vec<u32> = self
+                .s
+                .graph_wires
+                .iter()
+                .filter(|w| w.from == hid)
+                .map(|w| w.to)
+                .collect();
+            self.s.graph_wires.retain(|w| w.from != hid && w.to != hid);
+            for &from in &incoming {
+                for &to in &outgoing {
+                    if from != to && !self.s.graph_wires.iter().any(|w| w.from == from && w.to == to) {
+                        self.s.graph_wires.push(BlueprintWire { from, to });
+                    }
+                }
+            }
+            self.s.graph_nodes.retain(|n| n.id != hid);
+        }
         if !self.s.graph_nodes.iter().any(|n| n.id == self.selected_node_id) {
             self.selected_node_id = self.s.graph_nodes.first().map(|n| n.id).unwrap_or(1);
         }
@@ -2260,7 +2301,14 @@ impl VoiceApp {
                 };
                 ("GATE", st, self.s.gate_on)
             }
-            BlueprintKind::Eq => ("EQ // PRO", format!("{} BANDS", self.s.eq_bands.len()), self.s.eq_on),
+            BlueprintKind::Eq => {
+                let txt = if self.s.lowcut_on {
+                    format!("HPF {:.0}Hz · {}B", self.s.lowcut_hz, self.s.eq_bands.len())
+                } else {
+                    format!("{} BANDS", self.s.eq_bands.len())
+                };
+                ("EQ // PRO", txt, self.s.eq_on || self.s.lowcut_on)
+            }
             BlueprintKind::DeEss => {
                 let txt = if self.deess_gr_db < -0.2 {
                     format!("GR {:.1} dB", self.deess_gr_db)
@@ -3023,7 +3071,6 @@ impl VoiceApp {
                         }
                         ui.add_space(4.0);
                         for (kind, lbl) in [
-                            (BlueprintKind::Hpf, "HPF (Low-Cut)"),
                             (BlueprintKind::Denoise, "Denoise (DFN3)"),
                             (BlueprintKind::Gate, "Noise Gate"),
                             (BlueprintKind::Eq, "5-Band EQ"),
@@ -3261,12 +3308,39 @@ impl VoiceApp {
             }
             BlueprintKind::Gate => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("GATE // DOWNWARD EXPANDER").monospace().strong());
-                    ui.add_space(8.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.gate_on);
+                    ui.label(RichText::new("GATE // NOISE GATE & EXPANDER").monospace().strong());
+                    ui.add_space(6.0);
+                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.gate_on, 72.0, 22.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (st_lbl, st_col) = if !self.s.gate_on {
+                            ("BYPASSED".to_string(), pal.muted)
+                        } else if self.gate_open {
+                            (format!("IN {:.0} dB · OPEN", self.meter_in.max(-90.0)), pal.ok)
+                        } else {
+                            (format!("IN {:.0} dB · SHUT", self.meter_in.max(-90.0)), pal.amber)
+                        };
+                        ui.label(RichText::new(st_lbl).monospace().size(11.0).color(st_col));
+                    });
                 });
-                ui.add_space(8.0);
-                ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=-20.0, -55.0, " dB", self.s.gate_on, avail_w * 0.78);
+                ui.add_space(4.0);
+                draw_thresh_scope(
+                    ui,
+                    pal,
+                    &self.gate_wave,
+                    &mut self.s.gate_threshold_db,
+                    -80.0..=0.0,
+                    self.s.gate_on,
+                    72.0,
+                    true,
+                );
+                ui.add_space(5.0);
+                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
+                ui.horizontal(|ui| {
+                    ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=0.0, -50.0, " dB", self.s.gate_on, w4);
+                    ink_scrub_bar(ui, pal, "RANGE", &mut self.s.gate_range_db, -80.0..=0.0, -60.0, " dB", self.s.gate_on, w4);
+                    ink_scrub_bar(ui, pal, "HOLD", &mut self.s.gate_hold_ms, 10.0..=500.0, 80.0, " ms", self.s.gate_on, w4);
+                    ink_scrub_bar(ui, pal, "RELEASE", &mut self.s.gate_release_ms, 15.0..=600.0, 150.0, " ms", self.s.gate_on, w4);
+                });
             }
             BlueprintKind::Eq => {
                 if self.s.eq_bands.is_empty() {
@@ -3276,13 +3350,19 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("EQ // PARAMETRIC ({}/{MAX_EQ_BANDS})", self.s.eq_bands.len())).monospace().strong());
                     ui.add_space(4.0);
-                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 72.0, 22.0);
-                    ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 88.0, 22.0);
+                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 70.0, 22.0);
+                    ink_toggle_w(ui, pal, "HPF", &mut self.s.lowcut_on, 52.0, 22.0);
+                    ink_scrub_bar(ui, pal, "HPF", &mut self.s.lowcut_hz, 20.0..=200.0, 80.0, " Hz", self.s.lowcut_on, 106.0);
+                    ink_toggle_w(ui, pal, "LPF", &mut self.s.highcut_on, 52.0, 22.0);
+                    ink_scrub_bar_fmt(ui, pal, "LPF", &mut self.s.highcut_hz, 2_000.0..=20_000.0, 16_000.0, self.s.highcut_on, 106.0, |v| {
+                        format!("{:.1}k", v / 1000.0)
+                    });
+                    ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 82.0, 22.0);
                     let scale_lbl = if self.eq_scale_18db { "±18dB" } else { "±12dB" };
-                    if ink_button_w(ui, pal, scale_lbl, self.eq_scale_18db, true, 54.0, 22.0) {
+                    if ink_button_w(ui, pal, scale_lbl, self.eq_scale_18db, true, 50.0, 22.0) {
                         self.eq_scale_18db = !self.eq_scale_18db;
                     }
-                    if ink_button_w(ui, pal, "+ BAND", true, self.s.eq_bands.len() < MAX_EQ_BANDS, 64.0, 22.0) {
+                    if ink_button_w(ui, pal, "+ BAND", true, self.s.eq_bands.len() < MAX_EQ_BANDS, 58.0, 22.0) {
                         self.s.eq_bands.push(EqBandCfg {
                             freq: 1_200.0,
                             gain_db: 0.0,
@@ -3292,7 +3372,7 @@ impl VoiceApp {
                         });
                         self.selected_eq_band = self.s.eq_bands.len() - 1;
                     }
-                    if ink_button_w(ui, pal, "FLAT", false, true, 50.0, 22.0) {
+                    if ink_button_w(ui, pal, "FLAT", false, true, 46.0, 22.0) {
                         self.s.eq_bands = default_eq_bands();
                         self.s.eq_gain_db = [0.0; 5];
                         self.selected_eq_band = 0;
@@ -3381,8 +3461,27 @@ impl VoiceApp {
                     ui.label(RichText::new("COMP // DYNAMICS").monospace().strong());
                     ui.add_space(8.0);
                     ink_toggle(ui, pal, "ACTIVE", &mut self.s.comp_on);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let gr_lbl = if self.comp_gr_db < -0.2 {
+                            format!("GR {:.1} dB", self.comp_gr_db)
+                        } else {
+                            format!("IN {:.0} dB", self.meter_in.max(-90.0))
+                        };
+                        ui.label(RichText::new(gr_lbl).monospace().size(11.0).color(if self.comp_gr_db < -0.2 { pal.accent } else { pal.muted }));
+                    });
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                draw_thresh_scope(
+                    ui,
+                    pal,
+                    &self.gate_wave,
+                    &mut self.s.comp_threshold_db,
+                    -50.0..=0.0,
+                    self.s.comp_on,
+                    48.0,
+                    false,
+                );
+                ui.add_space(5.0);
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
                 ui.horizontal(|ui| {
@@ -3828,7 +3927,7 @@ impl VoiceApp {
                 );
             }
 
-            let db = composite_parametric_eq_response_db(
+            let mut db = composite_parametric_eq_response_db(
                 48_000.0,
                 self.s.lowcut_on,
                 self.s.lowcut_hz,
@@ -3838,6 +3937,9 @@ impl VoiceApp {
                 self.deess_gr_db,
                 freq,
             );
+            if self.s.highcut_on {
+                db += crate::dsp::lowpass_response_db(48_000.0, self.s.highcut_hz, freq);
+            }
             let cy = db_to_y(db).clamp(rect.top() + 3.0, rect.bottom() - 16.0);
             let cur = Pos2::new(cx, cy);
             if (cy - zero_y).abs() > 1.5 {
@@ -3921,17 +4023,37 @@ impl VoiceApp {
         });
         ui.add_space(6.0);
         let active_name = self.s.preset.strip_prefix("custom:").map(|s| s.to_string());
+        if let Some((_, t)) = self.confirm_delete_preset {
+            if self.anim_t - t > 3.0 {
+                self.confirm_delete_preset = None;
+            }
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ink_button(ui, pal, "DEFAULTS", false, true, 18.0) {
+                    self.confirm_delete_preset = None;
                     self.s.restore_default_presets();
                 }
                 if let Some(ref cur) = active_name {
+                    if self.s.custom_presets.len() > 1 {
+                        let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
+                        let lbl = if armed { "DEL?" } else { "DEL" };
+                        if ink_button(ui, pal, lbl, armed, true, 18.0) {
+                            if armed {
+                                self.s.delete_custom_preset(cur);
+                                self.confirm_delete_preset = None;
+                            } else {
+                                self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
+                            }
+                        }
+                    }
                     if ink_button(ui, pal, "REN", false, true, 18.0) {
+                        self.confirm_delete_preset = None;
                         self.renaming_preset = Some((cur.clone(), cur.clone()));
                     }
                     if ink_button(ui, pal, "SAVE", true, true, 18.0) {
+                        self.confirm_delete_preset = None;
                         self.s.save_custom_preset(cur);
                     }
                 }
@@ -3990,12 +4112,11 @@ impl VoiceApp {
                 );
                 let resp = resp.on_hover_text("Click to load · Right-click to rename");
                 if resp.clicked() {
+                    self.confirm_delete_preset = None;
                     self.s.load_custom_preset(&name);
                 } else if resp.secondary_clicked() {
+                    self.confirm_delete_preset = None;
                     self.renaming_preset = Some((name.clone(), name.clone()));
-                }
-                if self.s.custom_presets.len() > 1 && ink_button_w(ui, pal, "×", false, true, 22.0, 24.0) {
-                    self.s.delete_custom_preset(&name);
                 }
             }
         });
@@ -4934,6 +5055,98 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(not(windows))]
     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+/// Live scrolling dB waveform scope with a directly draggable threshold line.
+fn draw_thresh_scope(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    history: &VecDeque<(f32, f32, bool)>,
+    threshold_db: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    enabled: bool,
+    height: f32,
+    is_gate: bool,
+) {
+    let min_db = -80.0f32;
+    let max_db = 0.0f32;
+    let w = ui.available_width().max(180.0);
+    let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), sense);
+    let rect = snap_rect(raw_rect);
+    let resp = resp.on_hover_text("Drag or click the orange line to set threshold");
+
+    if enabled && (resp.clicked() || resp.dragged()) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let norm = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+            let db = min_db + norm * (max_db - min_db);
+            *threshold_db = db.clamp(*range.start(), *range.end());
+        }
+    }
+
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, pal.recessed);
+
+    // Subtle dB reference grid lines
+    for db in [-60.0f32, -40.0, -20.0] {
+        let y = rect.bottom() - ((db - min_db) / (max_db - min_db)) * rect.height();
+        p.line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+            Stroke::new(1.0, pal.border.linear_multiply(0.45)),
+        );
+        p.text(
+            Pos2::new(rect.left() + 4.0, y - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("{db:.0}"),
+            egui::FontId::monospace(9.0),
+            pal.muted.linear_multiply(0.75),
+        );
+    }
+
+    // Scrolling live waveform bars
+    let count = history.len().max(1);
+    let step_x = rect.width() / count as f32;
+    for (i, &(in_db, _out_db, open)) in history.iter().enumerate() {
+        let norm = ((in_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
+        if norm <= 0.01 {
+            continue;
+        }
+        let bar_h = norm * rect.height();
+        let x0 = rect.left() + i as f32 * step_x;
+        let x1 = (x0 + (step_x - 1.0).max(1.5)).min(rect.right());
+        let bar_col = if !enabled {
+            pal.muted.linear_multiply(0.35)
+        } else if is_gate {
+            if open { pal.ok } else { pal.amber.linear_multiply(0.6) }
+        } else if in_db >= *threshold_db {
+            pal.accent
+        } else {
+            pal.ok.linear_multiply(0.8)
+        };
+        p.rect_filled(
+            Rect::from_min_max(Pos2::new(x0, rect.bottom() - bar_h), Pos2::new(x1, rect.bottom())),
+            0.0,
+            bar_col,
+        );
+    }
+
+    // Draggable Threshold line
+    let th_norm = ((*threshold_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
+    let th_y = (rect.bottom() - th_norm * rect.height()).round();
+    let th_col = if enabled { pal.accent } else { pal.muted };
+    p.line_segment(
+        [Pos2::new(rect.left(), th_y), Pos2::new(rect.right(), th_y)],
+        Stroke::new(2.0, th_col),
+    );
+    p.text(
+        Pos2::new(rect.right() - 6.0, (th_y - 3.0).max(rect.top() + 11.0)),
+        egui::Align2::RIGHT_BOTTOM,
+        format!("THRESH {:.0} dB", *threshold_db),
+        egui::FontId::monospace(10.0),
+        th_col,
+    );
+
+    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 }
 
 fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {
