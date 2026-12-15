@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Atomic Voice — Download for Windows</title>
+  <style>
+    :root {
+      --bg: #0b0c0e;
+      --surface: #14161a;
+      --border: #2c313a;
+      --ink: #f0ece3;
+      --muted: #98958e;
+      --accent: #ff3b00;
+      --ok: #2ec4b6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 20% 20%, rgba(255,59,0,0.08), transparent 45%), var(--bg);
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 620px;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      padding: 28px;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      padding: 3px 8px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 26px;
+      letter-spacing: 0.04em;
+    }
+    p {
+      color: var(--muted);
+      line-height: 1.6;
+      font-size: 13px;
+      margin: 0 0 20px 0;
+    }
+    .btn {
+      display: inline-block;
+      background: var(--accent);
+      color: #0b0c0e;
+      font-weight: 700;
+      text-decoration: none;
+      padding: 13px 22px;
+      font-size: 14px;
+      letter-spacing: 0.06em;
+    }
+    .btn:hover { filter: brightness(1.1); }
+    .meta {
+      margin-top: 22px;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      display: grid;
+      gap: 6px;
+    }
+    .meta strong { color: var(--ink); }
+    .ok { color: var(--ok); }
+    a.link { color: var(--ok); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="tag">WINDOWS 10 / 11 (x64) // AUTO-UPDATING</div>
+    <h1>ATOMIC VOICE</h1>
+    <p>
+      Low-latency mic processor for ASIO &amp; USB mics: NVIDIA RTX &amp; DeepFilterNet3 noise suppression,
+      12-band parametric EQ, Blueprint signal routing, Studio audiobook/singing recorder, and local RTX AI Voice (RVC).
+    </p>
+    <a class="btn" href="/download/AtomicVoiceSetup.exe">DOWNLOAD INSTALLER (.EXE)</a>
+    <div class="meta" id="meta">Loading latest release info...</div>
+    <div class="meta">
+      <div>Have an NVIDIA RTX GPU? Install the free
+        <a class="link" href="https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-sdk/resources/" target="_blank" rel="noopener">NVIDIA Audio Effects SDK</a>
+        to unlock <strong>RTX</strong> &amp; <strong>RTX+ECHO</strong> noise suppression.
+      </div>
+    </div>
+  </main>
+  <script>
+    fetch('/latest.json', { cache: 'no-store' })
+      .then(r => r.json())
+      .then(m => {
+        const mb = m.size ? (m.size / (1024 * 1024)).toFixed(2) + ' MB' : 'Unknown';
+        document.getElementById('meta').innerHTML = `
+          <div><strong>VERSION:</strong> <span class="ok">v${m.version}</span> &nbsp;|&nbsp; <strong>SIZE:</strong> ${mb}</div>
+          <div><strong>NOTES:</strong> ${m.notes || 'Latest release'}</div>
+          <div style="word-break:break-all"><strong>SHA-256:</strong> ${m.sha256}</div>
+        `;
+      })
+      .catch(() => {
+        document.getElementById('meta').textContent = 'Ready to download.';
+      });
+  </script>
+</body>
+</html>

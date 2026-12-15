@@ -28,3 +28,9 @@ ASIOSDK/
 /voices/**/*.pth
 /voices/**/*.onnx
 /voices/**/*.index
+
+# Installer & Cloudflare build artifacts
+/dist/
+/cloud/public/chunks/
+/cloud/node_modules/
+/cloud/.wrangler/

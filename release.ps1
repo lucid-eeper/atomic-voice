@@ -1,0 +1,121 @@
+param(
+    [string]$Version = "",
+    [string]$Notes = "Latest Atomic Voice release",
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+$cargoPath = Join-Path $Root "Cargo.toml"
+$cargoRaw = Get-Content $cargoPath -Raw
+
+if ($Version -ne "") {
+    $Version = $Version.TrimStart('v', 'V')
+    $cargoRaw = [regex]::Replace($cargoRaw, '(?m)^version\s*=\s*"[^"]+"', "version = `"$Version`"", 1)
+    Set-Content -Path $cargoPath -Value $cargoRaw -NoNewline
+    Write-Host "Updated Cargo.toml version to $Version" -ForegroundColor Cyan
+} else {
+    if ($cargoRaw -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw "Could not read version from Cargo.toml"
+    }
+}
+
+Write-Host "=== Publishing Atomic Voice v$Version ===" -ForegroundColor Cyan
+
+if (-not $SkipBuild) {
+    Write-Host "[1/5] Building release binary..." -ForegroundColor Yellow
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    try {
+        Copy-Item -Force (Join-Path $Root "target\release\voice.exe") (Join-Path $Root "voice.exe") -ErrorAction Stop
+        Write-Host "Copied voice.exe -> COPIED_OK" -ForegroundColor Green
+    } catch {
+        Write-Host "voice.exe is currently running (COPY_LOCKED); installer will use target\release\voice.exe." -ForegroundColor DarkYellow
+    }
+}
+
+Write-Host "[2/5] Compiling Inno Setup installer..." -ForegroundColor Yellow
+$iscc = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $iscc) {
+    throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
+}
+
+& $iscc "/DMyAppVersion=$Version" (Join-Path $Root "installer\AtomicVoice.iss")
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+$setupExe = Join-Path $Root "dist\AtomicVoiceSetup.exe"
+if (-not (Test-Path $setupExe)) { throw "Missing $setupExe" }
+
+Write-Host "[3/5] Computing SHA-256 and splitting into 15 MiB chunks..." -ForegroundColor Yellow
+$hash = (Get-FileHash -Algorithm SHA256 -Path $setupExe).Hash.ToLower()
+$fileInfo = Get-Item $setupExe
+$totalSize = [int64]$fileInfo.Length
+
+$chunksDir = Join-Path $Root "cloud\public\chunks"
+if (Test-Path $chunksDir) {
+    Remove-Item -Recurse -Force $chunksDir
+}
+New-Item -ItemType Directory -Path $chunksDir -Force | Out-Null
+
+$chunkSize = 15 * 1024 * 1024
+$buffer = New-Object byte[] $chunkSize
+$chunkNames = New-Object System.Collections.Generic.List[string]
+$fs = [System.IO.File]::OpenRead($setupExe)
+try {
+    $idx = 0
+    while ($true) {
+        $readTotal = 0
+        while ($readTotal -lt $chunkSize) {
+            $n = $fs.Read($buffer, $readTotal, $chunkSize - $readTotal)
+            if ($n -le 0) { break }
+            $readTotal += $n
+        }
+        if ($readTotal -le 0) { break }
+        $partName = ("part{0:D2}" -f $idx)
+        $partPath = Join-Path $chunksDir $partName
+        $outFs = [System.IO.File]::Create($partPath)
+        try {
+            $outFs.Write($buffer, 0, $readTotal)
+        } finally {
+            $outFs.Dispose()
+        }
+        $chunkNames.Add($partName)
+        $idx++
+    }
+} finally {
+    $fs.Dispose()
+}
+
+Write-Host "[4/5] Writing cloud/public/latest.json ($($chunkNames.Count) chunks, $([math]::Round($totalSize / 1MB, 2)) MB)..." -ForegroundColor Yellow
+$manifest = [ordered]@{
+    version = $Version
+    sha256 = $hash
+    size = $totalSize
+    chunks = @($chunkNames)
+    url = "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe"
+    notes = $Notes
+    released_at = (Get-Date).ToUniversalTime().ToString("o")
+}
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $Root "cloud\public\latest.json"), $manifestJson, $utf8NoBom)
+
+Write-Host "[5/5] Deploying to Cloudflare Workers..." -ForegroundColor Yellow
+Push-Location (Join-Path $Root "cloud")
+try {
+    npx wrangler deploy
+    if ($LASTEXITCODE -ne 0) { throw "wrangler deploy failed" }
+} finally {
+    Pop-Location
+}
+
+Write-Host "=== Released Atomic Voice v$Version to https://atomic-voice.quietpost-7k2.workers.dev ===" -ForegroundColor Green

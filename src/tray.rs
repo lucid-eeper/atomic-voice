@@ -5,7 +5,7 @@ use crate::params::Params;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -209,7 +209,10 @@ extern "system" {
     fn DestroyIcon(h_icon: isize) -> i32;
     fn SetWindowLongPtrW(h_wnd: isize, n_index: i32, dw_new_long: isize) -> isize;
     fn GetWindowLongPtrW(h_wnd: isize, n_index: i32) -> isize;
+    fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
 }
+
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
 #[link(name = "shell32")]
 extern "system" {
@@ -309,6 +312,12 @@ fn restore_main_window(ctx: &egui::Context) {
 
 unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
+    let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+    if tb_msg != 0 && msg == tb_msg && !ptr.is_null() {
+        let st = &*ptr;
+        add_tray_icon(hwnd, st.hicon);
+        return 0;
+    }
     if msg == WM_TRAY && !ptr.is_null() {
         let st = &*ptr;
         let ev = (lparam as u32) & 0xFFFF;
@@ -464,18 +473,9 @@ fn run_tray(
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         hwnd_slot.store(hwnd, Ordering::Relaxed);
 
-        let mut nid: NotifyIconDataW = std::mem::zeroed();
-        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
-        nid.h_wnd = hwnd;
-        nid.u_id = 1;
-        nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        nid.u_callback_message = WM_TRAY;
-        nid.h_icon = hicon;
-        let tip = "Atomic Voice — Click to open";
-        for (d, s) in nid.sz_tip.iter_mut().zip(tip.encode_utf16()) {
-            *d = s;
-        }
-        Shell_NotifyIconW(NIM_ADD, &nid);
+        let tb_name = wide_z("TaskbarCreated");
+        TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(tb_name.as_ptr()), Ordering::Relaxed);
+        add_tray_icon(hwnd, hicon);
 
         let mut msg: Msg = std::mem::zeroed();
         while GetMessageW(&mut msg as *mut Msg as *mut c_void, 0, 0, 0) > 0 {
@@ -484,4 +484,19 @@ fn run_tray(
         }
         hwnd_slot.store(0, Ordering::Relaxed);
     }
+}
+
+unsafe fn add_tray_icon(hwnd: isize, hicon: isize) {
+    let mut nid: NotifyIconDataW = std::mem::zeroed();
+    nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+    nid.h_wnd = hwnd;
+    nid.u_id = 1;
+    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.u_callback_message = WM_TRAY;
+    nid.h_icon = hicon;
+    let tip = "Atomic Voice — Click to open";
+    for (d, s) in nid.sz_tip.iter_mut().zip(tip.encode_utf16()) {
+        *d = s;
+    }
+    Shell_NotifyIconW(NIM_ADD, &nid);
 }

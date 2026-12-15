@@ -229,6 +229,9 @@ pub struct VoiceApp {
     // Real-time AI Voice Conversion (RVC on RTX GPU)
     rvc: Arc<crate::rvc::RvcBridge>,
     rvc_models: Vec<crate::rvc::VoiceModelEntry>,
+
+    // Cloud auto-updater
+    updater: crate::updater::Updater,
 }
 
 impl VoiceApp {
@@ -350,6 +353,11 @@ impl VoiceApp {
             scroll_to_active_word: false,
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
+            updater: {
+                let u = crate::updater::Updater::new();
+                u.check_now();
+                u
+            },
         };
         if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
             if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
@@ -1242,6 +1250,12 @@ impl eframe::App for VoiceApp {
         self.is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         self.is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
 
+        if matches!(self.updater.state(), crate::updater::UpdateState::ReadyToRestart(_)) {
+            self.quitting.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
         // Poll non-blocking file picker
         if let Some(rx) = &self.file_pick_rx {
             if let Ok(picked) = rx.try_recv() {
@@ -1630,6 +1644,19 @@ impl eframe::App for VoiceApp {
                             Theme::Light => Theme::Auto,
                             Theme::Auto => Theme::Dark,
                         };
+                    }
+
+                    match self.updater.state() {
+                        crate::updater::UpdateState::Available(m) => {
+                            let lbl = format!("UPDATE v{}", m.version);
+                            if ink_button_w(ui, pal, &lbl, true, true, 92.0, 24.0) {
+                                self.updater.download_and_install(m);
+                            }
+                        }
+                        crate::updater::UpdateState::Downloading(_) => {
+                            let _ = ink_button_w(ui, pal, "UPDATING...", true, false, 88.0, 24.0);
+                        }
+                        _ => {}
                     }
 
                     let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
@@ -3448,6 +3475,41 @@ impl VoiceApp {
                     if let EngineState::Running { info, .. } = &self.state {
                         let out_mode = if info.cable_config.starts_with("exclusive") { "EXCL" } else { "SHARED" };
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
+                            .monospace()
+                            .size(10.5)
+                            .color(pal.muted),
+                    );
+                    if ink_button(ui, pal, "CHECK UPDATES", false, true, 20.0) {
+                        self.updater.check_now();
+                    }
+                    match self.updater.state() {
+                        crate::updater::UpdateState::Checking => {
+                            ui.label(RichText::new("Checking...").monospace().size(10.5).color(pal.amber));
+                        }
+                        crate::updater::UpdateState::UpToDate => {
+                            ui.label(RichText::new("Up to date").monospace().size(10.5).color(pal.ok));
+                        }
+                        crate::updater::UpdateState::Available(m) => {
+                            if ink_button(ui, pal, &format!("INSTALL v{}", m.version), true, true, 20.0) {
+                                self.updater.download_and_install(m);
+                            }
+                        }
+                        crate::updater::UpdateState::Downloading(v) => {
+                            ui.label(RichText::new(format!("Downloading v{v}...")).monospace().size(10.5).color(pal.amber));
+                        }
+                        crate::updater::UpdateState::ReadyToRestart(_) => {
+                            ui.label(RichText::new("Restarting to apply update...").monospace().size(10.5).color(pal.ok));
+                        }
+                        crate::updater::UpdateState::Error(e) => {
+                            ui.label(RichText::new(e).monospace().size(10.0).color(pal.accent));
+                        }
+                        crate::updater::UpdateState::Idle => {}
                     }
                 });
             }
