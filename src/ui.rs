@@ -7,7 +7,7 @@ use crate::dsp::{
     single_band_response_db, SPECTRUM_BINS,
 };
 use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
-use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, EQ_BANDS, MAX_EQ_BANDS};
+use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoicePreset, EQ_BANDS, MAX_EQ_BANDS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
@@ -2130,6 +2130,14 @@ impl VoiceApp {
                 };
                 ("LIMITER", txt, true)
             }
+            BlueprintKind::VoiceFx => {
+                let txt = if !self.s.fx_on {
+                    "OFF".into()
+                } else {
+                    format!("{} · {:+.1}st", VoicePreset::from_u32(self.s.fx_preset).label(), self.s.fx_pitch_st)
+                };
+                ("VOICE FX", txt, self.s.fx_on)
+            }
             BlueprintKind::Output => ("CABLE OUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
             BlueprintKind::Studio => ("STUDIO REC", "Book / Singing".into(), true),
         }
@@ -2567,6 +2575,7 @@ impl VoiceApp {
                     BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
                     BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
                     BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
+                    BlueprintKind::VoiceFx => self.s.fx_on = !self.s.fx_on,
                     BlueprintKind::Output => self.s.muted = !self.s.muted,
                     _ => {}
                 }
@@ -2747,10 +2756,24 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 576.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 654.0, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if ink_button_w(ui, pal, "VOICE FX", self.s.fx_on, true, 74.0, 22.0) {
+                        if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::VoiceFx).map(|n| n.id) {
+                            self.selected_node_id = id;
+                            self.selected_nodes = vec![id];
+                        } else {
+                            let splice_wire = self
+                                .s
+                                .graph_nodes
+                                .iter()
+                                .find(|n| n.kind == BlueprintKind::Output)
+                                .and_then(|out| self.s.graph_wires.iter().find(|w| w.to == out.id).copied());
+                            self.spawn_node(BlueprintKind::VoiceFx, 0.62, 0.88, splice_wire);
+                        }
+                    }
                     if ink_button_w(ui, pal, "-", false, self.graph_zoom > 0.46, 22.0, 22.0) {
                         self.graph_zoom = (self.graph_zoom / 1.06).clamp(0.45, 1.85);
                     }
@@ -2825,6 +2848,7 @@ impl VoiceApp {
                             (BlueprintKind::Eq, "5-Band EQ"),
                             (BlueprintKind::DeEss, "De-Esser"),
                             (BlueprintKind::Comp, "Compressor"),
+                            (BlueprintKind::VoiceFx, "Voice Changer (FX)"),
                             (BlueprintKind::Limiter, "Limiter"),
                             (BlueprintKind::Studio, "Studio Rec"),
                         ] {
@@ -3197,6 +3221,50 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ink_scrub_bar(ui, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", true, w2);
                     ink_scrub_bar(ui, pal, "OUT VOL", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", true, w2);
+                });
+            }
+            BlueprintKind::VoiceFx => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("VOICE FX // CHANGER & CHARACTERS").monospace().strong());
+                    ui.add_space(8.0);
+                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.fx_on);
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let cur_p = VoicePreset::from_u32(self.s.fx_preset);
+                    for preset in VoicePreset::ALL {
+                        let active = if preset == VoicePreset::Off { !self.s.fx_on } else { self.s.fx_on && cur_p == preset };
+                        if ink_button(ui, pal, preset.label(), active, true, 22.0) {
+                            self.s.apply_voice_preset(preset);
+                        }
+                    }
+                });
+                ui.add_space(5.0);
+                let w3 = ((avail_w - 16.0) / 3.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ink_scrub_bar(ui, pal, "PITCH", &mut self.s.fx_pitch_st, -12.0..=12.0, 0.0, " st", self.s.fx_on, w3);
+                    ink_scrub_bar_fmt(ui, pal, "FORMANT", &mut self.s.fx_formant, -1.0..=1.0, 0.0, self.s.fx_on, w3, |v| {
+                        format!("{:+.0}%", v * 100.0)
+                    });
+                    ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.fx_mix, 0.0..=1.0, 1.0, self.s.fx_on, w3, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
+                });
+                ui.add_space(4.0);
+                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
+                ui.horizontal(|ui| {
+                    ink_scrub_bar_fmt(ui, pal, "RASP", &mut self.s.fx_rasp, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
+                    ink_scrub_bar(ui, pal, "ROBOT", &mut self.s.fx_robot_hz, 0.0..=280.0, 0.0, " Hz", self.s.fx_on, w4);
+                    ink_scrub_bar_fmt(ui, pal, "RADIO", &mut self.s.fx_radio, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
+                    ink_scrub_bar_fmt(ui, pal, "REVERB", &mut self.s.fx_reverb, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
                 });
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
@@ -4458,7 +4526,7 @@ fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32
         return pal.border;
     }
     match kind {
-        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => pal.accent,
+        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio | BlueprintKind::VoiceFx => pal.accent,
         BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
         BlueprintKind::Denoise => pal.amber,
         BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter => {

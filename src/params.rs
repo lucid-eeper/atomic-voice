@@ -126,6 +126,7 @@ pub enum StageKind {
     DeEss = 5,
     Comp = 6,
     Limiter = 7,
+    VoiceFx = 8,
 }
 
 impl StageKind {
@@ -138,12 +139,94 @@ impl StageKind {
             5 => Some(StageKind::DeEss),
             6 => Some(StageKind::Comp),
             7 => Some(StageKind::Limiter),
+            8 => Some(StageKind::VoiceFx),
             _ => None,
         }
     }
 }
 
-pub const MAX_CHAIN_STAGES: usize = 8;
+pub const MAX_CHAIN_STAGES: usize = 12;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VoicePreset {
+    Off = 0,
+    Female = 1,
+    Male = 2,
+    Sponge = 3,
+    Crab = 4,
+    Titan = 5,
+    Chipmunk = 6,
+    Robot = 7,
+    Radio = 8,
+    Alien = 9,
+    Cave = 10,
+}
+
+impl VoicePreset {
+    pub const ALL: [VoicePreset; 11] = [
+        VoicePreset::Off,
+        VoicePreset::Female,
+        VoicePreset::Male,
+        VoicePreset::Sponge,
+        VoicePreset::Crab,
+        VoicePreset::Titan,
+        VoicePreset::Chipmunk,
+        VoicePreset::Robot,
+        VoicePreset::Radio,
+        VoicePreset::Alien,
+        VoicePreset::Cave,
+    ];
+
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => VoicePreset::Female,
+            2 => VoicePreset::Male,
+            3 => VoicePreset::Sponge,
+            4 => VoicePreset::Crab,
+            5 => VoicePreset::Titan,
+            6 => VoicePreset::Chipmunk,
+            7 => VoicePreset::Robot,
+            8 => VoicePreset::Radio,
+            9 => VoicePreset::Alien,
+            10 => VoicePreset::Cave,
+            _ => VoicePreset::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VoicePreset::Off => "OFF",
+            VoicePreset::Female => "FEMALE",
+            VoicePreset::Male => "MALE",
+            VoicePreset::Sponge => "SPONGE",
+            VoicePreset::Crab => "CRAB",
+            VoicePreset::Titan => "TITAN",
+            VoicePreset::Chipmunk => "CHIPMUNK",
+            VoicePreset::Robot => "ROBOT",
+            VoicePreset::Radio => "RADIO",
+            VoicePreset::Alien => "ALIEN",
+            VoicePreset::Cave => "CAVE",
+        }
+    }
+
+    /// Returns `(pitch_st, formant, rasp, robot_hz, radio, reverb, mix)`.
+    pub fn defaults(self) -> (f32, f32, f32, f32, f32, f32, f32) {
+        match self {
+            VoicePreset::Off => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+            VoicePreset::Female => (4.5, 0.75, 0.0, 0.0, 0.0, 0.0, 1.0),
+            VoicePreset::Male => (-4.0, -0.70, 0.0, 0.0, 0.0, 0.0, 1.0),
+            VoicePreset::Sponge => (6.5, 0.95, 0.15, 16.0, 0.0, 0.0, 1.0),
+            VoicePreset::Crab => (-2.5, -0.65, 0.72, 0.0, 0.15, 0.0, 1.0),
+            VoicePreset::Titan => (-7.5, -1.0, 0.35, 0.0, 0.0, 0.32, 1.0),
+            VoicePreset::Chipmunk => (10.0, 0.95, 0.0, 0.0, 0.0, 0.0, 1.0),
+            VoicePreset::Robot => (0.0, 0.15, 0.10, 115.0, 0.25, 0.15, 1.0),
+            VoicePreset::Radio => (0.0, 0.30, 0.25, 0.0, 1.0, 0.0, 1.0),
+            VoicePreset::Alien => (3.0, 0.40, 0.0, 28.0, 0.0, 0.42, 1.0),
+            VoicePreset::Cave => (-1.5, -0.30, 0.0, 0.0, 0.0, 0.75, 1.0),
+        }
+    }
+}
 
 /// Number of default EQ bands and their fixed centre frequencies.
 pub const EQ_BANDS: usize = 5;
@@ -272,6 +355,15 @@ pub struct Params {
 
     pub chain_order: [AtomicU32; MAX_CHAIN_STAGES],
     pub chain_len: AtomicU32,
+
+    pub fx_on: AtomicBool,
+    pub fx_pitch_st: AtomicF32,
+    pub fx_formant: AtomicF32,
+    pub fx_rasp: AtomicF32,
+    pub fx_robot_hz: AtomicF32,
+    pub fx_radio: AtomicF32,
+    pub fx_reverb: AtomicF32,
+    pub fx_mix: AtomicF32,
 }
 
 impl Default for Params {
@@ -336,8 +428,20 @@ impl Default for Params {
                 AtomicU32::new(StageKind::Comp as u32),
                 AtomicU32::new(StageKind::Limiter as u32),
                 AtomicU32::new(0),
+                AtomicU32::new(0),
+                AtomicU32::new(0),
+                AtomicU32::new(0),
+                AtomicU32::new(0),
             ],
             chain_len: AtomicU32::new(7),
+            fx_on: AtomicBool::new(false),
+            fx_pitch_st: AtomicF32::zero(),
+            fx_formant: AtomicF32::zero(),
+            fx_rasp: AtomicF32::zero(),
+            fx_robot_hz: AtomicF32::zero(),
+            fx_radio: AtomicF32::zero(),
+            fx_reverb: AtomicF32::zero(),
+            fx_mix: AtomicF32::new(1.0),
         };
         p
     }

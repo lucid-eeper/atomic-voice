@@ -1,7 +1,7 @@
 //! Everything the app remembers between runs.
 
 use crate::engine::InputMode;
-use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, StageKind, EQ_BANDS, EQ_FREQS, EQ_Q, MAX_CHAIN_STAGES};
+use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, StageKind, VoicePreset, EQ_BANDS, EQ_FREQS, EQ_Q, MAX_CHAIN_STAGES};
 use crate::record::RecFormat;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -16,6 +16,7 @@ pub enum BlueprintKind {
     DeEss,
     Comp,
     Limiter,
+    VoiceFx,
     Output,
     Studio,
 }
@@ -30,6 +31,7 @@ impl BlueprintKind {
             BlueprintKind::DeEss => Some(StageKind::DeEss),
             BlueprintKind::Comp => Some(StageKind::Comp),
             BlueprintKind::Limiter => Some(StageKind::Limiter),
+            BlueprintKind::VoiceFx => Some(StageKind::VoiceFx),
             BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => None,
         }
     }
@@ -146,6 +148,16 @@ pub struct Settings {
     pub patch_inspector_h: f32,
     pub patch_presets_w: f32,
     pub studio_split_ratio: f32,
+
+    pub fx_on: bool,
+    pub fx_preset: u32,
+    pub fx_pitch_st: f32,
+    pub fx_formant: f32,
+    pub fx_rasp: f32,
+    pub fx_robot_hz: f32,
+    pub fx_radio: f32,
+    pub fx_reverb: f32,
+    pub fx_mix: f32,
 }
 
 impl Default for Settings {
@@ -225,6 +237,15 @@ impl Settings {
             patch_inspector_h: 204.0,
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
+            fx_on: r(&p.fx_on),
+            fx_preset: 0,
+            fx_pitch_st: p.fx_pitch_st.get(),
+            fx_formant: p.fx_formant.get(),
+            fx_rasp: p.fx_rasp.get(),
+            fx_robot_hz: p.fx_robot_hz.get(),
+            fx_radio: p.fx_radio.get(),
+            fx_reverb: p.fx_reverb.get(),
+            fx_mix: p.fx_mix.get(),
         }
     }
 
@@ -347,7 +368,28 @@ impl Settings {
         w(&p.monitor_on, self.monitor_on);
         p.monitor_gain_db.set(self.monitor_gain_db);
         w(&p.monitor_processed, self.monitor_processed);
+        w(&p.fx_on, self.fx_on);
+        p.fx_pitch_st.set(self.fx_pitch_st.clamp(-12.0, 12.0));
+        p.fx_formant.set(self.fx_formant.clamp(-1.0, 1.0));
+        p.fx_rasp.set(self.fx_rasp.clamp(0.0, 1.0));
+        p.fx_robot_hz.set(self.fx_robot_hz.clamp(0.0, 280.0));
+        p.fx_radio.set(self.fx_radio.clamp(0.0, 1.0));
+        p.fx_reverb.set(self.fx_reverb.clamp(0.0, 1.0));
+        p.fx_mix.set(self.fx_mix.clamp(0.0, 1.0));
         p.set_chain(&self.active_chain());
+    }
+
+    pub fn apply_voice_preset(&mut self, preset: VoicePreset) {
+        let (pitch_st, formant, rasp, robot_hz, radio, reverb, mix) = preset.defaults();
+        self.fx_preset = preset as u32;
+        self.fx_on = preset != VoicePreset::Off;
+        self.fx_pitch_st = pitch_st;
+        self.fx_formant = formant;
+        self.fx_rasp = rasp;
+        self.fx_robot_hz = robot_hz;
+        self.fx_radio = radio;
+        self.fx_reverb = reverb;
+        self.fx_mix = mix;
     }
 
     /// Load a tone preset, keeping devices, theme and noise mode choices.

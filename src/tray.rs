@@ -56,9 +56,7 @@ impl Drop for SystemTray {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
         }
-        if let Some(h) = self.thread.take() {
-            let _ = h.join();
-        }
+        let _ = self.thread.take();
     }
 }
 
@@ -379,6 +377,11 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         }
                         st.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         st.ctx.request_repaint();
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        std::thread::spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            std::process::exit(0);
+                        });
                     }
                     _ => {}
                 }

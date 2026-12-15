@@ -702,6 +702,186 @@ impl Limiter {
 }
 
 // ---------------------------------------------------------------------------
+// Real-time Voice Changer: dual-head pitch shifter, formant shaper, rasp,
+// ring-mod/cartoon vibrato, radio filter, and mini-reverb (zero allocations).
+// ---------------------------------------------------------------------------
+
+const PITCH_RING_LEN: usize = 4096;
+const PITCH_RING_MASK: usize = PITCH_RING_LEN - 1;
+const PITCH_WINDOW: f32 = 1024.0;
+const REVERB_C1_LEN: usize = 1481;
+const REVERB_C2_LEN: usize = 2113;
+
+pub struct VoiceChanger {
+    sr: f32,
+    on: bool,
+    pitch_st: f32,
+    formant: f32,
+    rasp: f32,
+    robot_hz: f32,
+    radio: f32,
+    reverb: f32,
+    mix: f32,
+    ring: [f32; PITCH_RING_LEN],
+    w_pos: usize,
+    phase: f32,
+    rasp_phase: f32,
+    robot_phase: f32,
+    cached_formant: f32,
+    fmt_low: Biquad,
+    fmt_mid: Biquad,
+    fmt_high: Biquad,
+    radio_hp: Biquad,
+    radio_lp: Biquad,
+    comb1: [f32; REVERB_C1_LEN],
+    comb1_pos: usize,
+    comb1_lp: f32,
+    comb2: [f32; REVERB_C2_LEN],
+    comb2_pos: usize,
+    comb2_lp: f32,
+}
+
+impl VoiceChanger {
+    pub fn new(sr: f32) -> Self {
+        let mut radio_hp = Biquad::passthrough();
+        let mut radio_lp = Biquad::passthrough();
+        radio_hp.set(FilterKind::HighPass, sr, 340.0, 0.707, 0.0);
+        radio_lp.set(FilterKind::LowPass, sr, 3100.0, 0.707, 0.0);
+        VoiceChanger {
+            sr: sr.max(8000.0),
+            on: false,
+            pitch_st: 0.0,
+            formant: 0.0,
+            rasp: 0.0,
+            robot_hz: 0.0,
+            radio: 0.0,
+            reverb: 0.0,
+            mix: 1.0,
+            ring: [0.0; PITCH_RING_LEN],
+            w_pos: 0,
+            phase: 0.0,
+            rasp_phase: 0.0,
+            robot_phase: 0.0,
+            cached_formant: f32::NAN,
+            fmt_low: Biquad::passthrough(),
+            fmt_mid: Biquad::passthrough(),
+            fmt_high: Biquad::passthrough(),
+            radio_hp,
+            radio_lp,
+            comb1: [0.0; REVERB_C1_LEN],
+            comb1_pos: 0,
+            comb1_lp: 0.0,
+            comb2: [0.0; REVERB_C2_LEN],
+            comb2_pos: 0,
+            comb2_lp: 0.0,
+        }
+    }
+
+    pub fn update(&mut self, p: &Params) {
+        self.on = p.fx_on.load(Ordering::Relaxed);
+        self.pitch_st = p.fx_pitch_st.get().clamp(-12.0, 12.0);
+        self.formant = p.fx_formant.get().clamp(-1.0, 1.0);
+        self.rasp = p.fx_rasp.get().clamp(0.0, 1.0);
+        self.robot_hz = p.fx_robot_hz.get().clamp(0.0, 280.0);
+        self.radio = p.fx_radio.get().clamp(0.0, 1.0);
+        self.reverb = p.fx_reverb.get().clamp(0.0, 1.0);
+        self.mix = p.fx_mix.get().clamp(0.0, 1.0);
+
+        if (self.formant - self.cached_formant).abs() > 1e-4 {
+            self.cached_formant = self.formant;
+            let f = self.formant;
+            if f >= 0.0 {
+                self.fmt_low.set(FilterKind::LowShelf, self.sr, 150.0, 0.7, -8.0 * f);
+                self.fmt_mid.set(FilterKind::Peak, self.sr, 1800.0, 1.1, 6.0 * f);
+                self.fmt_high.set(FilterKind::HighShelf, self.sr, 3600.0, 0.7, 7.0 * f);
+            } else {
+                let d = -f;
+                self.fmt_low.set(FilterKind::LowShelf, self.sr, 150.0, 0.7, 9.0 * d);
+                self.fmt_mid.set(FilterKind::Peak, self.sr, 950.0, 0.9, -4.5 * d);
+                self.fmt_high.set(FilterKind::HighShelf, self.sr, 3600.0, 0.7, -6.0 * d);
+            }
+        }
+    }
+
+    #[inline]
+    fn read_frac(&self, delay: f32) -> f32 {
+        let d = delay.clamp(0.0, (PITCH_RING_LEN - 2) as f32);
+        let idx0 = self.w_pos.wrapping_sub(d.floor() as usize) & PITCH_RING_MASK;
+        let idx1 = idx0.wrapping_sub(1) & PITCH_RING_MASK;
+        let frac = d - d.floor();
+        self.ring[idx0] * (1.0 - frac) + self.ring[idx1] * frac
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        if !self.on {
+            return x;
+        }
+        self.ring[self.w_pos] = x;
+
+        let mut y = if self.pitch_st.abs() >= 0.05 {
+            let ratio = 2.0_f32.powf(self.pitch_st / 12.0);
+            let rate = (1.0 - ratio) / PITCH_WINDOW;
+            self.phase = (self.phase + rate).rem_euclid(1.0);
+            let p0 = self.phase;
+            let p1 = (p0 + 0.5).fract();
+            let w0 = 0.5 - 0.5 * (2.0 * PI * p0).cos();
+            let w1 = 0.5 - 0.5 * (2.0 * PI * p1).cos();
+            let s0 = self.read_frac(1.0 + p0 * PITCH_WINDOW);
+            let s1 = self.read_frac(1.0 + p1 * PITCH_WINDOW);
+            s0 * w0 + s1 * w1
+        } else {
+            x
+        };
+        self.w_pos = (self.w_pos + 1) & PITCH_RING_MASK;
+
+        if self.formant.abs() >= 0.02 {
+            y = self.fmt_low.process(y);
+            y = self.fmt_mid.process(y);
+            y = self.fmt_high.process(y);
+        }
+
+        if self.rasp > 0.01 {
+            self.rasp_phase = (self.rasp_phase + 36.0 / self.sr).fract();
+            let grit = 0.78 + 0.22 * (2.0 * PI * self.rasp_phase).sin();
+            let drive = 1.0 + 3.0 * self.rasp;
+            let sat = (y * grit * drive).tanh() / drive.sqrt();
+            y = y * (1.0 - self.rasp) + sat * self.rasp;
+        }
+
+        if self.robot_hz >= 1.0 {
+            self.robot_phase = (self.robot_phase + self.robot_hz / self.sr).fract();
+            let carrier = (2.0 * PI * self.robot_phase).sin();
+            if self.robot_hz >= 40.0 {
+                y = y * 0.25 + (y * carrier) * 1.15;
+            } else {
+                y *= 0.72 + 0.28 * carrier;
+            }
+        }
+
+        if self.radio > 0.01 {
+            let r_bp = self.radio_lp.process(self.radio_hp.process(y));
+            let r_sat = (r_bp * 2.2).tanh() * 0.85;
+            y = y * (1.0 - self.radio) + r_sat * self.radio;
+        }
+
+        if self.reverb > 0.01 {
+            let c1 = self.comb1[self.comb1_pos];
+            let c2 = self.comb2[self.comb2_pos];
+            self.comb1_lp = self.comb1_lp * 0.45 + c1 * 0.55;
+            self.comb2_lp = self.comb2_lp * 0.45 + c2 * 0.55;
+            self.comb1[self.comb1_pos] = y + self.comb1_lp * 0.52;
+            self.comb2[self.comb2_pos] = y + self.comb2_lp * 0.48;
+            self.comb1_pos = (self.comb1_pos + 1) % REVERB_C1_LEN;
+            self.comb2_pos = (self.comb2_pos + 1) % REVERB_C2_LEN;
+            y += (c1 + c2) * 0.35 * self.reverb;
+        }
+
+        (x * (1.0 - self.mix) + y * self.mix).clamp(-1.0, 1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The post-noise-suppression chain: hpf / gate / EQ / de-esser / compressor / limiter.
 // Also used (as a separate instance) for the headphone monitor path.
 // ---------------------------------------------------------------------------
@@ -713,6 +893,7 @@ pub struct ToneChain {
     pub deesser: DeEsser,
     pub comp: Compressor,
     pub limiter: Limiter,
+    pub voice_fx: VoiceChanger,
     use_gate: bool,
 }
 
@@ -727,6 +908,7 @@ impl ToneChain {
             deesser: DeEsser::new(sr),
             comp: Compressor::new(sr),
             limiter,
+            voice_fx: VoiceChanger::new(sr),
             use_gate,
         }
     }
@@ -738,6 +920,7 @@ impl ToneChain {
         self.deesser.update(p);
         self.comp.update(p);
         self.limiter.update(p);
+        self.voice_fx.update(p);
     }
 
     #[inline]
@@ -756,6 +939,7 @@ impl ToneChain {
             StageKind::DeEss => self.deesser.process(x),
             StageKind::Comp => self.comp.process(x),
             StageKind::Limiter => self.limiter.process(x),
+            StageKind::VoiceFx => self.voice_fx.process(x),
         }
     }
 
@@ -1256,5 +1440,34 @@ mod tests {
             (800.0..=1250.0).contains(&peak_hz),
             "expected peak near 1000 Hz, got {peak_hz} Hz (bin {peak_bin})"
         );
+    }
+
+    #[test]
+    fn voice_changer_passthrough_and_presets_work() {
+        let p = Params::default();
+        let mut vc = VoiceChanger::new(48_000.0);
+        vc.update(&p);
+        assert_eq!(vc.process(0.42), 0.42);
+
+        for preset in [crate::params::VoicePreset::Female, crate::params::VoicePreset::Titan, crate::params::VoicePreset::Robot] {
+            let (pitch, fmt, rasp, rob, rad, rev, mix) = preset.defaults();
+            p.fx_on.store(true, Ordering::Relaxed);
+            p.fx_pitch_st.set(pitch);
+            p.fx_formant.set(fmt);
+            p.fx_rasp.set(rasp);
+            p.fx_robot_hz.set(rob);
+            p.fx_radio.set(rad);
+            p.fx_reverb.set(rev);
+            p.fx_mix.set(mix);
+            vc.update(&p);
+            let mut energy = 0.0f32;
+            for i in 0..4800 {
+                let s = 0.25 * (2.0 * PI * 180.0 * i as f32 / 48_000.0).sin();
+                let y = vc.process(s);
+                assert!(y.is_finite());
+                energy += y * y;
+            }
+            assert!(energy > 1.0, "preset {:?} produced silent output", preset);
+        }
     }
 }
