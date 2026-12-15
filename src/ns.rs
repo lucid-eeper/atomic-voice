@@ -62,18 +62,26 @@ impl Dfn {
     }
 }
 
+enum ActiveModel {
+    None,
+    Fast(Dfn),
+    Best(Dfn),
+    #[cfg(windows)]
+    Rtx(crate::nvafx::NvDenoiser),
+    #[cfg(windows)]
+    RtxDereverbDenoise(crate::nvafx::NvDenoiser),
+    #[cfg(windows)]
+    RtxDereverb(crate::nvafx::NvDenoiser),
+}
+
 pub struct Suppressor {
-    rnnoise: Box<DenoiseState<'static>>,
+    with_dfn: bool,
+    rtx_available: bool,
+    rnnoise: Option<Box<DenoiseState<'static>>>,
     rnn_in: [f32; FRAME],
     rnn_out: [f32; FRAME],
-    fast: Option<Dfn>,
-    best: Option<Dfn>,
-    #[cfg(windows)]
-    rtx: Option<crate::nvafx::NvDenoiser>,
-    #[cfg(windows)]
-    rtx_dereverb_denoise: Option<crate::nvafx::NvDenoiser>,
-    #[cfg(windows)]
-    rtx_dereverb: Option<crate::nvafx::NvDenoiser>,
+    active: ActiveModel,
+    off_frames: u32,
     guard_gain: f32,
     hold_frames: u32,
     speech_streak: u32,
@@ -82,70 +90,114 @@ pub struct Suppressor {
 }
 
 impl Suppressor {
-    /// Load every engine up front so switching between them is instant.
+    /// Load only the active engine up front so RAM/VRAM stays minimal; other modes load lazily on switch.
     /// `with_dfn = false` skips DeepFilterNet & RTX (faster start-up, Light/Off only).
-    pub fn new(with_dfn: bool, atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) -> Result<Self> {
-        let (fast, best) = if with_dfn {
-            (
-                Some(Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta)?),
-                Some(Dfn::load(DFN3_MODEL, atten_lim_db, pf_beta)?),
-            )
-        } else {
-            (None, None)
-        };
+    pub fn new(
+        with_dfn: bool,
+        initial_mode: NsMode,
+        atten_lim_db: f32,
+        pf_beta: f32,
+        rtx_intensity: f32,
+    ) -> Result<Self> {
         #[cfg(windows)]
-        let (rtx, rtx_dereverb_denoise, rtx_dereverb) = if with_dfn {
-            (
-                crate::nvafx::NvDenoiser::try_load(rtx_intensity).ok(),
-                crate::nvafx::NvDenoiser::try_load_dereverb_denoiser(rtx_intensity).ok(),
-                crate::nvafx::NvDenoiser::try_load_dereverb(rtx_intensity).ok(),
-            )
-        } else {
-            (None, None, None)
-        };
+        let rtx_available = with_dfn && crate::nvafx::NvDenoiser::is_available();
         #[cfg(not(windows))]
-        let _ = rtx_intensity;
-        Ok(Suppressor {
-            rnnoise: DenoiseState::new(),
+        let rtx_available = false;
+
+        let mut sup = Suppressor {
+            with_dfn,
+            rtx_available,
+            rnnoise: None,
             rnn_in: [0.0; FRAME],
             rnn_out: [0.0; FRAME],
-            fast,
-            best,
-            #[cfg(windows)]
-            rtx,
-            #[cfg(windows)]
-            rtx_dereverb_denoise,
-            #[cfg(windows)]
-            rtx_dereverb,
+            active: ActiveModel::None,
+            off_frames: 0,
             guard_gain: 1.0,
             hold_frames: 0,
             speech_streak: 0,
             last_vad: 0.0,
             last_guard_gain: 1.0,
-        })
+        };
+        if initial_mode != NsMode::Off {
+            sup.ensure_active(initial_mode, atten_lim_db, pf_beta, rtx_intensity);
+        }
+        Ok(sup)
     }
 
     pub fn has_dfn(&self) -> bool {
-        self.fast.is_some() && self.best.is_some()
+        self.with_dfn
     }
 
     pub fn has_rtx(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.rtx.is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            false
+        self.rtx_available
+    }
+
+    /// Algorithmic delay of each DFN model in frames (look-ahead only).
+    pub fn dfn_lookahead_frames(&self) -> (usize, usize) {
+        if self.with_dfn {
+            (0, 2)
+        } else {
+            (0, 0)
         }
     }
 
-    /// Measured algorithmic delay of each DFN model in frames (look-ahead only).
-    pub fn dfn_lookahead_frames(&self) -> (usize, usize) {
-        (
-            self.fast.as_ref().map(|d| d.model.lookahead).unwrap_or(0),
-            self.best.as_ref().map(|d| d.model.lookahead).unwrap_or(0),
-        )
+    fn ensure_active(&mut self, mode: NsMode, atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) {
+        let already_matches = match (&self.active, mode) {
+            (ActiveModel::Fast(_), NsMode::Fast) => true,
+            (ActiveModel::Best(_), NsMode::Best) => true,
+            #[cfg(windows)]
+            (ActiveModel::Rtx(_), NsMode::NvidiaRtx) => true,
+            #[cfg(windows)]
+            (ActiveModel::RtxDereverbDenoise(_), NsMode::NvidiaRtxDereverb) => true,
+            #[cfg(windows)]
+            (ActiveModel::RtxDereverb(_), NsMode::NvidiaDereverb) => true,
+            (_, NsMode::Off | NsMode::Light) => return,
+            _ => false,
+        };
+        if already_matches {
+            return;
+        }
+        // Drop previous model first to free its RAM/VRAM before allocating the next one.
+        self.active = ActiveModel::None;
+        match mode {
+            NsMode::Fast if self.with_dfn => {
+                if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
+                    self.active = ActiveModel::Fast(d);
+                }
+            }
+            NsMode::Best if self.with_dfn => {
+                if let Ok(d) = Dfn::load(DFN3_MODEL, atten_lim_db, pf_beta) {
+                    self.active = ActiveModel::Best(d);
+                }
+            }
+            #[cfg(windows)]
+            NsMode::NvidiaRtx if self.with_dfn => {
+                if let Ok(r) = crate::nvafx::NvDenoiser::try_load(rtx_intensity) {
+                    self.active = ActiveModel::Rtx(r);
+                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
+                    self.active = ActiveModel::Fast(d);
+                }
+            }
+            #[cfg(windows)]
+            NsMode::NvidiaRtxDereverb if self.with_dfn => {
+                if let Ok(r) = crate::nvafx::NvDenoiser::try_load_dereverb_denoiser(rtx_intensity) {
+                    self.active = ActiveModel::RtxDereverbDenoise(r);
+                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
+                    self.active = ActiveModel::Fast(d);
+                }
+            }
+            #[cfg(windows)]
+            NsMode::NvidiaDereverb if self.with_dfn => {
+                if let Ok(r) = crate::nvafx::NvDenoiser::try_load_dereverb(rtx_intensity) {
+                    self.active = ActiveModel::RtxDereverb(r);
+                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
+                    self.active = ActiveModel::Fast(d);
+                }
+            }
+            _ => {
+                let _ = rtx_intensity;
+            }
+        }
     }
 
     /// Process exactly one 480-sample frame. `Off` copies the input.
@@ -169,8 +221,15 @@ impl Suppressor {
             self.speech_streak = 0;
             self.last_vad = 1.0;
             self.last_guard_gain = 1.0;
+            self.off_frames = self.off_frames.saturating_add(1);
+            if self.off_frames == 500 {
+                self.active = ActiveModel::None;
+                self.rnnoise = None;
+            }
             return (1.0, 1.0);
         }
+        self.off_frames = 0;
+        self.ensure_active(mode, atten_lim_db, pf_beta, rtx_intensity);
 
         let mut peak = 0.0f32;
         let mut sum_sq = 0.0f32;
@@ -188,8 +247,8 @@ impl Suppressor {
             for (d, s) in self.rnn_in.iter_mut().zip(input) {
                 *d = s * 32768.0;
             }
-            self.rnnoise
-                .process_frame(&mut self.rnn_out, &self.rnn_in)
+            let rnn = self.rnnoise.get_or_insert_with(DenoiseState::new);
+            rnn.process_frame(&mut self.rnn_out, &self.rnn_in)
                 .clamp(0.0, 1.0)
         } else {
             0.0
@@ -203,27 +262,12 @@ impl Suppressor {
                 }
                 rnn_vad
             }
-            NsMode::Fast => {
-                let dfn_lsnr = match self.fast.as_mut() {
-                    Some(d) => d.process(input, output, atten_lim_db, pf_beta),
-                    None => {
-                        output.copy_from_slice(input);
-                        None
+            NsMode::Fast | NsMode::Best => {
+                let dfn_lsnr = match &mut self.active {
+                    ActiveModel::Fast(d) | ActiveModel::Best(d) => {
+                        d.process(input, output, atten_lim_db, pf_beta)
                     }
-                };
-                let lsnr_p = dfn_lsnr
-                    .map(|l| ((l + 8.0) / 16.0).clamp(0.0, 1.0))
-                    .unwrap_or(rnn_vad);
-                if guard > 0.01 {
-                    (0.72 * rnn_vad + 0.28 * lsnr_p).clamp(0.0, 1.0)
-                } else {
-                    lsnr_p
-                }
-            }
-            NsMode::Best => {
-                let dfn_lsnr = match self.best.as_mut() {
-                    Some(d) => d.process(input, output, atten_lim_db, pf_beta),
-                    None => {
+                    _ => {
                         output.copy_from_slice(input);
                         None
                     }
@@ -239,14 +283,12 @@ impl Suppressor {
             }
             NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => {
                 #[cfg(windows)]
-                let rtx_opt = match mode {
-                    NsMode::NvidiaRtx => self.rtx.as_mut(),
-                    NsMode::NvidiaRtxDereverb => self.rtx_dereverb_denoise.as_mut(),
-                    NsMode::NvidiaDereverb => self.rtx_dereverb.as_mut(),
-                    _ => None,
+                let rtx_ok = match &mut self.active {
+                    ActiveModel::Rtx(r)
+                    | ActiveModel::RtxDereverbDenoise(r)
+                    | ActiveModel::RtxDereverb(r) => r.process(input, output, rtx_intensity),
+                    _ => false,
                 };
-                #[cfg(windows)]
-                let rtx_ok = rtx_opt.is_some_and(|r| r.process(input, output, rtx_intensity));
                 #[cfg(not(windows))]
                 let rtx_ok = {
                     let _ = rtx_intensity;
@@ -254,7 +296,7 @@ impl Suppressor {
                 };
                 if rtx_ok {
                     if guard > 0.01 { rnn_vad } else { 1.0 }
-                } else if let Some(d) = self.fast.as_mut() {
+                } else if let ActiveModel::Fast(d) = &mut self.active {
                     let dfn_lsnr = d.process(input, output, atten_lim_db, pf_beta);
                     let lsnr_p = dfn_lsnr
                         .map(|l| ((l + 8.0) / 16.0).clamp(0.0, 1.0))
@@ -329,7 +371,7 @@ mod tests {
 
     #[test]
     fn keyboard_shield_attenuates_impulsive_click_and_off_is_passthrough() {
-        let mut ns = Suppressor::new(false, 100.0, 0.02, 0.9).expect("rnnoise init");
+        let mut ns = Suppressor::new(false, NsMode::Off, 100.0, 0.02, 0.9).expect("rnnoise init");
         let mut click = [0.0f32; FRAME];
         // Sharp 2 ms mechanical keyboard click transient in the middle of the frame.
         for i in 120..216 {

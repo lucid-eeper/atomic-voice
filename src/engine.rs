@@ -275,6 +275,7 @@ impl Engine {
                     // The models are not Send, so they are created on the thread that uses them.
                     let ns = match Suppressor::new(
                         with_dfn,
+                        params.ns_mode(),
                         params.ns_atten_lim_db.get(),
                         params.ns_post_filter.get(),
                         params.ns_rtx_intensity.get(),
@@ -708,11 +709,15 @@ fn processing_thread(
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
         let p = &*params;
+        let ui_visible = p.ui_visible.load(Ordering::Relaxed);
+        let stt_active = p.stt_active.load(Ordering::Relaxed);
         tone.update(p);
-        viz_hpf.update(p);
-        viz_lpf.update(p);
-        viz_eq.update(p);
-        viz_deess.update(p);
+        if ui_visible {
+            viz_hpf.update(p);
+            viz_lpf.update(p);
+            viz_eq.update(p);
+            viz_deess.update(p);
+        }
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
         let hpf_in_eq = !active_stages.contains(&Some(StageKind::Hpf));
@@ -786,29 +791,31 @@ fn processing_thread(
                     stats.kb_guard_gain.set(kb_g);
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
-                        let mut post_spec = pre_spec;
-                        for st in active_stages.iter().flatten() {
-                            match st {
-                                StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                StageKind::Eq => {
-                                    if hpf_in_eq {
-                                        post_spec = viz_hpf.process(post_spec);
+                        if ui_visible {
+                            let mut post_spec = pre_spec;
+                            for st in active_stages.iter().flatten() {
+                                match st {
+                                    StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
+                                    StageKind::Eq => {
+                                        if hpf_in_eq {
+                                            post_spec = viz_hpf.process(post_spec);
+                                        }
+                                        post_spec = viz_lpf.process(post_spec);
+                                        post_spec = viz_eq.process(post_spec);
                                     }
-                                    post_spec = viz_lpf.process(post_spec);
-                                    post_spec = viz_eq.process(post_spec);
+                                    StageKind::DeEss => post_spec = viz_deess.process(post_spec),
+                                    _ => {}
                                 }
-                                StageKind::DeEss => post_spec = viz_deess.process(post_spec),
-                                _ => {}
                             }
-                        }
-                        if spec_pre_ana.push_sample(pre_spec) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                            if spec_pre_ana.push_sample(pre_spec) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                                }
                             }
-                        }
-                        if spec_post_ana.push_sample(post_spec) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            if spec_post_ana.push_sample(post_spec) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                                }
                             }
                         }
 
@@ -834,29 +841,31 @@ fn processing_thread(
                 if !bypass {
                     for s in frame_out[..n].iter_mut() {
                         let pre_spec = *s;
-                        let mut post_spec = pre_spec;
-                        for st in active_stages.iter().flatten() {
-                            match st {
-                                StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                StageKind::Eq => {
-                                    if hpf_in_eq {
-                                        post_spec = viz_hpf.process(post_spec);
+                        if ui_visible {
+                            let mut post_spec = pre_spec;
+                            for st in active_stages.iter().flatten() {
+                                match st {
+                                    StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
+                                    StageKind::Eq => {
+                                        if hpf_in_eq {
+                                            post_spec = viz_hpf.process(post_spec);
+                                        }
+                                        post_spec = viz_lpf.process(post_spec);
+                                        post_spec = viz_eq.process(post_spec);
                                     }
-                                    post_spec = viz_lpf.process(post_spec);
-                                    post_spec = viz_eq.process(post_spec);
+                                    StageKind::DeEss => post_spec = viz_deess.process(post_spec),
+                                    _ => {}
                                 }
-                                StageKind::DeEss => post_spec = viz_deess.process(post_spec),
-                                _ => {}
                             }
-                        }
-                        if spec_pre_ana.push_sample(pre_spec) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                            if spec_pre_ana.push_sample(pre_spec) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                                }
                             }
-                        }
-                        if spec_post_ana.push_sample(post_spec) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            if spec_post_ana.push_sample(post_spec) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                                }
                             }
                         }
 
@@ -875,15 +884,17 @@ fn processing_thread(
                         }
                     }
                 } else {
-                    for &s in &frame_out[..n] {
-                        if spec_pre_ana.push_sample(s) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                    if ui_visible {
+                        for &s in &frame_out[..n] {
+                            if spec_pre_ana.push_sample(s) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
+                                }
                             }
-                        }
-                        if spec_post_ana.push_sample(s) {
-                            for b in 0..SPECTRUM_BINS {
-                                peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                            if spec_post_ana.push_sample(s) {
+                                for b in 0..SPECTRUM_BINS {
+                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
+                                }
                             }
                         }
                     }
@@ -900,17 +911,19 @@ fn processing_thread(
                 *s = out_s;
                 let _ = tx.push(out_s);
                 rec.push(out_s);
-                if let Some(stx) = &speech_tx {
-                    decim_buf[decim_i] = out_s;
-                    decim_i += 1;
-                    if decim_i >= 3 {
-                        decim_i = 0;
-                        let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                        pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
-                        pcm_i += 1;
-                        if pcm_i >= 480 {
-                            pcm_i = 0;
-                            let _ = stx.try_send(pcm_chunk);
+                if stt_active {
+                    if let Some(stx) = &speech_tx {
+                        decim_buf[decim_i] = out_s;
+                        decim_i += 1;
+                        if decim_i >= 3 {
+                            decim_i = 0;
+                            let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
+                            pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                            pcm_i += 1;
+                            if pcm_i >= 480 {
+                                pcm_i = 0;
+                                let _ = stx.try_send(pcm_chunk);
+                            }
                         }
                     }
                 }

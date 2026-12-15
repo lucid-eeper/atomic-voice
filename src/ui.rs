@@ -219,6 +219,7 @@ pub struct VoiceApp {
     quitting: Arc<AtomicBool>,
     tray_was_maximized: bool,
     tray_was_fullscreen: bool,
+    hidden_to_tray: bool,
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
@@ -352,6 +353,7 @@ impl VoiceApp {
             quitting,
             tray_was_maximized: false,
             tray_was_fullscreen: false,
+            hidden_to_tray: false,
             speech,
             reader_doc,
             reader_follower,
@@ -1300,6 +1302,21 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: 
 // Main App Shell
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(h_process: isize, min_size: usize, max_size: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_working_set() {}
+
 impl eframe::App for VoiceApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.s.reader_word_idx = self.reader_follower.cursor;
@@ -1317,6 +1334,7 @@ impl eframe::App for VoiceApp {
         for cmd in self.tray.poll() {
             match cmd {
                 crate::tray::TrayCmd::Show => {
+                    self.hidden_to_tray = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     if self.tray_was_fullscreen {
@@ -1332,6 +1350,7 @@ impl eframe::App for VoiceApp {
                     self.s.monitor_on = self.params.monitor_on.load(Ordering::Relaxed);
                 }
                 crate::tray::TrayCmd::CheckUpdates => {
+                    self.hidden_to_tray = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.updater.check_now();
@@ -1346,8 +1365,23 @@ impl eframe::App for VoiceApp {
         if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
             self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
             self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
+            self.hidden_to_tray = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            trim_working_set();
+        }
+
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let ui_active = !self.hidden_to_tray && !minimized;
+        self.params.ui_visible.store(ui_active, Ordering::Relaxed);
+        self.params.stt_active.store(ui_active && self.page == AppPage::Studio, Ordering::Relaxed);
+        if ui_active && self.page == AppPage::Studio {
+            self.speech.ensure_started();
+        }
+        if !ui_active {
+            self.poll_engine();
+            ctx.request_repaint_after(Duration::from_millis(500));
+            return;
         }
 
         self.is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));

@@ -378,6 +378,9 @@ pub struct Params {
     pub ai_chunk_ms: AtomicF32,
     pub ai_mix: AtomicF32,
     pub ai_protect: AtomicF32,
+
+    pub ui_visible: AtomicBool,
+    pub stt_active: AtomicBool,
 }
 
 impl Default for Params {
@@ -467,6 +470,8 @@ impl Default for Params {
             ai_chunk_ms: AtomicF32::new(140.0),
             ai_mix: AtomicF32::new(1.0),
             ai_protect: AtomicF32::new(0.33),
+            ui_visible: AtomicBool::new(true),
+            stt_active: AtomicBool::new(false),
         };
         p
     }

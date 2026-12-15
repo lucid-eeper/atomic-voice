@@ -24,6 +24,10 @@ pub struct SpeechRecognizer {
     event_rx: Receiver<SpeechEvent>,
     vocab_path: PathBuf,
     stop: Arc<AtomicBool>,
+    #[cfg(windows)]
+    audio_rx: Option<Receiver<Pcm16Chunk>>,
+    #[cfg(windows)]
+    event_tx: Option<Sender<SpeechEvent>>,
 }
 
 impl SpeechRecognizer {
@@ -34,14 +38,6 @@ impl SpeechRecognizer {
         let _ = std::fs::write(&vocab_path, "atomic voice\n");
         let stop = Arc::new(AtomicBool::new(false));
 
-        #[cfg(windows)]
-        {
-            let stop_c = stop.clone();
-            let vp = vocab_path.clone();
-            let _ = thread::Builder::new()
-                .name("voice-speech-stt".into())
-                .spawn(move || run_windows_stt(audio_rx, event_tx, vp, stop_c));
-        }
         #[cfg(not(windows))]
         {
             let _ = (audio_rx, event_tx);
@@ -52,6 +48,21 @@ impl SpeechRecognizer {
             event_rx,
             vocab_path,
             stop,
+            #[cfg(windows)]
+            audio_rx: Some(audio_rx),
+            #[cfg(windows)]
+            event_tx: Some(event_tx),
+        }
+    }
+
+    pub fn ensure_started(&mut self) {
+        #[cfg(windows)]
+        if let (Some(audio_rx), Some(event_tx)) = (self.audio_rx.take(), self.event_tx.take()) {
+            let stop_c = self.stop.clone();
+            let vp = self.vocab_path.clone();
+            let _ = thread::Builder::new()
+                .name("voice-speech-stt".into())
+                .spawn(move || run_windows_stt(audio_rx, event_tx, vp, stop_c));
         }
     }
 

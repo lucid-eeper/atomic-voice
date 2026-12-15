@@ -1132,7 +1132,7 @@ pub fn composite_parametric_eq_response_db(
 }
 
 const FFT_N: usize = 1024;
-const FFT_HOP: usize = 480;
+const FFT_HOP: usize = 960;
 
 pub struct SpectrumAnalyzer {
     ring: [f32; FFT_N],
