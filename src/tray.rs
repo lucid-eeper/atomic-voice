@@ -5,7 +5,7 @@ use crate::params::Params;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -24,13 +24,13 @@ pub struct SystemTray {
 }
 
 impl SystemTray {
-    pub fn start(ctx: egui::Context, params: Arc<Params>) -> Self {
+    pub fn start(ctx: egui::Context, params: Arc<Params>, quitting: Arc<AtomicBool>) -> Self {
         let (cmd_tx, cmd_rx) = unbounded();
         let tray_hwnd = Arc::new(AtomicIsize::new(0));
         let hwnd_slot = tray_hwnd.clone();
         let thread = thread::Builder::new()
             .name("voice-tray".into())
-            .spawn(move || run_tray(ctx, params, cmd_tx, hwnd_slot))
+            .spawn(move || run_tray(ctx, params, quitting, cmd_tx, hwnd_slot))
             .ok();
         SystemTray {
             cmd_rx,
@@ -199,6 +199,7 @@ extern "system" {
     fn PostMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
     fn ShowWindow(h_wnd: isize, n_cmd_show: i32) -> i32;
+    fn IsIconic(h_wnd: isize) -> i32;
     fn SetForegroundWindow(h_wnd: isize) -> i32;
     fn GetCursorPos(lp_point: *mut Point) -> i32;
     fn CreatePopupMenu() -> isize;
@@ -229,6 +230,7 @@ const GWLP_USERDATA: i32 = -21;
 struct TrayState {
     ctx: egui::Context,
     params: Arc<Params>,
+    quitting: Arc<AtomicBool>,
     cmd_tx: Sender<TrayCmd>,
     hicon: isize,
 }
@@ -296,12 +298,13 @@ fn restore_main_window(ctx: &egui::Context) {
         let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
         if main_hwnd != 0 {
             ShowWindow(main_hwnd, SW_SHOW);
-            ShowWindow(main_hwnd, SW_RESTORE);
+            if IsIconic(main_hwnd) != 0 {
+                ShowWindow(main_hwnd, SW_RESTORE);
+            }
             SetForegroundWindow(main_hwnd);
         }
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     ctx.request_repaint();
 }
@@ -362,8 +365,18 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         st.ctx.request_repaint();
                     }
                     ID_QUIT => {
+                        st.quitting.store(true, Ordering::SeqCst);
+                        let mut nid: NotifyIconDataW = std::mem::zeroed();
+                        nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+                        nid.h_wnd = hwnd;
+                        nid.u_id = 1;
+                        Shell_NotifyIconW(NIM_DELETE, &nid);
                         let _ = st.cmd_tx.send(TrayCmd::Quit);
-                        restore_main_window(&st.ctx);
+                        let title = wide_z("Atomic Voice");
+                        let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                        if main_hwnd != 0 {
+                            PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
+                        }
                         st.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         st.ctx.request_repaint();
                     }
@@ -394,7 +407,13 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn run_tray(ctx: egui::Context, params: Arc<Params>, cmd_tx: Sender<TrayCmd>, hwnd_slot: Arc<AtomicIsize>) {
+fn run_tray(
+    ctx: egui::Context,
+    params: Arc<Params>,
+    quitting: Arc<AtomicBool>,
+    cmd_tx: Sender<TrayCmd>,
+    hwnd_slot: Arc<AtomicIsize>,
+) {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = wide_z("AtomicVoiceTrayWnd");
@@ -435,6 +454,7 @@ fn run_tray(ctx: egui::Context, params: Arc<Params>, cmd_tx: Sender<TrayCmd>, hw
         let state = Box::new(TrayState {
             ctx,
             params,
+            quitting,
             cmd_tx,
             hicon,
         });

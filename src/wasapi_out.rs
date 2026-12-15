@@ -104,7 +104,7 @@ pub(crate) fn spawn(
             let mut primed = false;
 
             while !stop.load(Ordering::Relaxed) {
-                if event.wait_for_event(200).is_err() {
+                if event.wait_for_event(50).is_err() {
                     continue;
                 }
                 let frames = buf_frames;

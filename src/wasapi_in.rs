@@ -83,7 +83,7 @@ pub(crate) fn spawn(
             let cap = client.get_buffer_size().unwrap_or(4096) as usize * 4;
             let mut buf = vec![0u8; cap * frame_bytes];
             while !stop.load(Ordering::Relaxed) {
-                if event.wait_for_event(200).is_err() {
+                if event.wait_for_event(50).is_err() {
                     continue;
                 }
                 loop {

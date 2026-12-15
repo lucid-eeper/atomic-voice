@@ -17,7 +17,7 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, St
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -212,7 +212,9 @@ pub struct VoiceApp {
     panning_graph: bool,
     #[cfg(windows)]
     tray: crate::tray::SystemTray,
-    quitting: bool,
+    quitting: Arc<AtomicBool>,
+    tray_was_maximized: bool,
+    tray_was_fullscreen: bool,
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
@@ -257,8 +259,9 @@ impl VoiceApp {
         let mut reader_follower = VoiceFollower::default();
         reader_follower.jump_to(&reader_doc, s.reader_word_idx);
 
+        let quitting = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
-        let tray = crate::tray::SystemTray::start(cc.egui_ctx.clone(), params.clone());
+        let tray = crate::tray::SystemTray::start(cc.egui_ctx.clone(), params.clone(), quitting.clone());
         let mut app = VoiceApp {
             s,
             params,
@@ -330,7 +333,9 @@ impl VoiceApp {
             panning_graph: false,
             #[cfg(windows)]
             tray,
-            quitting: false,
+            quitting,
+            tray_was_maximized: false,
+            tray_was_fullscreen: false,
             speech,
             reader_doc,
             reader_follower,
@@ -1195,8 +1200,12 @@ impl eframe::App for VoiceApp {
             match cmd {
                 crate::tray::TrayCmd::Show => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if self.tray_was_fullscreen {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                    } else if self.tray_was_maximized {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                    }
                 }
                 crate::tray::TrayCmd::ToggleMute => {
                     self.s.muted = self.params.muted.load(Ordering::Relaxed);
@@ -1205,12 +1214,15 @@ impl eframe::App for VoiceApp {
                     self.s.monitor_on = self.params.monitor_on.load(Ordering::Relaxed);
                 }
                 crate::tray::TrayCmd::Quit => {
-                    self.quitting = true;
+                    self.quitting.store(true, Ordering::SeqCst);
+                    self.stop();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
-        if cfg!(windows) && !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
+        if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
+            self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
+            self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -1576,6 +1588,8 @@ impl eframe::App for VoiceApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ink_win_icon_button(ui, pal, WinIcon::Close, false) {
                         if cfg!(windows) {
+                            self.tray_was_maximized = self.is_maximized;
+                            self.tray_was_fullscreen = self.is_fullscreen;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         } else {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
