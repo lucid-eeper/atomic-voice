@@ -14,6 +14,7 @@ pub enum TrayCmd {
     Show,
     ToggleMute,
     ToggleMonitor,
+    CheckUpdates,
     Quit,
 }
 
@@ -91,6 +92,7 @@ const ID_OPEN: usize = 1001;
 const ID_MUTE: usize = 1002;
 const ID_HEAR: usize = 1003;
 const ID_QUIT: usize = 1004;
+const ID_UPDATE: usize = 1005;
 
 #[repr(C)]
 struct Point {
@@ -334,12 +336,14 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                 let mon = st.params.monitor_on.load(Ordering::Relaxed);
                 let mute_s = wide_z(if muted { "Unmute Mic" } else { "Mute Mic" });
                 let hear_s = wide_z(if mon { "Hear (Monitor): ON" } else { "Hear (Monitor): OFF" });
+                let upd_s = wide_z("Check for Updates");
                 let quit_s = wide_z("Quit Atomic Voice");
 
                 AppendMenuW(hmenu, MF_STRING, ID_OPEN, open_s.as_ptr());
                 AppendMenuW(hmenu, MF_STRING | if muted { MF_CHECKED } else { 0 }, ID_MUTE, mute_s.as_ptr());
                 AppendMenuW(hmenu, MF_STRING | if mon { MF_CHECKED } else { 0 }, ID_HEAR, hear_s.as_ptr());
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                AppendMenuW(hmenu, MF_STRING, ID_UPDATE, upd_s.as_ptr());
                 AppendMenuW(hmenu, MF_STRING, ID_QUIT, quit_s.as_ptr());
 
                 let mut pt = Point { x: 0, y: 0 };
@@ -370,6 +374,10 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         st.params.monitor_on.store(!mon, Ordering::Relaxed);
                         let _ = st.cmd_tx.send(TrayCmd::ToggleMonitor);
                         st.ctx.request_repaint();
+                    }
+                    ID_UPDATE => {
+                        restore_main_window(&st.ctx);
+                        let _ = st.cmd_tx.send(TrayCmd::CheckUpdates);
                     }
                     ID_QUIT => {
                         st.quitting.store(true, Ordering::SeqCst);

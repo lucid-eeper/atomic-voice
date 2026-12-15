@@ -1,7 +1,7 @@
 {
-    "version":  "0.2.1",
-    "sha256":  "ac8202a53706db778ba6eb4fb3ab045367cc7c45042aae42a7bf72d365952fd6",
-    "size":  53134117,
+    "version":  "0.2.2",
+    "sha256":  "2c2f5c01fadc2a368596c67829419321c081b94d173a053aff1f13104eac7573",
+    "size":  53135866,
     "chunks":  [
                    "part00",
                    "part01",
@@ -9,6 +9,6 @@
                    "part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Move Check Updates to CABLE OUT header so it is always visible",
-    "released_at":  "2026-12-15T19:06:50.3780226Z"
+    "notes":  "Move Check Updates to top-bar version pill and System Tray menu",
+    "released_at":  "2026-12-15T19:16:49.8238066Z"
 }

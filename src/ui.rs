@@ -1233,6 +1233,11 @@ impl eframe::App for VoiceApp {
                 crate::tray::TrayCmd::ToggleMonitor => {
                     self.s.monitor_on = self.params.monitor_on.load(Ordering::Relaxed);
                 }
+                crate::tray::TrayCmd::CheckUpdates => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.updater.check_now();
+                }
                 crate::tray::TrayCmd::Quit => {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.stop();
@@ -1555,7 +1560,7 @@ impl eframe::App for VoiceApp {
             };
 
             // Left Fixed Cluster
-            let left_w = 456.0_f32.min(row.width() * 0.55);
+            let left_w = 556.0_f32.min(row.width() * 0.58);
             let left_rect = Rect::from_min_size(row.min, egui::vec2(left_w, 26.0));
             let mut left_used_max_x = left_rect.left();
             ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
@@ -1597,6 +1602,38 @@ impl eframe::App for VoiceApp {
                         );
                         if resp.clicked() {
                             self.page = pg;
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    let st = self.updater.state();
+                    match st {
+                        crate::updater::UpdateState::Available(m) => {
+                            let lbl = format!("UPDATE v{}", m.version);
+                            if ink_button_w(ui, pal, &lbl, true, true, 92.0, 24.0) {
+                                self.updater.download_and_install(m);
+                            }
+                        }
+                        crate::updater::UpdateState::Downloading(_) => {
+                            let _ = ink_button_w(ui, pal, "UPDATING...", true, false, 88.0, 24.0);
+                        }
+                        crate::updater::UpdateState::Checking => {
+                            let _ = ink_button_w(ui, pal, "CHECKING...", false, false, 84.0, 24.0);
+                        }
+                        crate::updater::UpdateState::UpToDate => {
+                            let lbl = format!("v{} OK", crate::updater::CURRENT_VERSION);
+                            if ink_button_w(ui, pal, &lbl, false, true, 76.0, 24.0) {
+                                self.updater.check_now();
+                            }
+                        }
+                        crate::updater::UpdateState::ReadyToRestart(_) => {
+                            let _ = ink_button_w(ui, pal, "RESTART...", true, false, 82.0, 24.0);
+                        }
+                        crate::updater::UpdateState::Idle | crate::updater::UpdateState::Error(_) => {
+                            let lbl = format!("v{}", crate::updater::CURRENT_VERSION);
+                            if ink_button_w(ui, pal, &lbl, false, true, 56.0, 24.0) {
+                                self.updater.check_now();
+                            }
                         }
                     }
                     left_used_max_x = ui.min_rect().right();
@@ -1644,19 +1681,6 @@ impl eframe::App for VoiceApp {
                             Theme::Light => Theme::Auto,
                             Theme::Auto => Theme::Dark,
                         };
-                    }
-
-                    match self.updater.state() {
-                        crate::updater::UpdateState::Available(m) => {
-                            let lbl = format!("UPDATE v{}", m.version);
-                            if ink_button_w(ui, pal, &lbl, true, true, 92.0, 24.0) {
-                                self.updater.download_and_install(m);
-                            }
-                        }
-                        crate::updater::UpdateState::Downloading(_) => {
-                            let _ = ink_button_w(ui, pal, "UPDATING...", true, false, 88.0, 24.0);
-                        }
-                        _ => {}
                     }
 
                     let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
@@ -3433,43 +3457,7 @@ impl VoiceApp {
                 );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ink_button(ui, pal, "CHECK UPDATES", false, true, 20.0) {
-                            self.updater.check_now();
-                        }
-                        match self.updater.state() {
-                            crate::updater::UpdateState::Checking => {
-                                ui.label(RichText::new("Checking...").monospace().size(10.5).color(pal.amber));
-                            }
-                            crate::updater::UpdateState::UpToDate => {
-                                ui.label(RichText::new("Up to date").monospace().size(10.5).color(pal.ok));
-                            }
-                            crate::updater::UpdateState::Available(m) => {
-                                if ink_button(ui, pal, &format!("INSTALL v{}", m.version), true, true, 20.0) {
-                                    self.updater.download_and_install(m);
-                                }
-                            }
-                            crate::updater::UpdateState::Downloading(v) => {
-                                ui.label(RichText::new(format!("Downloading v{v}...")).monospace().size(10.5).color(pal.amber));
-                            }
-                            crate::updater::UpdateState::ReadyToRestart(_) => {
-                                ui.label(RichText::new("Restarting...").monospace().size(10.5).color(pal.ok));
-                            }
-                            crate::updater::UpdateState::Error(e) => {
-                                ui.label(RichText::new(e).monospace().size(10.0).color(pal.accent));
-                            }
-                            crate::updater::UpdateState::Idle => {}
-                        }
-                        ui.label(
-                            RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
-                                .monospace()
-                                .size(10.5)
-                                .color(pal.muted),
-                        );
-                    });
-                });
+                ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
