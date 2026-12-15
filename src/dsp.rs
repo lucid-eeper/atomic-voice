@@ -940,6 +940,7 @@ impl ToneChain {
             StageKind::Comp => self.comp.process(x),
             StageKind::Limiter => self.limiter.process(x),
             StageKind::VoiceFx => self.voice_fx.process(x),
+            StageKind::AiVoice => x,
         }
     }
 

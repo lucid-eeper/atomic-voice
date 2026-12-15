@@ -127,6 +127,7 @@ pub enum StageKind {
     Comp = 6,
     Limiter = 7,
     VoiceFx = 8,
+    AiVoice = 9,
 }
 
 impl StageKind {
@@ -140,6 +141,7 @@ impl StageKind {
             6 => Some(StageKind::Comp),
             7 => Some(StageKind::Limiter),
             8 => Some(StageKind::VoiceFx),
+            9 => Some(StageKind::AiVoice),
             _ => None,
         }
     }
@@ -364,6 +366,13 @@ pub struct Params {
     pub fx_radio: AtomicF32,
     pub fx_reverb: AtomicF32,
     pub fx_mix: AtomicF32,
+
+    pub ai_on: AtomicBool,
+    pub ai_pitch_st: AtomicF32,
+    pub ai_index_rate: AtomicF32,
+    pub ai_chunk_ms: AtomicF32,
+    pub ai_mix: AtomicF32,
+    pub ai_protect: AtomicF32,
 }
 
 impl Default for Params {
@@ -442,6 +451,12 @@ impl Default for Params {
             fx_radio: AtomicF32::zero(),
             fx_reverb: AtomicF32::zero(),
             fx_mix: AtomicF32::new(1.0),
+            ai_on: AtomicBool::new(false),
+            ai_pitch_st: AtomicF32::zero(),
+            ai_index_rate: AtomicF32::new(0.50),
+            ai_chunk_ms: AtomicF32::new(140.0),
+            ai_mix: AtomicF32::new(1.0),
+            ai_protect: AtomicF32::new(0.33),
         };
         p
     }

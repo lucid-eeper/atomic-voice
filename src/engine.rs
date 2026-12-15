@@ -59,6 +59,7 @@ pub struct EngineConfig {
     pub cable_exclusive: bool,
     pub with_dfn: bool,
     pub speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
+    pub rvc: Option<Arc<crate::rvc::RvcBridge>>,
 }
 
 pub struct Stats {
@@ -267,6 +268,7 @@ impl Engine {
             let stop = stop.clone();
             let with_dfn = cfg.with_dfn;
             let speech_tx = cfg.speech_tx.clone();
+            let rvc = cfg.rvc.clone();
             thread::Builder::new()
                 .name("voice-processing".into())
                 .spawn(move || {
@@ -286,7 +288,7 @@ impl Engine {
                             return;
                         }
                     };
-                    processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx)
+                    processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx, rvc)
                 })?
         };
         let (dfn_loaded, rtx_loaded, dfn_lookahead) = ready_rx
@@ -749,6 +751,7 @@ fn processing_thread(
     stats: Arc<Stats>,
     stop: Arc<AtomicBool>,
     speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
+    rvc: Option<Arc<crate::rvc::RvcBridge>>,
 ) {
     set_time_critical();
     let mut tone = ToneChain::new(sr, true);
@@ -793,12 +796,23 @@ fn processing_thread(
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
         let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
         let rtx_int = p.ns_rtx_intensity.get().clamp(0.0, 1.0);
+        let has_ai_voice = active_stages.contains(&Some(StageKind::AiVoice));
+        let ai_active = !bypass && has_ai_voice && p.ai_on.load(Ordering::Relaxed);
+        let ai_mix = p.ai_mix.get().clamp(0.0, 1.0);
+        if let Some(ref bridge) = rvc {
+            bridge.update_params(
+                p.ai_pitch_st.get(),
+                p.ai_index_rate.get(),
+                p.ai_chunk_ms.get(),
+                p.ai_protect.get(),
+            );
+        }
         let monitor_proc = p.monitor_on.load(Ordering::Relaxed) && p.monitor_processed.load(Ordering::Relaxed);
         mon_gain.set_target(db_to_lin(p.monitor_gain_db.get()));
 
         loop {
             let avail = rx.slots();
-            let n = if mode == NsMode::Off {
+            let n = if mode == NsMode::Off && !ai_active {
                 avail.min(FRAME)
             } else if avail >= FRAME {
                 FRAME
@@ -861,6 +875,11 @@ fn processing_thread(
                         }
                         frame_out[i] = v;
                     }
+                    if ai_active {
+                        if let Some(ref bridge) = rvc {
+                            bridge.process_frame(&mut frame_out, true, ai_mix);
+                        }
+                    }
                 }
             } else {
                 frame_out[..n].copy_from_slice(&frame_in[..n]);
@@ -897,6 +916,11 @@ fn processing_thread(
                             v = tone.process_output_only(v);
                         }
                         *s = v;
+                    }
+                    if ai_active && n == FRAME {
+                        if let Some(ref bridge) = rvc {
+                            bridge.process_frame(&mut frame_out, true, ai_mix);
+                        }
                     }
                 } else {
                     for &s in &frame_out[..n] {

@@ -17,6 +17,7 @@ pub enum BlueprintKind {
     Comp,
     Limiter,
     VoiceFx,
+    AiVoice,
     Output,
     Studio,
 }
@@ -32,6 +33,7 @@ impl BlueprintKind {
             BlueprintKind::Comp => Some(StageKind::Comp),
             BlueprintKind::Limiter => Some(StageKind::Limiter),
             BlueprintKind::VoiceFx => Some(StageKind::VoiceFx),
+            BlueprintKind::AiVoice => Some(StageKind::AiVoice),
             BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => None,
         }
     }
@@ -158,6 +160,14 @@ pub struct Settings {
     pub fx_radio: f32,
     pub fx_reverb: f32,
     pub fx_mix: f32,
+
+    pub ai_on: bool,
+    pub ai_model: String,
+    pub ai_pitch_st: f32,
+    pub ai_index_rate: f32,
+    pub ai_chunk_ms: f32,
+    pub ai_mix: f32,
+    pub ai_protect: f32,
 }
 
 impl Default for Settings {
@@ -246,6 +256,13 @@ impl Settings {
             fx_radio: p.fx_radio.get(),
             fx_reverb: p.fx_reverb.get(),
             fx_mix: p.fx_mix.get(),
+            ai_on: r(&p.ai_on),
+            ai_model: String::new(),
+            ai_pitch_st: p.ai_pitch_st.get(),
+            ai_index_rate: p.ai_index_rate.get(),
+            ai_chunk_ms: p.ai_chunk_ms.get(),
+            ai_mix: p.ai_mix.get(),
+            ai_protect: p.ai_protect.get(),
         }
     }
 
@@ -376,6 +393,12 @@ impl Settings {
         p.fx_radio.set(self.fx_radio.clamp(0.0, 1.0));
         p.fx_reverb.set(self.fx_reverb.clamp(0.0, 1.0));
         p.fx_mix.set(self.fx_mix.clamp(0.0, 1.0));
+        w(&p.ai_on, self.ai_on);
+        p.ai_pitch_st.set(self.ai_pitch_st.clamp(-12.0, 12.0));
+        p.ai_index_rate.set(self.ai_index_rate.clamp(0.0, 1.0));
+        p.ai_chunk_ms.set(self.ai_chunk_ms.clamp(80.0, 240.0));
+        p.ai_mix.set(self.ai_mix.clamp(0.0, 1.0));
+        p.ai_protect.set(self.ai_protect.clamp(0.0, 0.5));
         p.set_chain(&self.active_chain());
     }
 

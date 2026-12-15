@@ -225,6 +225,10 @@ pub struct VoiceApp {
     reader_status: Option<(String, bool)>,
     file_pick_rx: Option<Receiver<Option<PathBuf>>>,
     scroll_to_active_word: bool,
+
+    // Real-time AI Voice Conversion (RVC on RTX GPU)
+    rvc: Arc<crate::rvc::RvcBridge>,
+    rvc_models: Vec<crate::rvc::VoiceModelEntry>,
 }
 
 impl VoiceApp {
@@ -344,7 +348,14 @@ impl VoiceApp {
             reader_status: None,
             file_pick_rx: None,
             scroll_to_active_word: false,
+            rvc: crate::rvc::RvcBridge::start(),
+            rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
         };
+        if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
+            if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
+                app.rvc.load_model(entry);
+            }
+        }
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
             app.start();
@@ -474,6 +485,7 @@ impl VoiceApp {
             cable_exclusive: self.s.cable_exclusive,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
+            rvc: Some(self.rvc.clone()),
         };
         let params = self.params.clone();
         let (tx, rx) = bounded(1);
@@ -2138,6 +2150,17 @@ impl VoiceApp {
                 };
                 ("VOICE FX", txt, self.s.fx_on)
             }
+            BlueprintKind::AiVoice => {
+                let txt = if !self.s.ai_on {
+                    "OFF".into()
+                } else if self.s.ai_model.is_empty() {
+                    "NO MODEL".into()
+                } else {
+                    let short: String = self.s.ai_model.chars().take(12).collect();
+                    format!("{} · {:+.0}st", short, self.s.ai_pitch_st)
+                };
+                ("AI VOICE", txt, self.s.ai_on)
+            }
             BlueprintKind::Output => ("CABLE OUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
             BlueprintKind::Studio => ("STUDIO REC", "Book / Singing".into(), true),
         }
@@ -2576,6 +2599,7 @@ impl VoiceApp {
                     BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
                     BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
                     BlueprintKind::VoiceFx => self.s.fx_on = !self.s.fx_on,
+                    BlueprintKind::AiVoice => self.s.ai_on = !self.s.ai_on,
                     BlueprintKind::Output => self.s.muted = !self.s.muted,
                     _ => {}
                 }
@@ -2756,10 +2780,24 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 654.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 730.0, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    if ink_button_w(ui, pal, "AI VOICE", self.s.ai_on, true, 72.0, 22.0) {
+                        if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::AiVoice).map(|n| n.id) {
+                            self.selected_node_id = id;
+                            self.selected_nodes = vec![id];
+                        } else {
+                            let splice_wire = self
+                                .s
+                                .graph_nodes
+                                .iter()
+                                .find(|n| n.kind == BlueprintKind::Denoise)
+                                .and_then(|dn| self.s.graph_wires.iter().find(|w| w.from == dn.id).copied());
+                            self.spawn_node(BlueprintKind::AiVoice, 0.44, 0.88, splice_wire);
+                        }
+                    }
                     if ink_button_w(ui, pal, "VOICE FX", self.s.fx_on, true, 74.0, 22.0) {
                         if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::VoiceFx).map(|n| n.id) {
                             self.selected_node_id = id;
@@ -2849,6 +2887,7 @@ impl VoiceApp {
                             (BlueprintKind::DeEss, "De-Esser"),
                             (BlueprintKind::Comp, "Compressor"),
                             (BlueprintKind::VoiceFx, "Voice Changer (FX)"),
+                            (BlueprintKind::AiVoice, "AI Voice (RVC)"),
                             (BlueprintKind::Limiter, "Limiter"),
                             (BlueprintKind::Studio, "Studio Rec"),
                         ] {
@@ -3266,6 +3305,105 @@ impl VoiceApp {
                         format!("{:.0}%", v * 100.0)
                     });
                 });
+            }
+            BlueprintKind::AiVoice => {
+                let status = self.rvc.status();
+                let installed = crate::rvc::is_runtime_installed();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
+                    ui.add_space(6.0);
+                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.ai_on);
+                    ui.add_space(6.0);
+                    let (st_txt, st_col) = match &status {
+                        crate::rvc::RvcStatus::NotInstalled => ("SETUP NEEDED".to_string(), pal.amber),
+                        crate::rvc::RvcStatus::Idle => ("IDLE".to_string(), pal.muted),
+                        crate::rvc::RvcStatus::Loading(m) => (format!("LOADING {}...", m), pal.amber),
+                        crate::rvc::RvcStatus::Ready { device, infer_ms, .. } => {
+                            if *infer_ms > 0.1 {
+                                (format!("READY · {} · {:.0}ms", device, infer_ms), pal.ok)
+                            } else {
+                                (format!("READY · {}", device), pal.ok)
+                            }
+                        }
+                        crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
+                    };
+                    ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
+                        if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
+                            let _ = crate::rvc::launch_setup_script();
+                        }
+                        if ink_button(ui, pal, "REFRESH", false, true, 22.0) {
+                            self.rvc_models = crate::rvc::scan_voice_models(&crate::rvc::voices_dir());
+                        }
+                        if ink_button(ui, pal, "OPEN VOICES", false, true, 22.0) {
+                            crate::rvc::open_voices_folder();
+                        }
+                    });
+                });
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("MODEL").monospace().size(11.0).color(pal.muted));
+                    let sel_label = if self.s.ai_model.is_empty() {
+                        if self.rvc_models.is_empty() {
+                            "No .pth / .onnx models in voices\\".to_string()
+                        } else {
+                            "Select a voice model...".to_string()
+                        }
+                    } else {
+                        self.s.ai_model.clone()
+                    };
+                    let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
+                    egui::ComboBox::from_id_salt("ai_rvc_model_combo")
+                        .width(260.0)
+                        .selected_text(RichText::new(sel_label).monospace().size(11.5))
+                        .show_ui(ui, |ui| {
+                            for m in &self.rvc_models {
+                                let kind_tag = match m.kind {
+                                    crate::rvc::ModelKind::Pth => "PTH",
+                                    crate::rvc::ModelKind::Onnx => "ONNX",
+                                };
+                                let idx_tag = if m.index_path.is_some() { "+IDX" } else { "" };
+                                let label = format!("{} [{}{}]", m.name, kind_tag, idx_tag);
+                                let selected = self.s.ai_model == m.name;
+                                if ui.selectable_label(selected, RichText::new(label).monospace().size(11.5)).clicked() {
+                                    picked = Some(m.clone());
+                                }
+                            }
+                        });
+                    if let Some(m) = picked {
+                        self.s.ai_model = m.name.clone();
+                        self.s.ai_on = true;
+                        self.rvc.load_model(&m);
+                    }
+                    ui.add_space(8.0);
+                    for (lbl, st) in [("-12", -12.0f32), ("0", 0.0), ("+12", 12.0)] {
+                        if ink_button(ui, pal, lbl, (self.s.ai_pitch_st - st).abs() < 0.2, true, 22.0) {
+                            self.s.ai_pitch_st = st;
+                        }
+                    }
+                });
+                ui.add_space(5.0);
+                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
+                ui.horizontal(|ui| {
+                    ink_scrub_bar(ui, pal, "PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, " st", self.s.ai_on, w4);
+                    ink_scrub_bar_fmt(ui, pal, "INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.50, self.s.ai_on, w4, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
+                    ink_scrub_bar(ui, pal, "CHUNK", &mut self.s.ai_chunk_ms, 80.0..=240.0, 140.0, " ms", self.s.ai_on, w4);
+                    ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.ai_mix, 0.0..=1.0, 1.0, self.s.ai_on, w4, |v| {
+                        format!("{:.0}%", v * 100.0)
+                    });
+                });
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Drop RVC v2 .pth (+ .index) or .onnx models into {} and click REFRESH. (+12 male->female, -12 female->male)",
+                        crate::rvc::voices_dir().display()
+                    ))
+                    .size(11.0)
+                    .color(pal.muted),
+                );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
                 ui.label(RichText::new("CABLE OUT // ROUTING & MONITOR").monospace().strong());
@@ -4526,7 +4664,7 @@ fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32
         return pal.border;
     }
     match kind {
-        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio | BlueprintKind::VoiceFx => pal.accent,
+        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio | BlueprintKind::VoiceFx | BlueprintKind::AiVoice => pal.accent,
         BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
         BlueprintKind::Denoise => pal.amber,
         BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter => {

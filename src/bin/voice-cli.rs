@@ -151,6 +151,7 @@ fn main() -> Result<()> {
                 cable_exclusive: cfg!(windows),
                 with_dfn: !no_dfn,
                 speech_tx: None,
+                rvc: None,
             };
             let engine = Engine::start(cfg, params)?;
             console(&engine)

@@ -17,3 +17,14 @@ update.bat
 # Third-party SDK archive / extracted SDK
 ASIO-SDK_*.zip
 ASIOSDK/
+
+# Local AI Voice (RVC) runtime, base weights, and user voice models
+/ai_voice/.venv/
+/ai_voice/models/
+/ai_voice/__pycache__/
+/voices/*.pth
+/voices/*.onnx
+/voices/*.index
+/voices/**/*.pth
+/voices/**/*.onnx
+/voices/**/*.index

@@ -14,6 +14,7 @@ pub mod nvafx;
 pub mod params;
 pub mod reader;
 pub mod record;
+pub mod rvc;
 pub mod settings;
 pub mod speech;
 #[cfg(windows)]
