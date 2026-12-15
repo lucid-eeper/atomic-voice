@@ -296,7 +296,7 @@ impl Settings {
             reader_wpm: 155.0,
             reader_font_size: 18.5,
             reader_follow_voice: true,
-            patch_inspector_h: 204.0,
+            patch_inspector_h: 286.0,
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
             fx_on: r(&p.fx_on),

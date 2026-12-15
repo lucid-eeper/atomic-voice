@@ -2372,10 +2372,10 @@ impl VoiceApp {
             .find(|n| n.id == self.selected_node_id)
             .map(|n| n.kind)
             .unwrap_or(BlueprintKind::Denoise);
-        let min_insp = if sel_kind == BlueprintKind::Eq { 250.0 } else { 156.0 };
-        let max_insp = (total_h - 190.0).max(min_insp);
+        let min_insp = if sel_kind == BlueprintKind::Eq { 270.0 } else { 245.0 };
+        let max_insp = (total_h - 170.0).max(min_insp);
         let insp_h = self.s.patch_inspector_h.clamp(min_insp, max_insp);
-        let canvas_h = (total_h - insp_h - 10.0).max(180.0);
+        let canvas_h = (total_h - insp_h - 10.0).max(160.0);
         let canvas_w = ui.available_width();
 
         let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click_and_drag());
@@ -3098,7 +3098,7 @@ impl VoiceApp {
         ui.add_space(2.0);
         let dy = splitter_h(ui, pal, canvas_w);
         if dy.abs() > 0.01 {
-            self.s.patch_inspector_h = (insp_h - dy).clamp(156.0, (total_h - 190.0).max(260.0));
+            self.s.patch_inspector_h = (insp_h - dy).clamp(245.0, (total_h - 170.0).max(290.0));
         }
         ui.add_space(2.0);
 
@@ -3345,9 +3345,11 @@ impl VoiceApp {
                     self.peak_hold_in_db,
                     -80.0..=0.0,
                     self.s.gate_on,
-                    72.0,
+                    (eq_avail_h - 68.0).max(112.0),
                     true,
                 );
+                ui.add_space(4.0);
+                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
                 ui.add_space(5.0);
                 let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
                 ui.horizontal(|ui| {
@@ -3395,7 +3397,7 @@ impl VoiceApp {
                     }
                 });
                 ui.add_space(4.0);
-                self.halftone_eq_canvas(ui, pal, (eq_avail_h - 32.0).max(118.0));
+                self.halftone_eq_canvas(ui, pal, (eq_avail_h - 28.0).max(165.0));
                 ui.add_space(4.0);
 
                 // Selected Band Parameter Strip (Type, Freq, Gain, Q, Solo, On, Delete)
@@ -3464,7 +3466,9 @@ impl VoiceApp {
                     ui.add_space(8.0);
                     ink_toggle(ui, pal, "ACTIVE", &mut self.s.deesser_on);
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
+                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
+                ui.add_space(6.0);
                 let col_w = ((avail_w - 10.0) * 0.5).max(160.0);
                 ui.horizontal(|ui| {
                     ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.deesser_threshold_db, -40.0..=-6.0, -24.0, " dB", self.s.deesser_on, col_w);
@@ -3503,9 +3507,11 @@ impl VoiceApp {
                     self.peak_hold_in_db,
                     -50.0..=0.0,
                     self.s.comp_on,
-                    48.0,
+                    (eq_avail_h - 98.0).max(88.0),
                     false,
                 );
+                ui.add_space(4.0);
+                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
                 ui.add_space(5.0);
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
@@ -3732,12 +3738,13 @@ impl VoiceApp {
         p.rect_filled(rect, 0.0, pal.recessed);
         p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 
-        let pad_x = 12.0;
-        let inner_w = (rect.width() - pad_x * 2.0).max(40.0);
+        let pad_left = 32.0;
+        let pad_right = 12.0;
+        let inner_w = (rect.width() - pad_left - pad_right).max(40.0);
         let max_db = if self.eq_scale_18db { 18.0 } else { 12.0 };
         let span_db = max_db * 1.25;
         let band_pos = |b: &EqBandCfg| -> Pos2 {
-            let x = rect.left() + pad_x + freq_to_norm_x(b.freq) * inner_w;
+            let x = rect.left() + pad_left + freq_to_norm_x(b.freq) * inner_w;
             let g = if b.shape.uses_gain() { b.gain_db } else { 0.0 };
             let y = rect.center().y - (g / span_db) * (rect.height() * 0.42);
             Pos2::new(x, y)
@@ -3745,7 +3752,7 @@ impl VoiceApp {
         let db_to_y = |db: f32| -> f32 { rect.center().y - (db / span_db) * (rect.height() * 0.42) };
         let y_to_db = |y: f32| -> f32 { (((rect.center().y - y) / (rect.height() * 0.42)) * span_db).clamp(-max_db, max_db) };
         let x_to_freq = |x: f32| -> f32 {
-            let nx = ((x - (rect.left() + pad_x)) / inner_w).clamp(0.0, 1.0);
+            let nx = ((x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
             norm_x_to_freq(nx).clamp(20.0, 20_000.0)
         };
         let spec_db_to_y = |db: f32| -> f32 {
@@ -3857,7 +3864,7 @@ impl VoiceApp {
                 for b in 0..SPECTRUM_BINS {
                     let e = row[b];
                     if e > 0.09 {
-                        let x = rect.left() + pad_x + (b as f32 + 0.5) * bin_w;
+                        let x = rect.left() + pad_left + (b as f32 + 0.5) * bin_w;
                         let rad = (0.7 + e * 2.1).min(bin_w * 0.44);
                         let col = if e > 0.72 {
                             pal.accent.linear_multiply(0.38 * age_fade)
@@ -3878,7 +3885,7 @@ impl VoiceApp {
         let mut pre_pts = Vec::with_capacity(SPECTRUM_BINS);
         let mut post_pts = Vec::with_capacity(SPECTRUM_BINS);
         for b in 0..SPECTRUM_BINS {
-            let x = rect.left() + pad_x + (b as f32 + 0.5) * bin_w;
+            let x = rect.left() + pad_left + (b as f32 + 0.5) * bin_w;
             let y_pre = spec_db_to_y(self.spec_pre_db[b]);
             let y_post = spec_db_to_y(self.spec_post_db[b]);
             pre_pts.push(Pos2::new(x, y_pre));
@@ -3916,21 +3923,72 @@ impl VoiceApp {
             p.line_segment([seg[0], seg[1]], Stroke::new(1.4, pal.ok.linear_multiply(0.85)));
         }
 
-        // Layer 3: Log Reference Grid + True 96-Point Composite Biquad Curve
-        for &gf in &[60.0, 100.0, 300.0, 1000.0, 3500.0, 9000.0] {
-            let gx = (rect.left() + pad_x + freq_to_norm_x(gf) * inner_w).round();
+        // Layer 3: Logarithmic Decade Grid + Left dB Axis + True 96-Point Composite Biquad Curve
+        let decade_ticks: &[(f32, Option<&str>, bool)] = &[
+            (20.0, Some("20"), false),
+            (30.0, Some("3"), false),
+            (40.0, Some("4"), false),
+            (50.0, Some("5"), false),
+            (60.0, Some("6"), false),
+            (70.0, Some("7"), false),
+            (80.0, Some("8"), false),
+            (90.0, None, false),
+            (100.0, Some("100"), true),
+            (200.0, Some("2"), false),
+            (300.0, Some("3"), false),
+            (400.0, Some("4"), false),
+            (500.0, Some("5"), false),
+            (600.0, Some("6"), false),
+            (700.0, Some("7"), false),
+            (800.0, Some("8"), false),
+            (900.0, None, false),
+            (1000.0, Some("1k"), true),
+            (2000.0, Some("2"), false),
+            (3000.0, Some("3"), false),
+            (4000.0, Some("4"), false),
+            (5000.0, Some("5"), false),
+            (6000.0, Some("6"), false),
+            (7000.0, Some("7"), false),
+            (8000.0, Some("8"), false),
+            (9000.0, None, false),
+            (10000.0, Some("10k"), true),
+            (20000.0, Some("20k"), false),
+        ];
+        for &(gf, _lbl, is_major) in decade_ticks {
+            let gx = (rect.left() + pad_left + freq_to_norm_x(gf) * inner_w).round();
+            let alpha = if is_major { 0.55 } else { 0.22 };
             p.line_segment(
                 [Pos2::new(gx, rect.top() + 3.0), Pos2::new(gx, rect.bottom() - 16.0)],
-                Stroke::new(1.0, pal.border.linear_multiply(0.35)),
-            );
-        }
-        for &gdb in &[-6.0, 0.0, 6.0] {
-            let gy = db_to_y(gdb).round();
-            let alpha = if gdb == 0.0 { 0.7 } else { 0.25 };
-            p.line_segment(
-                [Pos2::new(rect.left() + 4.0, gy), Pos2::new(rect.right() - 4.0, gy)],
                 Stroke::new(1.0, pal.border.linear_multiply(alpha)),
             );
+        }
+        let db_ticks: &[f32] = if self.eq_scale_18db {
+            &[18.0, 12.0, 6.0, 3.0, 0.0, -3.0, -6.0, -12.0, -18.0]
+        } else {
+            &[12.0, 6.0, 3.0, 0.0, -3.0, -6.0, -12.0]
+        };
+        for &gdb in db_ticks {
+            let gy = db_to_y(gdb).round();
+            if gy >= rect.top() + 5.0 && gy <= rect.bottom() - 20.0 {
+                let alpha = if gdb == 0.0 { 0.7 } else { 0.25 };
+                p.line_segment(
+                    [Pos2::new(rect.left() + pad_left, gy), Pos2::new(rect.right() - pad_right, gy)],
+                    Stroke::new(1.0, pal.border.linear_multiply(alpha)),
+                );
+                let lbl = if gdb > 0.0 {
+                    format!("+{:.0}", gdb)
+                } else {
+                    format!("{:.0}", gdb)
+                };
+                let col = if gdb == 0.0 { pal.ink.linear_multiply(0.85) } else { pal.muted };
+                p.text(
+                    Pos2::new(rect.left() + pad_left - 4.0, gy),
+                    egui::Align2::RIGHT_CENTER,
+                    lbl,
+                    egui::FontId::monospace(8.5),
+                    col,
+                );
+            }
         }
 
         let zero_y = db_to_y(0.0);
@@ -3940,7 +3998,7 @@ impl VoiceApp {
         for s in 0..96 {
             let nx = s as f32 / 95.0;
             let freq = norm_x_to_freq(nx);
-            let cx = rect.left() + pad_x + nx * inner_w;
+            let cx = rect.left() + pad_left + nx * inner_w;
 
             // Selected individual band highlight fill (Pro-Q style)
             let sb_db = single_band_response_db(48_000.0, &sel_band, freq);
@@ -4004,16 +4062,18 @@ impl VoiceApp {
             p.circle_stroke(pt, r, Stroke::new(if is_sel { 2.0 } else { 1.5 }, pal.ink));
             p.text(pt, egui::Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::monospace(8.5), if is_sel || is_solo { Color32::WHITE } else { pal.ink });
         }
-        for &gf in &[60.0f32, 100.0, 300.0, 1000.0, 3500.0, 9000.0, 16000.0] {
-            let gx = rect.left() + pad_x + freq_to_norm_x(gf) * inner_w;
-            let lbl = if gf >= 1000.0 { format!("{:.0}k", gf / 1000.0) } else { format!("{gf:.0}") };
-            p.text(Pos2::new(gx, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(8.5), pal.muted);
+        for &(gf, lbl_opt, is_major) in decade_ticks {
+            if let Some(lbl) = lbl_opt {
+                let gx = rect.left() + pad_left + freq_to_norm_x(gf) * inner_w;
+                let col = if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted };
+                p.text(Pos2::new(gx, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(8.5), col);
+            }
         }
 
         // Fixed-Position Top-Left Cursor HUD
         if resp.hovered() || resp.dragged() {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                let nx = ((pos.x - (rect.left() + pad_x)) / inner_w).clamp(0.0, 1.0);
+                let nx = ((pos.x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
                 let freq = norm_x_to_freq(nx);
                 let eq_db = composite_parametric_eq_response_db(
                     48_000.0,
@@ -4033,7 +4093,7 @@ impl VoiceApp {
                     format!("{:.0}Hz", freq)
                 };
                 let hud_txt = format!("{freq_s} · FILTER {eq_db:+.1}dB · VOICE {v_db:+.0}dB · DBL-CLK ADD · R-CLK DEL");
-                let hud_r = Rect::from_min_size(rect.min + egui::vec2(6.0, 4.0), egui::vec2(396.0, 18.0));
+                let hud_r = Rect::from_min_size(rect.min + egui::vec2(pad_left + 4.0, 4.0), egui::vec2(396.0, 18.0));
                 p.rect_filled(hud_r, 0.0, pal.surface.linear_multiply(0.92));
                 p.rect_stroke(hud_r, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
                 p.text(hud_r.center(), egui::Align2::CENTER_CENTER, hud_txt, egui::FontId::monospace(9.0), pal.ink);
@@ -5114,19 +5174,22 @@ fn draw_thresh_scope(
     p.rect_filled(rect, 0.0, pal.recessed);
 
     // Subtle dB reference grid lines
-    for db in [-60.0f32, -40.0, -20.0] {
+    for db in [-70.0f32, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0] {
         let y = rect.bottom() - ((db - min_db) / (max_db - min_db)) * rect.height();
+        let major = matches!(db as i32, -60 | -40 | -20 | -10);
         p.line_segment(
             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.0, pal.border.linear_multiply(0.45)),
+            Stroke::new(1.0, pal.border.linear_multiply(if major { 0.55 } else { 0.25 })),
         );
-        p.text(
-            Pos2::new(rect.left() + 4.0, y - 2.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("{db:.0}"),
-            egui::FontId::monospace(9.0),
-            pal.muted.linear_multiply(0.75),
-        );
+        if major {
+            p.text(
+                Pos2::new(rect.left() + 5.0, y - 2.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{db:.0} dB"),
+                egui::FontId::monospace(10.5),
+                pal.muted.linear_multiply(0.85),
+            );
+        }
     }
 
     // Scrolling live waveform bars
@@ -5160,16 +5223,22 @@ fn draw_thresh_scope(
     if peak_hold_db > min_db + 1.0 {
         let pk_norm = ((peak_hold_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
         let pk_y = (rect.bottom() - pk_norm * rect.height()).round();
-        let pk_col = pal.ok.linear_multiply(0.8);
+        let pk_col = pal.ok.linear_multiply(0.9);
         p.line_segment(
             [Pos2::new(rect.left(), pk_y), Pos2::new(rect.right(), pk_y)],
-            Stroke::new(1.0, pk_col),
+            Stroke::new(1.2, pk_col),
         );
+        let lbl_y = (pk_y - 2.0).max(rect.top() + 12.0);
+        let pill = Rect::from_min_max(
+            Pos2::new(rect.left() + 42.0, lbl_y - 13.0),
+            Pos2::new(rect.left() + 128.0, lbl_y),
+        );
+        p.rect_filled(pill, 0.0, pal.bg.linear_multiply(0.85));
         p.text(
-            Pos2::new(rect.left() + 26.0, (pk_y - 2.0).max(rect.top() + 10.0)),
+            Pos2::new(rect.left() + 46.0, lbl_y - 1.0),
             egui::Align2::LEFT_BOTTOM,
             format!("MAX {:.1} dB", peak_hold_db),
-            egui::FontId::monospace(9.5),
+            egui::FontId::monospace(10.5),
             pk_col,
         );
     }
@@ -5180,15 +5249,134 @@ fn draw_thresh_scope(
     let th_col = if enabled { pal.accent } else { pal.muted };
     p.line_segment(
         [Pos2::new(rect.left(), th_y), Pos2::new(rect.right(), th_y)],
-        Stroke::new(2.0, th_col),
+        Stroke::new(2.2, th_col),
     );
+    let th_lbl_y = (th_y - 3.0).max(rect.top() + 13.0);
+    let th_pill = Rect::from_min_max(
+        Pos2::new(rect.right() - 108.0, th_lbl_y - 14.0),
+        Pos2::new(rect.right() - 4.0, th_lbl_y),
+    );
+    p.rect_filled(th_pill, 0.0, pal.bg.linear_multiply(0.85));
     p.text(
-        Pos2::new(rect.right() - 6.0, (th_y - 3.0).max(rect.top() + 11.0)),
+        Pos2::new(rect.right() - 8.0, th_lbl_y - 1.0),
         egui::Align2::RIGHT_BOTTOM,
         format!("THRESH {:.0} dB", *threshold_db),
-        egui::FontId::monospace(10.0),
+        egui::FontId::monospace(11.0),
         th_col,
     );
+
+    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+}
+
+fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) {
+    let w = ui.available_width().max(180.0);
+    let h = 32.0;
+    let (rect, _resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let p = ui.painter();
+
+    p.rect_filled(rect, 0.0, pal.recessed);
+
+    let bar_top = rect.top() + 2.0;
+    let bar_h = 16.0;
+    let bar_bottom = bar_top + bar_h;
+    let scale_y = bar_bottom + 2.0;
+
+    let mut best_i = 0usize;
+    let mut best_db = -120.0f32;
+    for (i, &db) in spec_db.iter().enumerate() {
+        if db > best_db {
+            best_db = db;
+            best_i = i;
+        }
+    }
+
+    let n = SPECTRUM_BINS as f32;
+    let bin_w = (rect.width() - 4.0) / n;
+    for (i, &db) in spec_db.iter().enumerate() {
+        let norm = ((db + 64.0) / 56.0).clamp(0.0, 1.0);
+        if norm > 0.01 {
+            let x0 = rect.left() + 2.0 + i as f32 * bin_w;
+            let x1 = (x0 + (bin_w - 1.5).max(1.5)).min(rect.right() - 2.0);
+            let y0 = bar_bottom - norm * bar_h;
+            let col = if i == best_i && best_db > -54.0 {
+                pal.accent
+            } else {
+                pal.ok.linear_multiply(0.85)
+            };
+            p.rect_filled(Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, bar_bottom)), 0.0, col);
+        }
+    }
+
+    p.line_segment(
+        [Pos2::new(rect.left() + 1.0, bar_bottom + 0.5), Pos2::new(rect.right() - 1.0, bar_bottom + 0.5)],
+        Stroke::new(1.0, pal.border.linear_multiply(0.6)),
+    );
+
+    let log_min = 20.0f32.log10();
+    let log_span = 20_000.0f32.log10() - log_min;
+    let ticks: &[(f32, Option<&str>, bool)] = &[
+        (20.0, Some("20"), false),
+        (30.0, Some("3"), false),
+        (40.0, Some("4"), false),
+        (50.0, Some("5"), false),
+        (60.0, Some("6"), false),
+        (70.0, Some("7"), false),
+        (80.0, Some("8"), false),
+        (90.0, None, false),
+        (100.0, Some("100"), true),
+        (200.0, Some("2"), false),
+        (300.0, Some("3"), false),
+        (400.0, Some("4"), false),
+        (500.0, Some("5"), false),
+        (600.0, Some("6"), false),
+        (700.0, Some("7"), false),
+        (800.0, Some("8"), false),
+        (900.0, None, false),
+        (1000.0, Some("1k"), true),
+        (2000.0, Some("2"), false),
+        (3000.0, Some("3"), false),
+        (4000.0, Some("4"), false),
+        (5000.0, Some("5"), false),
+        (6000.0, Some("6"), false),
+        (7000.0, Some("7"), false),
+        (8000.0, Some("8"), false),
+        (9000.0, None, false),
+        (10000.0, Some("10k"), true),
+        (20000.0, Some("20k"), false),
+    ];
+    let font = egui::FontId::monospace(8.5);
+    for &(hz, label_opt, is_major) in ticks {
+        let nx = ((hz.log10() - log_min) / log_span).clamp(0.0, 1.0);
+        let x = rect.left() + 8.0 + nx * (rect.width() - 16.0);
+        p.line_segment(
+            [Pos2::new(x, bar_bottom + 0.5), Pos2::new(x, bar_bottom + if is_major { 3.5 } else { 2.5 })],
+            Stroke::new(1.0, if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted }),
+        );
+        if let Some(label) = label_opt {
+            p.text(
+                Pos2::new(x, scale_y + 1.0),
+                egui::Align2::CENTER_TOP,
+                label,
+                font.clone(),
+                if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted },
+            );
+        }
+    }
+
+    if best_db > -54.0 {
+        let peak_hz = 20.0 * (20_000.0 / 20.0f32).powf((best_i as f32 + 0.5) / n);
+        let peak_txt = if peak_hz >= 1000.0 {
+            format!("PEAK {:.1}k", peak_hz / 1000.0)
+        } else {
+            format!("PEAK {:.0}Hz", peak_hz)
+        };
+        let galley = p.layout_no_wrap(peak_txt, font, pal.accent);
+        let pad = egui::vec2(4.0, 1.0);
+        let tag_pos = Pos2::new(rect.right() - 4.0 - galley.size().x, rect.top() + 2.0);
+        let tag_rect = Rect::from_min_size(tag_pos - pad, galley.size() + pad * 2.0);
+        p.rect_filled(tag_rect, 0.0, pal.bg.linear_multiply(0.85));
+        p.galley(tag_pos, galley, pal.accent);
+    }
 
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 }

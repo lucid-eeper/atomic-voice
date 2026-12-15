@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.6",
-    "sha256":  "308eaf3fda075dfcc13c693092b832772241e32cacaabd56b545bce6e4e88753",
-    "size":  53198124,
+    "version":  "0.2.8",
+    "sha256":  "61facfc7a3ddeb2978cbac88b41ef7b687408d8e538b5084748845d11b2f7c09",
+    "size":  53203072,
     "chunks":  [
-                   "v0.2.6-part00",
-                   "v0.2.6-part01",
-                   "v0.2.6-part02",
-                   "v0.2.6-part03"
+                   "v0.2.8-part00",
+                   "v0.2.8-part01",
+                   "v0.2.8-part02",
+                   "v0.2.8-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Fix settings migration on update, silence virtual cable when Blueprint wire is cut, add MAX dB peak-hold meter to Gate \u0026 Comp",
-    "released_at":  "2026-12-15T20:44:51.8387222Z"
+    "notes":  "Pro logarithmic decade frequency scale + dB axis on EQ, live frequency activity strip under Gate/Comp/De-Ess, and larger dynamic graphs",
+    "released_at":  "2026-12-15T20:57:45.6006218Z"
 }
