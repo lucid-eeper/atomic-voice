@@ -65,6 +65,8 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_CLOSE: u32 = 0x0010;
 const WM_APP: u32 = 0x8000;
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_SHOW_EXISTING: u32 = WM_APP + 2;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_RBUTTONUP: u32 = 0x0205;
@@ -228,6 +230,13 @@ extern "system" {
     fn DeleteObject(ho: isize) -> i32;
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(lp_mutex_attributes: *const c_void, b_initial_owner: i32, lp_name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(h_object: isize) -> i32;
+}
+
 const GWLP_USERDATA: i32 = -21;
 
 struct TrayState {
@@ -318,6 +327,12 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     if tb_msg != 0 && msg == tb_msg && !ptr.is_null() {
         let st = &*ptr;
         add_tray_icon(hwnd, st.hicon);
+        return 0;
+    }
+    if msg == WM_SHOW_EXISTING && !ptr.is_null() {
+        let st = &*ptr;
+        restore_main_window(&st.ctx);
+        let _ = st.cmd_tx.send(TrayCmd::Show);
         return 0;
     }
     if msg == WM_TRAY && !ptr.is_null() {
@@ -507,4 +522,74 @@ unsafe fn add_tray_icon(hwnd: isize, hicon: isize) {
         *d = s;
     }
     Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+/// Holds the Windows named mutex for the lifetime of the process.
+pub struct SingleInstanceGuard(isize);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                CloseHandle(self.0);
+            }
+            self.0 = 0;
+        }
+    }
+}
+
+fn acquire_named_mutex(name: &str) -> Option<SingleInstanceGuard> {
+    let wname = wide_z(name);
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 1, wname.as_ptr());
+        if h == 0 {
+            return Some(SingleInstanceGuard(0));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(SingleInstanceGuard(h))
+    }
+}
+
+/// Acquire the single-instance lock. If another instance is already running and
+/// `notify_existing` is true, bring the existing window to the foreground.
+pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGuard> {
+    let guard = acquire_named_mutex("Local\\AtomicVoiceSingleInstanceMutex");
+    if guard.is_none() && notify_existing {
+        unsafe {
+            let cls = wide_z("AtomicVoiceTrayWnd");
+            let title = wide_z("AtomicVoiceTray");
+            let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
+            if tray_hwnd != 0 {
+                PostMessageW(tray_hwnd, WM_SHOW_EXISTING, 0, 0);
+            } else {
+                let win_title = wide_z("Atomic Voice");
+                let hwnd = FindWindowW(std::ptr::null(), win_title.as_ptr());
+                if hwnd != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+    guard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_mutex_blocks_duplicate_until_dropped() {
+        let name = format!("Local\\AtomicVoiceTestMutex_{}", std::process::id());
+        let first = acquire_named_mutex(&name);
+        assert!(first.is_some());
+        let second = acquire_named_mutex(&name);
+        assert!(second.is_none());
+        drop(first);
+        let third = acquire_named_mutex(&name);
+        assert!(third.is_some());
+    }
 }

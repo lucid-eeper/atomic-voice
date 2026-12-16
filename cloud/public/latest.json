@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.9",
-    "sha256":  "2a18e4b2c6cd6ee2d296306d8d19c4c182c3dd1f02baaac9c8e27f2d809333b0",
-    "size":  53203700,
+    "version":  "0.2.10",
+    "sha256":  "831f410916f58c85807e458acfde8c27b14063b1a28faf17627d18a64dd34028",
+    "size":  53203888,
     "chunks":  [
-                   "v0.2.9-part00",
-                   "v0.2.9-part01",
-                   "v0.2.9-part02",
-                   "v0.2.9-part03"
+                   "v0.2.10-part00",
+                   "v0.2.10-part01",
+                   "v0.2.10-part02",
+                   "v0.2.10-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Major memory \u0026 CPU optimization: lazy single-model noise suppression, lazy STT, zero-idle tray mode, faster FFT, stripped binary",
-    "released_at":  "2026-12-15T21:09:37.7650302Z"
+    "notes":  "Single-instance guard: prevents duplicate app windows and focuses existing instance",
+    "released_at":  "2026-12-16T14:56:40.5714929Z"
 }
