@@ -2566,7 +2566,7 @@ impl eframe::App for VoiceApp {
                         crate::updater::UpdateState::Error(err) => {
                             let resp = ui
                                 .horizontal(|ui| {
-                                    if ink_button(ui, pal, "UPD ERR", true, true, 24.0) {
+                                    if ink_button(ui, pal, "UPDATE ERROR", true, true, 24.0) {
                                         self.updater.check_now();
                                     }
                                 })
@@ -4025,9 +4025,9 @@ impl VoiceApp {
                     if cfg!(windows) {
                         modes.push((InputMode::Asio, "ASIO"));
                     }
-                    modes.push((InputMode::LowLatency, "LOW LAT"));
-                    modes.push((InputMode::Exclusive, "EXCL"));
-                    modes.push((InputMode::Standard, "STD"));
+                    modes.push((InputMode::LowLatency, "LOW LATENCY"));
+                    modes.push((InputMode::Exclusive, "EXCLUSIVE"));
+                    modes.push((InputMode::Standard, "STANDARD"));
                     ink_segmented(ui, pal, &mut self.s.input_mode, &modes, true);
                     if ink_button(ui, pal, "REFRESH", false, true, 26.0) {
                         self.refresh_devices();
@@ -4371,7 +4371,7 @@ impl VoiceApp {
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
                 ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "THRESH", &mut self.s.comp_threshold_db, -50.0..=0.0, -24.0, " dB", self.s.comp_on, w3);
+                    ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.comp_threshold_db, -50.0..=0.0, -24.0, " dB", self.s.comp_on, w3);
                     ink_scrub_bar(ui, pal, "RATIO", &mut self.s.comp_ratio, 1.0..=10.0, 3.0, ":1", self.s.comp_on, w3);
                     ink_scrub_bar(ui, pal, "MAKEUP", &mut self.s.comp_makeup_db, 0.0..=24.0, 6.0, " dB", self.s.comp_on, w3);
                 });
@@ -4545,7 +4545,7 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ink_scrub_bar(ui, pal, "OUT VOL", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", true, w3);
                     ink_scrub_bar(ui, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", true, w3);
-                    ink_scrub_bar(ui, pal, "MON VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, w3);
+                    ink_scrub_bar(ui, pal, "MONITOR VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, w3);
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -4575,7 +4575,7 @@ impl VoiceApp {
                     }
                     ink_toggle(ui, pal, "AUTO-UPD", &mut self.s.auto_check_updates);
                     if let EngineState::Running { info, .. } = &self.state {
-                        let out_mode = if info.cable_config.starts_with("exclusive") { "EXCL" } else { "SHARED" };
+                        let out_mode = if info.cable_config.starts_with("exclusive") { "EXCLUSIVE" } else { "SHARED" };
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
                     }
                 });
@@ -4981,7 +4981,7 @@ impl VoiceApp {
                     self.confirm_delete_preset = None;
                     self.s.save_custom_preset(cur);
                 }
-                if ink_button(ui, pal, "REN", false, true, 18.0) {
+                if ink_button(ui, pal, "RENAME", false, true, 18.0) {
                     self.confirm_delete_preset = None;
                     self.renaming_preset = Some((cur.clone(), cur.clone()));
                 }
@@ -5370,7 +5370,7 @@ impl VoiceApp {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                         if !recording {
                             ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
-                            ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 58.0, 22.0);
+                            ink_toggle_w(ui, pal, "PROCESSED", &mut self.s.rec_processed, 92.0, 22.0);
                             ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
                         }
                         if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
@@ -5388,7 +5388,7 @@ impl VoiceApp {
                             ("IN", if !running || self.shown_in_db <= -65.0 { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_in_db) }, pal.ok),
                             ("OUT", if !running || self.out_is_silent { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_out_db) }, pal.ink),
                             ("GATE", if !self.s.gate_on { "OFF".to_string() } else if self.gate_open { "OPEN".to_string() } else { "SHUT".to_string() }, if self.gate_open { pal.ok } else { pal.amber }),
-                            ("GR", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
+                            ("COMP", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
                         ];
                         for (lbl, val, col) in cells {
                             let (cr, _) = ui.allocate_exact_size(egui::vec2(cell_w, 22.0), egui::Sense::hover());
@@ -5971,7 +5971,7 @@ impl VoiceApp {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                             if !recording {
                                 ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
-                                ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 58.0, 22.0);
+                                ink_toggle_w(ui, pal, "PROCESSED", &mut self.s.rec_processed, 92.0, 22.0);
                                 ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
                             }
                             if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
@@ -5989,7 +5989,7 @@ impl VoiceApp {
                                 ("IN", if !running || self.shown_in_db <= -65.0 { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_in_db) }, pal.ok),
                                 ("OUT", if !running || self.out_is_silent { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_out_db) }, pal.ink),
                                 ("GATE", if !self.s.gate_on { "OFF".to_string() } else if self.gate_open { "OPEN".to_string() } else { "SHUT".to_string() }, if self.gate_open { pal.ok } else { pal.amber }),
-                                ("GR", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
+                                ("COMP", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
                             ];
                             for (lbl, val, col) in cells {
                                 let (cr, _) = ui.allocate_exact_size(egui::vec2(cell_w, 22.0), egui::Sense::hover());

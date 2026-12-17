@@ -1,5 +1,12 @@
 # Atomic Voice — Changelog
 
+## v0.2.22 — Workspaces, Downloadable Speech Models & Clearer Labels
+- New workspace tabs: Audiobook and Booth can be closed (×) to free their memory and reopened from the + tab. New installs start with just Chain; existing setups keep their tabs.
+- The top bar has a ☰ menu with the theme, your version and Check for updates.
+- Voice Follow can now use a downloadable speech model, chosen on the + page: Standard (Streaming Zipformer, about 70 MB) or High accuracy (NVIDIA Nemotron 0.6B, about 630 MB). Models download from the official sherpa-onnx release, are checked before use, and can be removed any time. Windows speech stays as the fallback.
+- Fixed the window shrinking to a tiny size when restored from maximized.
+- Spelled out shortened labels: RENAME, EXCLUSIVE, STANDARD, LOW LATENCY, PROCESSED, THRESHOLD, MONITOR VOL, UPDATE ERROR.
+
 ## v0.2.21 — Lighter Voice Follow, Faster Audiobook Page & Window Fixes
 - Voice Follow's speech recognizer now runs only while you use it (Audiobook open, FOLLOW on, engine running) and frees its memory when you leave, minimize, or turn FOLLOW off. It always closes with the app and restarts itself if it crashes.
 - The Follow badge now shows what is really happening: FOLLOW OFF, ENGINE OFF (click to start), STARTING, NO RECOGNIZER, STT FAILED, MUTED, READY, LISTENING and WORD LOCK.

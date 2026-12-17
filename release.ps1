@@ -113,7 +113,9 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $changelogPath = Join-Path $Root "cloud\public\changelog.json"
 $changelogList = New-Object System.Collections.Generic.List[object]
 if (Test-Path $changelogPath) {
-    $existing = Get-Content $changelogPath -Raw | ConvertFrom-Json
+    # Read as UTF-8: PowerShell 5.1 otherwise reads it as ANSI and re-encodes every non-ASCII
+    # character on each release, which snowballed the v0.2.8 plus-minus sign into thousands of junk characters.
+    $existing = [System.IO.File]::ReadAllText($changelogPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
     foreach ($entry in $existing) {
         if ($entry.version -ne "v$Version") {
             $changelogList.Add($entry)

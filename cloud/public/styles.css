@@ -91,9 +91,12 @@ a.link { color: var(--ok); }
 
 .changelog-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .release {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--recessed);
   border: 1px solid var(--border);
   padding: 14px 16px;
