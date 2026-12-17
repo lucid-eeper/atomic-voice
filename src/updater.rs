@@ -197,10 +197,30 @@ fn hidden_cmd(exe: &str) -> Command {
     cmd
 }
 
+pub fn cache_busted_url(base: &str, token: &str) -> String {
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}v={token}")
+}
+
 fn fetch_manifest() -> Result<ReleaseManifest, String> {
-    let url = format!("{UPDATE_BASE_URL}/latest.json");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{UPDATE_BASE_URL}/latest.json?t={ts}");
     let out = hidden_cmd("curl.exe")
-        .args(["-fsSL", "--max-time", "10", &url])
+        .args([
+            "-fsSL",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
+            "-H",
+            "Cache-Control: no-cache",
+            "--max-time",
+            "12",
+            &url,
+        ])
         .output()
         .map_err(|e| format!("curl failed: {e}"))?;
     if !out.status.success() {
@@ -214,14 +234,21 @@ fn download_verify_and_run(manifest: &ReleaseManifest) -> Result<PathBuf, String
     let dest = std::env::temp_dir().join("AtomicVoiceSetup.exe");
     let _ = std::fs::remove_file(&dest);
 
+    let dl_url = cache_busted_url(&manifest.url, &manifest.version);
     let out = hidden_cmd("curl.exe")
         .args([
             "-fsSL",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "2",
+            "-H",
+            "Cache-Control: no-cache",
             "--max-time",
             "180",
             "-o",
             &dest.to_string_lossy(),
-            &manifest.url,
+            &dl_url,
         ])
         .output()
         .map_err(|e| format!("Download failed: {e}"))?;
@@ -244,20 +271,24 @@ fn download_verify_and_run(manifest: &ReleaseManifest) -> Result<PathBuf, String
     let got_hash = String::from_utf8_lossy(&hash_out.stdout).trim().to_ascii_lowercase();
     if got_hash.is_empty() || got_hash != manifest.sha256 {
         let _ = std::fs::remove_file(&dest);
-        return Err("Installer SHA-256 verification failed".into());
+        let exp_p: String = manifest.sha256.chars().take(8).collect();
+        let got_p: String = got_hash.chars().take(8).collect();
+        return Err(format!("Installer SHA-256 mismatch (expected {exp_p}, got {got_p})"));
     }
 
-    Command::new(&dest)
-        .args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-        ])
+    Ok(dest)
+}
+
+pub fn launch_installer_after_exit(installer_path: &std::path::Path) -> Result<(), String> {
+    let path_str = installer_path.to_string_lossy();
+    let cmd_str = format!(
+        "timeout /t 2 /nobreak >nul & start \"\" \"{path_str}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
+    );
+    hidden_cmd("cmd.exe")
+        .args(["/C", &cmd_str])
         .spawn()
         .map_err(|e| format!("Failed to launch installer: {e}"))?;
-
-    Ok(dest)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -286,5 +317,17 @@ mod tests {
         assert_eq!(m.sha256, "abcdef0123456789");
         assert_eq!(m.size, 31_457_280);
         assert_eq!(m.notes, "Bug fixes & \"faster\" RVC");
+    }
+
+    #[test]
+    fn cache_busted_url_appends_query_cleanly() {
+        assert_eq!(
+            cache_busted_url("https://voice.lucideeper.com/download/AtomicVoiceSetup.exe", "0.2.18"),
+            "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe?v=0.2.18"
+        );
+        assert_eq!(
+            cache_busted_url("https://voice.lucideeper.com/download/AtomicVoiceSetup.exe?foo=1", "0.2.18"),
+            "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe?foo=1&v=0.2.18"
+        );
     }
 }

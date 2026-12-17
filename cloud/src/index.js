@@ -38,9 +38,9 @@ function applySecurity(res, kind, cacheControl, etag, isWorkersDev) {
   return headers;
 }
 
-async function getManifest(env, origin) {
+async function getManifest(env, origin, bypassCache = false) {
   const now = Date.now();
-  if (cachedManifest && now - cachedManifestAt < MANIFEST_TTL_MS) {
+  if (!bypassCache && cachedManifest && now - cachedManifestAt < MANIFEST_TTL_MS) {
     return cachedManifest;
   }
   const res = await env.ASSETS.fetch(new Request(new URL("/latest.json", origin)));
@@ -68,28 +68,30 @@ export default {
     }
 
     if (url.pathname === "/latest.json" || url.pathname === "/changelog.json") {
+      const bypass = url.searchParams.has("t") || url.searchParams.has("v");
       const assetReq = new Request(new URL(url.pathname, url.origin), { method: request.method });
       const res = await env.ASSETS.fetch(assetReq);
       let etag = null;
       if (url.pathname === "/latest.json" && res.ok) {
-        const m = await getManifest(env, url.origin);
+        const m = await getManifest(env, url.origin, bypass);
         if (m && typeof m.sha256 === "string" && m.sha256) {
           etag = `"${m.sha256}"`;
-          if (request.headers.get("If-None-Match") === etag) {
+          if (!bypass && request.headers.get("If-None-Match") === etag) {
             return new Response(null, {
               status: 304,
-              headers: applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag, isWorkersDev),
+              headers: applySecurity(res, "api", "no-store, max-age=0", etag, isWorkersDev),
             });
           }
         }
       }
-      const headers = applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag, isWorkersDev);
+      const headers = applySecurity(res, "api", "no-store, max-age=0", etag, isWorkersDev);
       headers.set("Content-Type", "application/json; charset=utf-8");
       return new Response(request.method === "HEAD" ? null : res.body, { status: res.status, headers });
     }
 
     if (url.pathname === "/download/AtomicVoiceSetup.exe") {
-      const manifest = await getManifest(env, url.origin);
+      const bypass = url.searchParams.has("t") || url.searchParams.has("v");
+      const manifest = await getManifest(env, url.origin, bypass);
       if (!manifest) {
         return new Response("Release manifest not found", { status: 404, headers: securityHeaders("download") });
       }

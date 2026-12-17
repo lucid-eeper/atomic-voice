@@ -7,7 +7,7 @@ use crate::dsp::{
     single_band_response_db, SPECTRUM_BINS,
 };
 use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
-use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoicePreset, EQ_BANDS, MAX_EQ_BANDS};
+use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoicePreset, MAX_EQ_BANDS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
@@ -223,6 +223,7 @@ pub struct VoiceApp {
 
     // Cloud auto-updater
     updater: crate::updater::Updater,
+    update_launched: bool,
 
     // Background device hot-plug & auto-reconnect
     dev_poll_rx: Option<Receiver<(Vec<String>, Vec<String>, Vec<String>)>>,
@@ -361,6 +362,7 @@ impl VoiceApp {
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
+            update_launched: false,
             dev_poll_rx: None,
             last_dev_poll: std::time::Instant::now(),
             last_cb_count: 0,
@@ -777,6 +779,52 @@ fn snap_rect(r: Rect) -> Rect {
     )
 }
 
+fn fit_font_size(text_w: f32, max_w: f32, base_size: f32, min_size: f32) -> f32 {
+    if text_w > max_w && text_w > 1.0 {
+        (base_size * (max_w / text_w)).clamp(min_size, base_size)
+    } else {
+        base_size
+    }
+}
+
+fn measure_mono_text_w(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    let p = ui.painter();
+    text.split('\n')
+        .map(|line| {
+            p.layout_no_wrap(line.to_string(), egui::FontId::monospace(size), Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+}
+
+fn paint_fitted_text(
+    p: &egui::Painter,
+    rect: Rect,
+    align: egui::Align2,
+    text: &str,
+    base_size: f32,
+    min_size: f32,
+    color: Color32,
+) {
+    let max_w = (rect.width() - 4.0).max(4.0);
+    let widest = text
+        .split('\n')
+        .map(|line| {
+            p.layout_no_wrap(line.to_string(), egui::FontId::monospace(base_size), color)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let fs = fit_font_size(widest, max_w, base_size, min_size);
+    let pos = match align {
+        egui::Align2::LEFT_CENTER => Pos2::new(rect.left() + 2.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER => Pos2::new(rect.right() - 2.0, rect.center().y),
+        _ => rect.center(),
+    };
+    p.with_clip_rect(rect.shrink(1.0)).text(pos, align, text, egui::FontId::monospace(fs), color);
+}
+
 fn ink_frame(pal: Palette, fill: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(fill)
@@ -945,20 +993,22 @@ fn ink_scrub_bar_fmt(
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, border_col), egui::StrokeKind::Inside);
 
     let text_col = if enabled { pal.ink } else { pal.muted };
-    p.text(
-        Pos2::new(rect.left() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::monospace(10.5),
-        text_col,
+    let val_str = fmt(*value);
+    let val_w = p
+        .layout_no_wrap(val_str.clone(), egui::FontId::monospace(11.0), text_col)
+        .size()
+        .x;
+    let val_box_w = (val_w + 10.0).min(rect.width() * 0.52);
+    let val_rect = Rect::from_min_max(
+        Pos2::new(rect.right() - val_box_w - 4.0, rect.top()),
+        Pos2::new(rect.right() - 4.0, rect.bottom()),
     );
-    p.text(
-        Pos2::new(rect.right() - 8.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        fmt(*value),
-        egui::FontId::monospace(11.0),
-        text_col,
+    let lbl_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 4.0, rect.top()),
+        Pos2::new((rect.right() - val_box_w - 8.0).max(rect.left() + 12.0), rect.bottom()),
     );
+    paint_fitted_text(p, lbl_rect, egui::Align2::LEFT_CENTER, label, 10.5, 7.5, text_col);
+    paint_fitted_text(p, val_rect, egui::Align2::RIGHT_CENTER, &val_str, 11.0, 8.0, text_col);
 }
 
 fn ink_scrub_bar(
@@ -1044,13 +1094,11 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
     let press_y = if pressed { 1.0 } else { 0.0 };
     let icon_c = Pos2::new(rect.left() + 11.0, rect.center().y + press_y);
     draw_toggle_icon(p, icon_c, label, *value, txt_col);
-    p.text(
-        Pos2::new(rect.left() + 20.0 + (rect.width() - 22.0) * 0.5, rect.center().y + press_y),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::monospace(10.0),
-        txt_col,
+    let text_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 19.0, rect.top() + press_y),
+        Pos2::new(rect.right() - 2.0, rect.bottom() + press_y),
     );
+    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, label, 10.0, 7.5, txt_col);
     if resp.clicked() {
         *value = !*value;
         true
@@ -1060,7 +1108,7 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
 }
 
 fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) -> bool {
-    let w = (label.chars().count() as f32 * 7.2 + 28.0).max(74.0);
+    let w = (measure_mono_text_w(ui, label, 10.0) + 32.0).max(74.0);
     ink_toggle_w(ui, pal, label, value, w, 26.0)
 }
 
@@ -1104,18 +1152,13 @@ fn ink_button_w(
         pal.ink
     };
     let press_y = if pressed { 1.0 } else { 0.0 };
-    p.text(
-        rect.center() + egui::vec2(0.0, press_y),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::monospace(10.5),
-        txt_col,
-    );
+    let text_rect = rect.translate(egui::vec2(0.0, press_y));
+    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, label, 10.5, 7.5, txt_col);
     enabled && resp.clicked()
 }
 
 fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabled: bool, height: f32) -> bool {
-    let w = (label.chars().count() as f32 * 7.4 + 20.0).max(56.0);
+    let w = (measure_mono_text_w(ui, label, 10.5) + 20.0).max(56.0);
     ink_button_w(ui, pal, label, primary, enabled, w, height)
 }
 
@@ -1223,7 +1266,7 @@ fn ink_segmented<T: PartialEq + Copy>(
         ui.spacing_mut().item_spacing.x = 0.0;
         for &(item, label) in items {
             let active = *value == item;
-            let w = (label.chars().count() as f32 * 7.4 + 18.0).max(52.0);
+            let w = (measure_mono_text_w(ui, label, 10.5) + 18.0).max(52.0);
             let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
             let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w.round(), 26.0), sense);
             let rect = snap_rect(raw_rect);
@@ -1247,7 +1290,7 @@ fn ink_segmented<T: PartialEq + Copy>(
             } else {
                 pal.muted
             };
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::monospace(10.5), txt_col);
+            paint_fitted_text(p, rect, egui::Align2::CENTER_CENTER, label, 10.5, 7.5, txt_col);
             if enabled && resp.clicked() && !active {
                 *value = item;
                 changed = true;
@@ -1418,6 +1461,16 @@ impl eframe::App for VoiceApp {
                 }
             }
         }
+        if let crate::updater::UpdateState::ReadyToRestart(installer_path) = self.updater.state() {
+            if !self.update_launched {
+                self.update_launched = true;
+                let _ = crate::updater::launch_installer_after_exit(&installer_path);
+            }
+            self.quitting.store(true, Ordering::SeqCst);
+            self.stop();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
             self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
             self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
@@ -1442,12 +1495,6 @@ impl eframe::App for VoiceApp {
 
         self.is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         self.is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-
-        if matches!(self.updater.state(), crate::updater::UpdateState::ReadyToRestart(_)) {
-            self.quitting.store(true, Ordering::SeqCst);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
 
         // Poll non-blocking file picker
         if let Some(rx) = &self.file_pick_rx {
@@ -1778,7 +1825,7 @@ impl eframe::App for VoiceApp {
             };
 
             // Left Fixed Cluster
-            let left_w = 556.0_f32.min(row.width() * 0.58);
+            let left_w = 640.0_f32.min(row.width() * 0.62);
             let left_rect = Rect::from_min_size(row.min, egui::vec2(left_w, 26.0));
             let mut left_used_max_x = left_rect.left();
             ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
@@ -1792,13 +1839,13 @@ impl eframe::App for VoiceApp {
                     ui.add_space(4.0);
 
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for (pg, lbl) in [
-                        (AppPage::Chain, "01 // CHAIN"),
-                        (AppPage::Audiobook, "02 // AUDIOBOOK"),
-                        (AppPage::Booth, "03 // BOOTH"),
+                    for (pg, lbl, tab_w) in [
+                        (AppPage::Chain, "01 // CHAIN", 104.0),
+                        (AppPage::Audiobook, "02 // AUDIOBOOK", 128.0),
+                        (AppPage::Booth, "03 // BOOTH", 104.0),
                     ] {
                         let active = self.page == pg;
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(114.0, 24.0), egui::Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 24.0), egui::Sense::click());
                         let r = snap_rect(r);
                         let p = ui.painter();
                         p.rect_filled(r, 0.0, if active { pal.ink } else { pal.recessed });
@@ -1808,14 +1855,22 @@ impl eframe::App for VoiceApp {
                             Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
                             egui::StrokeKind::Inside,
                         );
-                        if recording && pg == self.page && matches!(pg, AppPage::Audiobook | AppPage::Booth) {
+                        let has_rec_dot = recording && pg == self.page && matches!(pg, AppPage::Audiobook | AppPage::Booth);
+                        if has_rec_dot {
                             p.circle_filled(Pos2::new(r.left() + 8.0, r.center().y), 3.0, pal.accent);
                         }
-                        p.text(
-                            r.center(),
+                        let lbl_r = if has_rec_dot {
+                            Rect::from_min_max(Pos2::new(r.left() + 12.0, r.top()), r.max)
+                        } else {
+                            r
+                        };
+                        paint_fitted_text(
+                            p,
+                            lbl_r,
                             egui::Align2::CENTER_CENTER,
                             lbl,
-                            egui::FontId::monospace(10.5),
+                            10.5,
+                            8.0,
                             if active { pal.bg } else { pal.ink },
                         );
                         if resp.clicked() {
@@ -1828,28 +1883,38 @@ impl eframe::App for VoiceApp {
                     match st {
                         crate::updater::UpdateState::Available(m) => {
                             let lbl = format!("UPDATE v{}", m.version);
-                            if ink_button_w(ui, pal, &lbl, true, true, 92.0, 24.0) {
+                            if ink_button(ui, pal, &lbl, true, true, 24.0) {
                                 self.updater.download_and_install(m);
                             }
                         }
                         crate::updater::UpdateState::Downloading(_) => {
-                            let _ = ink_button_w(ui, pal, "UPDATING...", true, false, 88.0, 24.0);
+                            let _ = ink_button(ui, pal, "UPDATING...", true, false, 24.0);
                         }
                         crate::updater::UpdateState::Checking => {
-                            let _ = ink_button_w(ui, pal, "CHECKING...", false, false, 84.0, 24.0);
+                            let _ = ink_button(ui, pal, "CHECKING...", false, false, 24.0);
                         }
                         crate::updater::UpdateState::UpToDate => {
                             let lbl = format!("v{} OK", crate::updater::CURRENT_VERSION);
-                            if ink_button_w(ui, pal, &lbl, false, true, 76.0, 24.0) {
+                            if ink_button(ui, pal, &lbl, false, true, 24.0) {
                                 self.updater.check_now();
                             }
                         }
                         crate::updater::UpdateState::ReadyToRestart(_) => {
-                            let _ = ink_button_w(ui, pal, "RESTART...", true, false, 82.0, 24.0);
+                            let _ = ink_button(ui, pal, "RESTART...", true, false, 24.0);
                         }
-                        crate::updater::UpdateState::Idle | crate::updater::UpdateState::Error(_) => {
+                        crate::updater::UpdateState::Error(err) => {
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    if ink_button(ui, pal, "UPD ERR", true, true, 24.0) {
+                                        self.updater.check_now();
+                                    }
+                                })
+                                .response;
+                            let _ = resp.on_hover_text(format!("Update failed: {err}\nClick to retry"));
+                        }
+                        crate::updater::UpdateState::Idle => {
                             let lbl = format!("v{}", crate::updater::CURRENT_VERSION);
-                            if ink_button_w(ui, pal, &lbl, false, true, 56.0, 24.0) {
+                            if ink_button(ui, pal, &lbl, false, true, 24.0) {
                                 self.updater.check_now();
                             }
                         }
@@ -1955,7 +2020,7 @@ impl eframe::App for VoiceApp {
                         Stroke::new(1.5, if has_err { pal.accent } else { pal.border }),
                         egui::StrokeKind::Inside,
                     );
-                    tp.text(tel_r.center(), egui::Align2::CENTER_CENTER, tel_txt, egui::FontId::monospace(10.0), tel_col);
+                    paint_fitted_text(tp, tel_r, egui::Align2::CENTER_CENTER, &tel_txt, 10.0, 7.5, tel_col);
                     if let Some(tip) = tel_tip {
                         let _ = tel_resp.clone().on_hover_text(tip);
                     }
@@ -2745,13 +2810,11 @@ impl VoiceApp {
             let title_fs = (9.5 * z).clamp(7.0, 14.0);
             let body_fs = (9.5 * z).clamp(7.0, 14.0);
             let pin_fs = (8.5 * z).clamp(6.5, 12.0);
-            p.text(
-                Pos2::new(hdr_rect.left() + 7.0 * z, hdr_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                title_lbl,
-                egui::FontId::monospace(title_fs),
-                Color32::WHITE,
+            let title_rect = Rect::from_min_max(
+                Pos2::new(hdr_rect.left() + 5.0 * z, hdr_rect.top()),
+                Pos2::new(hdr_rect.right() - 18.0 * z, hdr_rect.bottom()),
             );
+            paint_fitted_text(p, title_rect, egui::Align2::LEFT_CENTER, &title_lbl, title_fs, 6.5, Color32::WHITE);
 
             // Pin labels inside card body + main parameter value
             if has_in {
@@ -2760,11 +2823,17 @@ impl VoiceApp {
             if has_out {
                 p.text(Pos2::new(rect.right() - 10.0 * z, rect.center().y), egui::Align2::RIGHT_CENTER, "OUT", egui::FontId::monospace(pin_fs), pal.muted);
             }
-            p.text(
-                Pos2::new(rect.center().x, rect.center().y + 1.0),
+            let body_rect = Rect::from_min_max(
+                Pos2::new(rect.left() + if has_in { 24.0 * z } else { 6.0 * z }, rect.top() + hdr_h),
+                Pos2::new(rect.right() - if has_out { 28.0 * z } else { 6.0 * z }, rect.bottom() - 12.0 * z),
+            );
+            paint_fitted_text(
+                p,
+                body_rect,
                 egui::Align2::CENTER_CENTER,
                 if active { val.as_str() } else { "BYPASSED" },
-                egui::FontId::monospace(body_fs),
+                body_fs,
+                6.5,
                 if active { pal.ink } else { pal.muted },
             );
 
@@ -4216,10 +4285,11 @@ impl VoiceApp {
                     format!("{:.0}Hz", freq)
                 };
                 let hud_txt = format!("{freq_s} · FILTER {eq_db:+.1}dB · VOICE {v_db:+.0}dB · DBL-CLK ADD · R-CLK DEL");
-                let hud_r = Rect::from_min_size(rect.min + egui::vec2(pad_left + 4.0, 4.0), egui::vec2(396.0, 18.0));
+                let hud_w = (measure_mono_text_w(ui, &hud_txt, 9.0) + 16.0).min((rect.width() - pad_left - 8.0).max(80.0));
+                let hud_r = Rect::from_min_size(rect.min + egui::vec2(pad_left + 4.0, 4.0), egui::vec2(hud_w, 18.0));
                 p.rect_filled(hud_r, 0.0, pal.surface.linear_multiply(0.92));
                 p.rect_stroke(hud_r, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                p.text(hud_r.center(), egui::Align2::CENTER_CENTER, hud_txt, egui::FontId::monospace(9.0), pal.ink);
+                paint_fitted_text(p, hud_r, egui::Align2::CENTER_CENTER, &hud_txt, 9.0, 7.0, pal.ink);
             }
         }
     }
@@ -4300,8 +4370,9 @@ impl VoiceApp {
             let custom_names: Vec<String> = self.s.custom_presets.iter().map(|p| p.name.clone()).collect();
             for name in custom_names {
                 let active = active_name.as_deref() == Some(name.as_str());
+                let pill_w = (measure_mono_text_w(ui, &name, 10.5) + 18.0).clamp(54.0, 150.0);
                 let (btn_rect, resp) = ui.allocate_exact_size(
-                    egui::vec2((name.len() as f32 * 7.5 + 16.0).clamp(54.0, 150.0), 24.0),
+                    egui::vec2(pill_w, 24.0),
                     egui::Sense::click(),
                 );
                 let r = snap_rect(btn_rect);
@@ -4313,11 +4384,13 @@ impl VoiceApp {
                     Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
                     egui::StrokeKind::Inside,
                 );
-                p.text(
-                    r.center(),
+                paint_fitted_text(
+                    p,
+                    r,
                     egui::Align2::CENTER_CENTER,
                     &name,
-                    egui::FontId::monospace(10.5),
+                    10.5,
+                    7.5,
                     if active { pal.bg } else { pal.ink },
                 );
                 let resp = resp.on_hover_text("Click to load · Right-click to rename");
@@ -4457,7 +4530,8 @@ impl VoiceApp {
                                                             rec_sents.len(),
                                                             total_sents.len().max(1)
                                                         );
-                                                        if ink_button(ui, pal, &lbl, is_cur, true, 34.0) {
+                                                        let cw = ui.available_width();
+                                                        if ink_button_w(ui, pal, &lbl, is_cur, true, cw, 34.0) {
                                                             self.reader_follower.jump_to(&self.reader_doc, ch.start_word);
                                                             self.scroll_to_active_word = true;
                                                         }
@@ -4529,9 +4603,10 @@ impl VoiceApp {
                     ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 
                     ui.add_space(6.0);
+                    let disp_w = (w - 154.0).clamp(96.0, 136.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let (disp_r, _) = ui.allocate_exact_size(egui::vec2(130.0, 32.0), egui::Sense::hover());
+                        let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
                         let disp_r = snap_rect(disp_r);
                         let dp = ui.painter();
                         let drop_in_rem = self.punch_roll_until.map(|u| {
@@ -4560,11 +4635,13 @@ impl VoiceApp {
                         } else {
                             "STANDBY".to_string()
                         };
-                        dp.text(
-                            disp_r.center(),
+                        paint_fitted_text(
+                            dp,
+                            disp_r,
                             egui::Align2::CENTER_CENTER,
-                            big_txt,
-                            egui::FontId::monospace(if drop_in_rem.is_some() { 14.5 } else { 17.5 }),
+                            &big_txt,
+                            if drop_in_rem.is_some() { 14.5 } else { 17.5 },
+                            10.0,
                             if recording { pal.accent } else if drop_in_rem.is_some() { pal.amber } else { pal.ink },
                         );
 
@@ -4575,34 +4652,34 @@ impl VoiceApp {
                         } else if ink_button_w(ui, pal, "RECORD", rec.is_some(), rec.is_some(), 92.0, 32.0) {
                             self.toggle_recording();
                         }
-                        let drop_in_active = self.punch_roll_until.is_some();
-                        if ink_button_w(ui, pal, "DROP-IN", drop_in_active, rec.is_some(), 68.0, 32.0) {
-                            if drop_in_active {
-                                self.punch_roll_until = None;
-                            } else {
-                                self.start_punch_and_roll();
-                            }
-                        }
-                        if ink_button_w(ui, pal, "RETAKE", false, !self.reader_doc.tokens.is_empty(), 62.0, 32.0) {
-                            self.reader_follower.retake_sentence(&self.reader_doc);
-                            self.scroll_to_active_word = true;
-                        }
 
                         let clipping = self.anim_t < self.clip_hold_until;
-                        let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(52.0, 32.0), egui::Sense::click());
+                        let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 32.0), egui::Sense::click());
                         let clip_r = snap_rect(clip_r);
                         let cp = ui.painter();
                         cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
                         cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                        cp.text(clip_r.center(), egui::Align2::CENTER_CENTER, "CLIP", egui::FontId::monospace(10.0), if clipping { Color32::WHITE } else { pal.muted });
+                        paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
                         if clip_resp.clicked() {
                             self.clip_hold_until = -10.0;
                         }
                     });
 
                     ui.add_space(5.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        let drop_in_active = self.punch_roll_until.is_some();
+                        if ink_button_w(ui, pal, "DROP-IN", drop_in_active, rec.is_some(), 74.0, 22.0) {
+                            if drop_in_active {
+                                self.punch_roll_until = None;
+                            } else {
+                                self.start_punch_and_roll();
+                            }
+                        }
+                        if ink_button_w(ui, pal, "RETAKE", false, !self.reader_doc.tokens.is_empty(), 68.0, 22.0) {
+                            self.reader_follower.retake_sentence(&self.reader_doc);
+                            self.scroll_to_active_word = true;
+                        }
                         if !recording {
                             ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 56.0, 22.0);
                             ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 62.0, 22.0);
@@ -4631,8 +4708,10 @@ impl VoiceApp {
                             let cp = ui.painter();
                             cp.rect_filled(cr, 0.0, pal.recessed);
                             cp.rect_stroke(cr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                            cp.text(Pos2::new(cr.left() + 4.0, cr.center().y), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(9.0), pal.muted);
-                            cp.text(Pos2::new(cr.right() - 4.0, cr.center().y), egui::Align2::RIGHT_CENTER, val, egui::FontId::monospace(9.5), col);
+                            let lbl_r = Rect::from_min_max(Pos2::new(cr.left() + 2.0, cr.top()), Pos2::new(cr.center().x, cr.bottom()));
+                            let val_r = Rect::from_min_max(Pos2::new(cr.center().x - 2.0, cr.top()), Pos2::new(cr.right() - 2.0, cr.bottom()));
+                            paint_fitted_text(cp, lbl_r, egui::Align2::LEFT_CENTER, lbl, 9.0, 7.0, pal.muted);
+                            paint_fitted_text(cp, val_r, egui::Align2::RIGHT_CENTER, &val, 9.5, 7.0, col);
                         }
                     });
                 });
@@ -4710,7 +4789,8 @@ impl VoiceApp {
                                 let sel = self.selected_take == Some(idx);
                                 let pass = tk.loudness.acx().all_ok();
                                 let lbl = format!("{} · {:.1}s · {:.1} LUFS [{}]", tk.name, tk.loudness.seconds, tk.loudness.lufs, if pass { "ACX" } else { "RAW" });
-                                if ink_button(ui, pal, &lbl, sel, true, 22.0) {
+                                let tw = ui.available_width();
+                                if ink_button_w(ui, pal, &lbl, sel, true, tw, 22.0) {
                                     self.selected_take = Some(idx);
                                 }
                             }
@@ -4786,7 +4866,8 @@ impl VoiceApp {
             ui.painter().rect_filled(sr, 0.0, st_bg);
             ui.painter().rect_stroke(sr, 0.0, Stroke::new(1.5, if locked || spk { st_bg } else { pal.border }), egui::StrokeKind::Inside);
             ui.painter().circle_filled(Pos2::new(sr.left() + 10.0, sr.center().y), 3.0, st_fg);
-            ui.painter().text(Pos2::new(sr.left() + 17.0, sr.center().y), egui::Align2::LEFT_CENTER, st_lbl, egui::FontId::monospace(9.5), st_fg);
+            let st_r = Rect::from_min_max(Pos2::new(sr.left() + 15.0, sr.top()), Pos2::new(sr.right() - 2.0, sr.bottom()));
+            paint_fitted_text(ui.painter(), st_r, egui::Align2::LEFT_CENTER, st_lbl, 9.5, 7.0, st_fg);
 
             let heard_w = (ui.available_width() - 160.0).max(120.0);
             let (hr, _) = ui.allocate_exact_size(egui::vec2(heard_w, 24.0), egui::Sense::hover());
@@ -5013,13 +5094,8 @@ impl VoiceApp {
             let pp = ui.painter();
             pp.rect_filled(pr, 0.0, pal.surface);
             pp.rect_stroke(pr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            pp.text(
-                pr.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("PAGE {:02} / {:02}  ·  WORD {:03} / {:03}  ·  {:>3}%", cur_page + 1, total_pages, active_idx + 1, total_words, pct),
-                egui::FontId::monospace(10.0),
-                pal.muted,
-            );
+            let page_txt = format!("PAGE {:02} / {:02}  ·  WORD {:03} / {:03}  ·  {:>3}%", cur_page + 1, total_pages, active_idx + 1, total_words, pct);
+            paint_fitted_text(pp, pr, egui::Align2::CENTER_CENTER, &page_txt, 10.0, 7.5, pal.muted);
             if ink_button_w(ui, pal, "NEXT PAGE ▸", false, cur_page + 1 < total_pages, 92.0, 24.0) {
                 self.reader_follower.set_page(&self.reader_doc, (cur_page + 1).min(total_pages - 1));
                 self.scroll_to_active_word = true;
@@ -5059,11 +5135,12 @@ impl VoiceApp {
                         ui.set_width(left_w - 18.0);
                         ui.set_min_height(total_h - 18.0);
 
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                             ui.label(RichText::new(format!("VOCAL BOOTH // CH {}", self.s.input_channel)).monospace().strong().size(12.0).color(pal.ink));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.booth_show_lyrics, 92.0, 24.0);
-                                if ink_button_w(ui, pal, "APPLY SINGING SETUP (NATURAL + DFN OFF)", false, !recording, 286.0, 24.0) {
+                                ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.booth_show_lyrics, 96.0, 24.0);
+                                if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL + DFN OFF)", false, !recording, 24.0) {
                                     self.s.load_preset("natural");
                                     self.s.ns_mode = NsMode::Off as u32;
                                 }
@@ -5123,9 +5200,11 @@ impl VoiceApp {
                         ui.label(RichText::new("VOCAL TRANSPORT").monospace().strong().size(10.5).color(pal.muted));
                         ui.add_space(6.0);
 
+                        let disp_w = (w - 190.0).clamp(96.0, 134.0);
+                        let rec_w = (w - disp_w - 64.0).clamp(96.0, 132.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            let (disp_r, _) = ui.allocate_exact_size(egui::vec2(130.0, 32.0), egui::Sense::hover());
+                            let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
                             let disp_r = snap_rect(disp_r);
                             let dp = ui.painter();
                             dp.rect_filled(disp_r, 0.0, pal.recessed);
@@ -5144,13 +5223,13 @@ impl VoiceApp {
                             } else {
                                 "STANDBY".to_string()
                             };
-                            dp.text(disp_r.center(), egui::Align2::CENTER_CENTER, big_txt, egui::FontId::monospace(17.5), if recording { pal.accent } else { pal.ink });
+                            paint_fitted_text(dp, disp_r, egui::Align2::CENTER_CENTER, &big_txt, 17.5, 10.0, if recording { pal.accent } else { pal.ink });
 
                             if recording {
-                                if ink_button_w(ui, pal, "STOP", true, true, 128.0, 32.0) {
+                                if ink_button_w(ui, pal, "STOP", true, true, rec_w, 32.0) {
                                     self.toggle_recording();
                                 }
-                            } else if ink_button_w(ui, pal, "RECORD TAKE", rec.is_some(), rec.is_some(), 128.0, 32.0) {
+                            } else if ink_button_w(ui, pal, "RECORD TAKE", rec.is_some(), rec.is_some(), rec_w, 32.0) {
                                 self.toggle_recording();
                             }
 
@@ -5160,7 +5239,7 @@ impl VoiceApp {
                             let cp = ui.painter();
                             cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
                             cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                            cp.text(clip_r.center(), egui::Align2::CENTER_CENTER, "CLIP", egui::FontId::monospace(10.0), if clipping { Color32::WHITE } else { pal.muted });
+                            paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
                             if clip_resp.clicked() {
                                 self.clip_hold_until = -10.0;
                             }
@@ -5197,8 +5276,10 @@ impl VoiceApp {
                                 let cp = ui.painter();
                                 cp.rect_filled(cr, 0.0, pal.recessed);
                                 cp.rect_stroke(cr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                                cp.text(Pos2::new(cr.left() + 4.0, cr.center().y), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(9.0), pal.muted);
-                                cp.text(Pos2::new(cr.right() - 4.0, cr.center().y), egui::Align2::RIGHT_CENTER, val, egui::FontId::monospace(9.5), col);
+                                let lbl_r = Rect::from_min_max(Pos2::new(cr.left() + 2.0, cr.top()), Pos2::new(cr.center().x, cr.bottom()));
+                                let val_r = Rect::from_min_max(Pos2::new(cr.center().x - 2.0, cr.top()), Pos2::new(cr.right() - 2.0, cr.bottom()));
+                                paint_fitted_text(cp, lbl_r, egui::Align2::LEFT_CENTER, lbl, 9.0, 7.0, pal.muted);
+                                paint_fitted_text(cp, val_r, egui::Align2::RIGHT_CENTER, &val, 9.5, 7.0, col);
                             }
                         });
                     });
@@ -5225,7 +5306,8 @@ impl VoiceApp {
                                 for (idx, tk) in self.session_takes.iter().enumerate().rev() {
                                     let sel = self.selected_take == Some(idx);
                                     let lbl = format!("{} · {:.1}s · {:.1} LUFS", tk.name, tk.loudness.seconds, tk.loudness.lufs);
-                                    if ink_button(ui, pal, &lbl, sel, true, 22.0) {
+                                    let tw = ui.available_width();
+                                    if ink_button_w(ui, pal, &lbl, sel, true, tw, 22.0) {
                                         self.selected_take = Some(idx);
                                     }
                                 }
@@ -5710,5 +5792,13 @@ mod tests {
         assert_eq!(parse_slider_input("50%", true), Some(0.5));
         assert_eq!(parse_slider_input("75", true), Some(0.75));
         assert_eq!(parse_slider_input("abc", false), None);
+    }
+
+    #[test]
+    fn fit_font_size_shrinks_and_clamps_overflowing_text() {
+        assert_eq!(fit_font_size(50.0, 80.0, 10.5, 7.5), 10.5);
+        let shrunk = fit_font_size(105.0, 84.0, 10.5, 7.5);
+        assert!((shrunk - 8.4).abs() < 0.01);
+        assert_eq!(fit_font_size(400.0, 40.0, 10.5, 7.5), 7.5);
     }
 }

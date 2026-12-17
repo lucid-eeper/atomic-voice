@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.18 — UI Overflow Auto-Fit & Reliable Auto-Updater
+- Fixed the topbar update button (`UPDATE v0.2.x`) and version numbers overflowing their box borders.
+- Added automatic font-fitting and clipping across all buttons, toggles, segmented controls, scrub bars, telemetry pills, Blueprint nodes, EQ HUD, preset pills, and Audiobook/Booth transport controls.
+- Fixed auto-updater reliability: bypassed stale CDN caching on manifest and installer downloads, surfaced update errors in the topbar (`UPD ERR`), stopped audio and exited cleanly even when minimized/in-tray, and delayed silent Inno Setup launch until after process exit.
+
 ## v0.2.17 — `01 // CHAIN`, `02 // AUDIOBOOK` & `03 // BOOTH` Redesign
 - Renamed the top-level tabs to `01 // CHAIN`, `02 // AUDIOBOOK`, and `03 // BOOTH` (removed Zen).
 - Added a collapsible **Chapter Bookbar**, per-sentence progress tracking, a clickable **Sentence Timeline Strip**, and **DROP-IN** (3s lead-in countdown directly into recording) in `02 // AUDIOBOOK`.
