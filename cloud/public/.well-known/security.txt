@@ -1,0 +1,4 @@
+Contact: https://github.com/lucid-eeper/atomic-voice/security/advisories
+Canonical: https://voice.lucideeper.com/.well-known/security.txt
+Preferred-Languages: en
+Expires: 2027-12-31T23:59:59.000Z

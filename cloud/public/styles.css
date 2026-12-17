@@ -1,0 +1,125 @@
+:root {
+  --bg: #0b0c0e;
+  --surface: #14161a;
+  --recessed: #0e1013;
+  --border: #2c313a;
+  --ink: #f0ece3;
+  --muted: #98958e;
+  --accent: #ff3b00;
+  --ok: #2ec4b6;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: radial-gradient(circle at 20% 15%, rgba(255,59,0,0.08), transparent 45%), var(--bg);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 36px 20px 56px;
+  gap: 20px;
+}
+.card {
+  width: 100%;
+  max-width: 760px;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  padding: 28px;
+}
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  padding: 3px 8px;
+  margin-bottom: 14px;
+}
+h1 {
+  margin: 0 0 8px 0;
+  font-size: 26px;
+  letter-spacing: 0.04em;
+}
+h2 {
+  margin: 0 0 16px 0;
+  font-size: 15px;
+  letter-spacing: 0.12em;
+  color: var(--ink);
+}
+p {
+  color: var(--muted);
+  line-height: 1.6;
+  font-size: 13px;
+  margin: 0 0 20px 0;
+}
+.btn {
+  display: inline-block;
+  background: var(--accent);
+  color: #0b0c0e;
+  font-weight: 700;
+  text-decoration: none;
+  padding: 13px 22px;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+}
+.btn:hover { filter: brightness(1.1); }
+.meta {
+  margin-top: 22px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  font-size: 12px;
+  color: var(--muted);
+  display: grid;
+  gap: 6px;
+}
+.meta strong { color: var(--ink); }
+.ok { color: var(--ok); }
+.sha { word-break: break-all; }
+a.link { color: var(--ok); }
+
+.changelog-list {
+  display: grid;
+  gap: 12px;
+}
+.release {
+  background: var(--recessed);
+  border: 1px solid var(--border);
+  padding: 14px 16px;
+}
+.release.latest {
+  border-color: var(--accent);
+}
+.rel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.rel-ver {
+  color: var(--ok);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.rel-badge {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  padding: 2px 6px;
+  background: var(--accent);
+  color: #0b0c0e;
+  font-weight: 700;
+}
+.rel-title {
+  color: var(--ink);
+  font-weight: 700;
+}
+.release ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
