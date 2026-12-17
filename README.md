@@ -53,4 +53,4 @@ cargo build --release --features asio
 ## Privacy & Code Signing Policy
 
 - **Privacy:** Atomic Voice processes all audio locally with zero telemetry. See [PRIVACY.md](PRIVACY.md) for details (including how to opt out of startup update checks via `AUTO-UPD`).
-- **Code Signing Policy:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Release binaries are built from public source via GitHub Actions (`.github/workflows/release.yml`). Maintainer & Approver: `lucid-eeper`.
+- **Code Signing Policy:** Current releases are unsigned while awaiting [SignPath Foundation](https://signpath.org/) approval; once approved, free code signing will be provided by [SignPath.io](https://signpath.io/) with a certificate by SignPath Foundation. Release binaries are built from public source on GitHub-hosted runners via `.github/workflows/release.yml`. Maintainer, Reviewer & Approver: `lucid-eeper`.
