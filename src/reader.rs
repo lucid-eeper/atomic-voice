@@ -67,11 +67,35 @@ pub struct PageSpan {
 }
 
 #[derive(Clone, Debug)]
+pub struct ChapterSpan {
+    pub title: String,
+    pub start_word: usize,
+    pub end_word: usize,
+    pub start_page: usize,
+    pub end_page: usize,
+}
+
+#[derive(Clone, Debug)]
 pub struct ReaderDoc {
     pub title: String,
     pub raw_text: String,
     pub tokens: Vec<WordToken>,
     pub pages: Vec<PageSpan>,
+    pub chapters: Vec<ChapterSpan>,
+}
+
+fn is_chapter_heading(para: &str) -> bool {
+    let t = para.trim();
+    if t.is_empty() || t.len() > 80 {
+        return false;
+    }
+    let tl = t.to_ascii_lowercase();
+    tl.starts_with("chapter ")
+        || tl.starts_with("part ")
+        || tl.starts_with("prologue")
+        || tl.starts_with("epilogue")
+        || t.starts_with("# ")
+        || (t.starts_with('[') && t.ends_with(']'))
 }
 
 impl ReaderDoc {
@@ -80,6 +104,7 @@ impl ReaderDoc {
         let raw_text = text.into().replace("\r\n", "\n").replace('\r', "\n");
         let mut tokens = Vec::new();
         let mut sentence_id = 0usize;
+        let mut heading_starts: Vec<(String, usize)> = Vec::new();
 
         let paragraphs: Vec<&str> = raw_text
             .split('\n')
@@ -88,6 +113,10 @@ impl ReaderDoc {
             .collect();
 
         for para in paragraphs {
+            if is_chapter_heading(para) {
+                let clean = para.trim_start_matches('#').trim().to_string();
+                heading_starts.push((clean, tokens.len()));
+            }
             let words: Vec<&str> = para.split_whitespace().collect();
             for (idx, w) in words.iter().enumerate() {
                 let para_end = idx + 1 == words.len();
@@ -125,11 +154,44 @@ impl ReaderDoc {
             }
         }
 
+        let mut chapters = Vec::new();
+        if !tokens.is_empty() {
+            if heading_starts.is_empty() {
+                chapters.push(ChapterSpan {
+                    title: title.clone(),
+                    start_word: 0,
+                    end_word: tokens.len(),
+                    start_page: 0,
+                    end_page: pages.len().saturating_sub(1),
+                });
+            } else {
+                for (hi, (htitle, hstart)) in heading_starts.iter().enumerate() {
+                    let start_word = *hstart;
+                    let end_word = heading_starts
+                        .get(hi + 1)
+                        .map(|(_, s)| *s)
+                        .unwrap_or(tokens.len());
+                    if start_word < end_word && start_word < tokens.len() {
+                        let start_page = tokens[start_word].page_idx;
+                        let end_page = tokens[end_word - 1].page_idx;
+                        chapters.push(ChapterSpan {
+                            title: htitle.clone(),
+                            start_word,
+                            end_word,
+                            start_page,
+                            end_page,
+                        });
+                    }
+                }
+            }
+        }
+
         ReaderDoc {
             title,
             raw_text,
             tokens,
             pages,
+            chapters,
         }
     }
 
@@ -151,6 +213,14 @@ impl ReaderDoc {
 
     pub fn sentence_start(&self, sentence_id: usize) -> Option<usize> {
         self.tokens.iter().position(|t| t.sentence_id == sentence_id)
+    }
+
+    pub fn sentence_first_word(&self, sentence_id: usize) -> Option<usize> {
+        self.sentence_start(sentence_id)
+    }
+
+    pub fn sentence_count(&self) -> usize {
+        self.tokens.last().map_or(0, |t| t.sentence_id + 1)
     }
 
     pub fn vocabulary_words(&self) -> Vec<String> {
@@ -1687,5 +1757,22 @@ mod tests {
         let sub = extract_subtitles(srt);
         assert!(sub.contains("Line one"));
         assert!(!sub.contains("-->"));
+    }
+
+    #[test]
+    fn detects_chapters_and_sentence_spans() {
+        let multi = ReaderDoc::from_text(
+            "Book",
+            "Chapter 1: Dawn\n\nFirst sentence here. Second sentence!\n\nChapter 2: Dusk\n\nThird sentence ends.",
+        );
+        assert_eq!(multi.chapters.len(), 2);
+        assert_eq!(multi.chapters[0].title, "Chapter 1: Dawn");
+        assert_eq!(multi.chapters[1].title, "Chapter 2: Dusk");
+        assert_eq!(multi.sentence_count(), 5);
+        assert_eq!(multi.sentence_first_word(0), Some(0));
+
+        let single = ReaderDoc::from_text("Short", "Just one paragraph without headings.");
+        assert_eq!(single.chapters.len(), 1);
+        assert_eq!(single.chapters[0].title, "Short");
     }
 }

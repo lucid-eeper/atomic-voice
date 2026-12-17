@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.16",
-    "sha256":  "e84653f97dd31e6100cda96fc2f98be427ccd22e83b85f98283162751e72253b",
-    "size":  53219756,
+    "version":  "0.2.17",
+    "sha256":  "c0bef2c1b6d3008768729143e6da45ecd9b9b3b8ce852a784a4accf951fb5950",
+    "size":  53212958,
     "chunks":  [
-                   "v0.2.16-part00",
-                   "v0.2.16-part01",
-                   "v0.2.16-part02",
-                   "v0.2.16-part03"
+                   "v0.2.17-part00",
+                   "v0.2.17-part01",
+                   "v0.2.17-part02",
+                   "v0.2.17-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Migrated download page and auto-updater to https://voice.lucideeper.com; Seamless upgrade from previous workers.dev installs",
-    "released_at":  "2026-12-17T12:59:29.7960827Z"
+    "notes":  "Renamed tabs to 01 CHAIN, 02 AUDIOBOOK, and 03 BOOTH (removed Zen); Added Chapter Bookbar, sentence timeline, and 3s DROP-IN countdown recording in 02 AUDIOBOOK; Added dedicated 03 BOOTH singing/vocal workspace with live frequency strip and Lyrics Pad",
+    "released_at":  "2026-12-17T17:00:45.3286170Z"
 }

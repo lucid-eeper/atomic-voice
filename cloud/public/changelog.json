@@ -1,5 +1,14 @@
 [
     {
+        "version":  "v0.2.17",
+        "title":  "01 CHAIN, 02 AUDIOBOOK \u0026 03 BOOTH Redesign",
+        "items":  [
+                      "Renamed tabs to 01 CHAIN, 02 AUDIOBOOK, and 03 BOOTH (removed Zen)",
+                      "Added Chapter Bookbar, sentence timeline, and 3s DROP-IN countdown recording in 02 AUDIOBOOK",
+                      "Added dedicated 03 BOOTH singing/vocal workspace with live frequency strip and Lyrics Pad"
+                  ]
+    },
+    {
         "version":  "v0.2.16",
         "title":  "Custom Domain: voice.lucideeper.com",
         "items":  [
@@ -73,7 +82,7 @@
         "version":  "v0.2.8",
         "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
         "items":  [
-                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±18 dB / ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±18 dB / ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
                       "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
                       "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
                   ]

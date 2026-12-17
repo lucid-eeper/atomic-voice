@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.17 — `01 // CHAIN`, `02 // AUDIOBOOK` & `03 // BOOTH` Redesign
+- Renamed the top-level tabs to `01 // CHAIN`, `02 // AUDIOBOOK`, and `03 // BOOTH` (removed Zen).
+- Added a collapsible **Chapter Bookbar**, per-sentence progress tracking, a clickable **Sentence Timeline Strip**, and **DROP-IN** (3s lead-in countdown directly into recording) in `02 // AUDIOBOOK`.
+- Added a dedicated `03 // BOOTH` singing and vocal recording workspace with a **Lyrics Pad**, live Bayer waveform, live Frequency Activity Strip, and Vocal Transport.
+
 ## v0.2.16 — Custom Domain (`voice.lucideeper.com`)
 - Migrated the download page and auto-updater to `https://voice.lucideeper.com` while keeping seamless in-place updates from previous `workers.dev` installs.
 
