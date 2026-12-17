@@ -69,30 +69,32 @@ impl Palette {
         }
     }
 
-    fn riso_paper() -> Self {
+    /// Light mode: a soft warm grey instead of bright paper, mid-grey lines instead of black
+    /// ones, and slightly deeper accents so they read on a light background without glare.
+    fn light_mode() -> Self {
         Palette {
             dark: false,
-            bg: Color32::from_rgb(243, 239, 230),
-            surface: Color32::from_rgb(250, 248, 243),
-            recessed: Color32::from_rgb(231, 226, 214),
-            border: Color32::from_rgb(17, 17, 17),
-            ink: Color32::from_rgb(17, 17, 17),
-            muted: Color32::from_rgb(92, 89, 82),
-            accent: Color32::from_rgb(255, 59, 0),
-            ok: Color32::from_rgb(15, 118, 110),
-            amber: Color32::from_rgb(180, 83, 9),
+            bg: Color32::from_rgb(222, 220, 214),
+            surface: Color32::from_rgb(232, 230, 225),
+            recessed: Color32::from_rgb(210, 207, 200),
+            border: Color32::from_rgb(160, 156, 148),
+            ink: Color32::from_rgb(38, 38, 42),
+            muted: Color32::from_rgb(98, 96, 92),
+            accent: Color32::from_rgb(220, 66, 18),
+            ok: Color32::from_rgb(14, 112, 104),
+            amber: Color32::from_rgb(168, 92, 10),
         }
     }
 
     fn for_theme(theme: Theme, system_dark: bool) -> Self {
         match theme {
             Theme::Dark => Self::negative_ink(),
-            Theme::Light => Self::riso_paper(),
+            Theme::Light => Self::light_mode(),
             Theme::Auto => {
                 if system_dark {
                     Self::negative_ink()
                 } else {
-                    Self::riso_paper()
+                    Self::light_mode()
                 }
             }
         }
@@ -711,7 +713,7 @@ impl VoiceApp {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
                         ui.label(RichText::new("THEME").monospace().size(9.5).color(pal.muted));
                         ui.horizontal(|ui| {
-                            for (t, lbl) in [(Theme::Dark, "NEG"), (Theme::Light, "RISO"), (Theme::Auto, "AUTO")] {
+                            for (t, lbl) in [(Theme::Dark, "DARK"), (Theme::Light, "LIGHT"), (Theme::Auto, "AUTO")] {
                                 if ink_button_w(ui, pal, lbl, self.s.theme == t, true, 70.0, 24.0) {
                                     self.s.theme = t;
                                 }
