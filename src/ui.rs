@@ -327,7 +327,8 @@ impl VoiceApp {
             outputs: vec![],
             asio_drivers: vec![],
             applied_theme: None,
-            page: AppPage::Chain,
+            // `--workspaces` opens on the Workspaces page (used to check its layout).
+            page: if std::env::args().any(|a| a == "--workspaces") { AppPage::Workspaces } else { AppPage::Chain },
             book_show_chapters: true,
             recorded_sentences: std::collections::HashSet::new(),
             chapter_rec_counts: Vec::new(),
@@ -567,54 +568,61 @@ impl VoiceApp {
             (AppPage::Audiobook, "1.0", "Script reader with chapters, Voice Follow, DROP-IN recording and ACX checks."),
             (AppPage::Booth, "1.0", "Singing and vocal takes with a lyrics pad, live waveform and vocal transport."),
         ];
+        // Three fixed-size cards laid out by rect, each with its own top-down layout.
         let gap = 12.0;
-        let card_w = ((ui.available_width() - gap * 2.0) / 3.0).max(200.0);
+        let card_h = 176.0;
+        let full_w = ui.available_width();
+        let cols = if full_w >= 720.0 { 3 } else { 1 };
+        let card_w = ((full_w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0);
+        let rows = (cards.len() + cols - 1) / cols;
+        let (area, _) = ui.allocate_exact_size(
+            egui::vec2(full_w, rows as f32 * card_h + (rows as f32 - 1.0) * gap),
+            egui::Sense::hover(),
+        );
         let mut action: Option<(AppPage, bool)> = None;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (pg, ver, desc) in cards {
-                let open = self.workspace_is_open(pg);
-                egui::Frame::new()
-                    .fill(pal.surface)
-                    .stroke(Stroke::new(1.5, if self.page == pg { pal.accent } else { pal.border }))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 31.0);
-                        ui.set_min_height(150.0);
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(pg.tab_name()).monospace().strong().size(13.0).color(pal.ink));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("v{ver}")).monospace().size(10.5).color(pal.muted));
-                            });
-                        });
-                        ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(pal.ink)).wrap());
-                        let (status, col) = match (pg, open) {
-                            (AppPage::Chain, _) => ("CORE · ALWAYS OPEN", pal.ok),
-                            (_, true) => ("OPEN IN A TAB", pal.ok),
-                            (_, false) => ("CLOSED · USING NO MEMORY", pal.muted),
-                        };
-                        ui.label(RichText::new(status).monospace().size(10.0).color(col));
-                        ui.horizontal(|ui| {
-                            let bw = (ui.available_width() - 6.0) / 2.0;
-                            if pg == AppPage::Chain {
-                                if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
-                                    action = Some((pg, true));
-                                }
-                            } else if open {
-                                if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
-                                    action = Some((pg, true));
-                                }
-                                if ink_button_w(ui, pal, "CLOSE TAB", false, !recording, bw, 28.0) {
-                                    action = Some((pg, false));
-                                }
-                            } else if ink_button_w(ui, pal, "OPEN", true, true, bw, 28.0) {
-                                action = Some((pg, true));
-                            }
-                        });
-                    });
-            }
-        });
+        for (i, (pg, ver, desc)) in cards.into_iter().enumerate() {
+            let (col, row) = (i % cols, i / cols);
+            let r = snap_rect(Rect::from_min_size(
+                Pos2::new(area.left() + col as f32 * (card_w + gap), area.top() + row as f32 * (card_h + gap)),
+                egui::vec2(card_w, card_h),
+            ));
+            let open = self.workspace_is_open(pg);
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, pal.surface);
+            p.rect_stroke(r, 0.0, Stroke::new(1.5, if self.page == pg { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+            let inner = r.shrink(14.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let head = ui.allocate_exact_size(egui::vec2(inner.width(), 18.0), egui::Sense::hover()).0;
+                let hp = ui.painter();
+                hp.text(head.left_center(), egui::Align2::LEFT_CENTER, pg.tab_name(), egui::FontId::monospace(13.0), pal.ink);
+                hp.text(head.right_center(), egui::Align2::RIGHT_CENTER, format!("v{ver}"), egui::FontId::monospace(10.5), pal.muted);
+                ui.add_sized(
+                    egui::vec2(inner.width(), 48.0),
+                    egui::Label::new(RichText::new(desc).size(11.5).color(pal.ink)).wrap().halign(egui::Align::Min),
+                );
+                let (status, col) = match (pg, open) {
+                    (AppPage::Chain, _) => ("CORE · ALWAYS OPEN", pal.ok),
+                    (_, true) => ("OPEN IN A TAB", pal.ok),
+                    (_, false) => ("CLOSED · USING NO MEMORY", pal.muted),
+                };
+                ui.label(RichText::new(status).monospace().size(10.0).color(col));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let bw = ((inner.width() - 6.0) / 2.0).max(60.0);
+                    if pg == AppPage::Chain || open {
+                        if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
+                            action = Some((pg, true));
+                        }
+                        if pg != AppPage::Chain && ink_button_w(ui, pal, "CLOSE TAB", false, !recording, bw, 28.0) {
+                            action = Some((pg, false));
+                        }
+                    } else if ink_button_w(ui, pal, "OPEN", true, true, bw, 28.0) {
+                        action = Some((pg, true));
+                    }
+                });
+            });
+        }
         if recording {
             ui.add_space(8.0);
             ui.label(RichText::new("Stop recording before closing a tab.").monospace().size(10.5).color(pal.amber));
