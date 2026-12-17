@@ -39,8 +39,13 @@ cargo build --release --features asio
 
 ## Licenses
 
-- Atomic Voice: `MIT OR Apache-2.0` (see [LICENSE](LICENSE))
-- DeepFilterNet3 models & library: Hendrik Schröter, `MIT OR Apache-2.0` (<https://github.com/Rikorose/DeepFilterNet>)
-- `nnnoiseless`, `cpal`, `rtrb`, `eframe`/`egui`: `MIT OR Apache-2.0`
+- Atomic Voice: `MIT OR Apache-2.0` (see [LICENSE](LICENSE) and [LICENSE-APACHE](LICENSE-APACHE))
+- Third-party libraries & embedded models: see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
 - VB-Cable: VB-Audio Software (donationware)
 - ASIO is a trademark of Steinberg Media Technologies GmbH.
+
+## Disclaimer & Responsible Use
+
+- **No Warranty:** Atomic Voice is provided "as is", without warranty of any kind, as stated in the MIT and Apache-2.0 licenses.
+- **No Voice Models Bundled:** Atomic Voice does not ship or distribute any `.pth` or `.onnx` character/celebrity voice models. Users are solely responsible for ensuring they have the legal rights and consent for any voice models they load and for complying with applicable laws (including disclosure and impersonation laws).
+- **Non-Affiliation:** Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by NVIDIA, Steinberg, VB-Audio, Discord, Focusrite, or Shure.

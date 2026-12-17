@@ -14,3 +14,5 @@ Notes:
 - Real-time neural voice conversion runs locally on your NVIDIA RTX GPU via `ai_voice\`.
 - If the AI Engine status says `SETUP NEEDED`, click `SETUP AI ENGINE` in the inspector
   (or run `ai_voice\setup_rvc.ps1`) once to install the local Python CUDA runtime & base models.
+- Responsible use: Atomic Voice ships no voice models. You are solely responsible for
+  having consent and rights for any `.pth`/`.onnx` models you use.
