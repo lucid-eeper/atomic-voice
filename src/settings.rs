@@ -187,6 +187,11 @@ pub struct Settings {
 
     pub reader_path: String,
     pub reader_title: String,
+    /// The loaded script. Kept in its own file (`ui::book_cache_path`) instead of being
+    /// re-serialized with every settings autosave; still read here to migrate old settings.
+    /// Field-level `default` = empty when absent (not the struct's sample text), so a
+    /// missing value means "load the cache file", never "overwrite it with the sample".
+    #[serde(skip_serializing, default)]
     pub reader_text: String,
     pub reader_word_idx: usize,
     pub reader_wpm: f32,
@@ -757,6 +762,41 @@ mod tests {
         });
         assert_eq!(s.custom_presets[0].gate_range_db, -60.0);
         assert_eq!(s.custom_presets[0].highcut_hz, 16_000.0);
+    }
+
+    #[derive(Default)]
+    struct MemStorage(std::collections::HashMap<String, String>);
+    impl eframe::Storage for MemStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn script_text_is_not_saved_with_settings_but_old_inline_text_still_loads() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let mut s = Settings::default();
+        s.reader_text = "A long book body that must not be autosaved.".into();
+        eframe::set_value(&mut st, "k", &s);
+        let saved = st.get_string("k").unwrap();
+        assert!(!saved.contains("must not be autosaved"));
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(back.reader_text.is_empty(), "absent field must be empty, not the sample text");
+
+        // Settings written by older builds carried the text inline: it must still be read (migration).
+        let legacy = saved.replacen("reader_title:", "reader_text:\"OLD BOOK\",reader_title:", 1);
+        assert_ne!(legacy, saved);
+        st.set_string("k", legacy);
+        let old: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!(old.reader_text, "OLD BOOK");
     }
 }
 

@@ -30,6 +30,15 @@ const BAYER4: [[f32; 4]; 4] = [
     [15.0, 7.0, 13.0, 5.0],
 ];
 
+/// Identifies a computed reader-page word layout (script, page, font size, width).
+#[derive(Clone, Copy, PartialEq)]
+struct ReaderLayoutKey {
+    doc_gen: u64,
+    page: usize,
+    font_size: f32,
+    width: f32,
+}
+
 #[derive(Clone, Copy)]
 struct Palette {
     dark: bool,
@@ -130,6 +139,12 @@ pub struct VoiceApp {
     page: AppPage,
     book_show_chapters: bool,
     recorded_sentences: std::collections::HashSet<usize>,
+    /// Recorded-sentence count per chapter, kept in step with `recorded_sentences`.
+    chapter_rec_counts: Vec<usize>,
+    /// Cached word positions for the current reader page: key + (x, y, width) per word + content height.
+    reader_layout: Option<(ReaderLayoutKey, Vec<(f32, f32, f32)>, f32)>,
+    /// Bumped whenever a new script is loaded (invalidates `reader_layout`).
+    reader_doc_gen: u64,
     punch_roll_until: Option<std::time::Instant>,
     booth_show_lyrics: bool,
     booth_lyrics: String,
@@ -249,6 +264,14 @@ impl VoiceApp {
         if s.reader_font_size < 12.0 {
             s.reader_font_size = 18.5;
         }
+        // The script lives in its own file; older settings still carry it inline (migrate once).
+        if s.reader_text.trim().is_empty() {
+            if let Some(t) = book_cache_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+                s.reader_text = t;
+            }
+        } else {
+            save_book_cache(&s.reader_text);
+        }
         if s.reader_text.trim().is_empty() || s.reader_title == "Narration Check — Sample Passage" {
             s.reader_title = reader::DEFAULT_SAMPLE_TITLE.to_string();
             s.reader_text = reader::DEFAULT_SAMPLE_TEXT.to_string();
@@ -283,6 +306,9 @@ impl VoiceApp {
             page: AppPage::Chain,
             book_show_chapters: true,
             recorded_sentences: std::collections::HashSet::new(),
+            chapter_rec_counts: Vec::new(),
+            reader_layout: None,
+            reader_doc_gen: 0,
             punch_roll_until: None,
             booth_show_lyrics: false,
             booth_lyrics: String::new(),
@@ -381,6 +407,7 @@ impl VoiceApp {
                 app.rvc.load_model(entry);
             }
         }
+        app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
             app.start();
@@ -390,11 +417,15 @@ impl VoiceApp {
 
     fn load_reader_text(&mut self, title: String, text: String, path: String) {
         self.s.reader_title = title.clone();
+        save_book_cache(&text);
         self.s.reader_text = text.clone();
         self.s.reader_path = path;
         self.s.reader_word_idx = 0;
         self.reader_doc = ReaderDoc::from_text(title, text);
         self.recorded_sentences.clear();
+        self.chapter_rec_counts = vec![0; self.reader_doc.chapters.len()];
+        self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
+        self.reader_layout = None;
         self.punch_roll_until = None;
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, 0);
@@ -1421,6 +1452,24 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: 
 // Main App Shell
 // ---------------------------------------------------------------------------
 
+/// Where the loaded script is stored (next to eframe's `app.ron`).
+fn book_cache_path() -> Option<PathBuf> {
+    eframe::storage_dir("Atomic Voice").map(|d| d.join("reader_book.txt"))
+}
+
+/// Persist the loaded script via temp file + rename so a crash never leaves half a book.
+fn save_book_cache(text: &str) {
+    let Some(path) = book_cache_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::write(&path, text);
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 #[cfg(windows)]
 fn trim_working_set() {
     #[link(name = "kernel32")]
@@ -1808,7 +1857,16 @@ impl eframe::App for VoiceApp {
                 && matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording())
             {
                 if let Some(tok) = self.reader_doc.tokens.get(self.reader_follower.cursor) {
-                    self.recorded_sentences.insert(tok.sentence_id);
+                    let sid = tok.sentence_id;
+                    if self.recorded_sentences.insert(sid) {
+                        if let Some(c) = self
+                            .reader_doc
+                            .chapter_of_sentence(sid)
+                            .and_then(|ci| self.chapter_rec_counts.get_mut(ci))
+                        {
+                            *c += 1;
+                        }
+                    }
                 }
             }
             self.s.reader_word_idx = self.reader_follower.cursor;
@@ -4553,35 +4611,39 @@ impl VoiceApp {
                                             ui.label(RichText::new("CHAPTERS").monospace().strong().size(10.0).color(pal.muted));
                                             ui.add_space(4.0);
                                             egui::ScrollArea::vertical().max_height((total_h - 76.0).max(120.0)).show(ui, |ui| {
-                                                let chapters = self.reader_doc.chapters.clone();
-                                                if chapters.is_empty() {
+                                                if self.reader_doc.chapters.is_empty() {
                                                     ui.label(RichText::new("No chapters detected.").size(10.5).color(pal.muted));
-                                                } else {
-                                                    for ch in chapters {
-                                                        let is_cur = active_word >= ch.start_word && active_word < ch.end_word;
-                                                        let mut rec_sents = std::collections::HashSet::new();
-                                                        let mut total_sents = std::collections::HashSet::new();
-                                                        for tok in &self.reader_doc.tokens[ch.start_word.min(self.reader_doc.tokens.len())..ch.end_word.min(self.reader_doc.tokens.len())] {
-                                                            total_sents.insert(tok.sentence_id);
-                                                            if self.recorded_sentences.contains(&tok.sentence_id) {
-                                                                rec_sents.insert(tok.sentence_id);
-                                                            }
-                                                        }
-                                                        let lbl = format!(
-                                                            "{}\nP{}-P{} · {}/{}",
-                                                            ch.title,
-                                                            ch.start_page + 1,
-                                                            ch.end_page + 1,
-                                                            rec_sents.len(),
-                                                            total_sents.len().max(1)
-                                                        );
-                                                        let cw = ui.available_width();
-                                                        if ink_button_w(ui, pal, &lbl, is_cur, true, cw, 34.0) {
-                                                            self.reader_follower.jump_to(&self.reader_doc, ch.start_word);
-                                                            self.scroll_to_active_word = true;
-                                                        }
-                                                        ui.add_space(2.0);
+                                                }
+                                                let mut jump: Option<usize> = None;
+                                                for (ci, ch) in self.reader_doc.chapters.iter().enumerate() {
+                                                    let is_cur = active_word >= ch.start_word && active_word < ch.end_word;
+                                                    let done = self.chapter_rec_counts.get(ci).copied().unwrap_or(0);
+                                                    let total = ch.sentence_total.max(1);
+                                                    let cw = ui.available_width();
+                                                    let top = ui.cursor().min;
+                                                    if ink_button_w(ui, pal, &ch.title, is_cur, true, cw, 26.0) {
+                                                        jump = Some(ch.start_word);
                                                     }
+                                                    // Thin progress bar along the bottom edge: recorded / total sentences.
+                                                    let bar = Rect::from_min_size(Pos2::new(top.x + 2.0, top.y + 26.0 - 4.0), egui::vec2((cw - 4.0).max(0.0), 2.0));
+                                                    let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                                                    ui.painter().rect_filled(bar, 0.0, pal.border.linear_multiply(0.5));
+                                                    if frac > 0.0 {
+                                                        ui.painter().rect_filled(Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height())), 0.0, pal.ok);
+                                                    }
+                                                    let hover = Rect::from_min_size(top, egui::vec2(cw, 26.0));
+                                                    ui.interact(hover, ui.scope_id().with(("chap_tip", ci)), egui::Sense::hover()).on_hover_text(format!(
+                                                        "Pages {}-{} · {}/{} sentences recorded",
+                                                        ch.start_page + 1,
+                                                        ch.end_page + 1,
+                                                        done,
+                                                        total
+                                                    ));
+                                                    ui.add_space(2.0);
+                                                }
+                                                if let Some(w) = jump {
+                                                    self.reader_follower.jump_to(&self.reader_doc, w);
+                                                    self.scroll_to_active_word = true;
                                                 }
                                             });
                                         });
@@ -4813,9 +4875,6 @@ impl VoiceApp {
                                     ui.spinner();
                                 }
                             }
-                            if ink_button(ui, pal, "FILES", false, true, 24.0) {
-                                open_folder(&self.rec_dir());
-                            }
                         });
                         if let Some(Ok((p, ml))) = self.master_result.clone() {
                             ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(10.5).color(pal.ok));
@@ -4945,7 +5004,7 @@ impl VoiceApp {
             let st_r = Rect::from_min_max(Pos2::new(sr.left() + 15.0, sr.top()), Pos2::new(sr.right() - 2.0, sr.bottom()));
             paint_fitted_text(ui.painter(), st_r, egui::Align2::LEFT_CENTER, st_lbl, 9.5, 7.0, st_fg);
 
-            let heard_w = (ui.available_width() - 160.0).max(120.0);
+            let heard_w = (ui.available_width() - 84.0).max(120.0);
             let (hr, _) = ui.allocate_exact_size(egui::vec2(heard_w, 24.0), egui::Sense::hover());
             let hr = snap_rect(hr);
             ui.painter().rect_filled(hr, 0.0, pal.surface);
@@ -4964,10 +5023,6 @@ impl VoiceApp {
             );
 
             ink_toggle_w(ui, pal, "FOLLOW", &mut self.s.reader_follow_voice, 74.0, 24.0);
-            if ink_button_w(ui, pal, "RETAKE", false, true, 76.0, 24.0) {
-                self.reader_follower.retake_sentence(&self.reader_doc);
-                self.scroll_to_active_word = true;
-            }
         });
 
         if let Some((msg, is_err)) = &self.reader_status {
@@ -4990,7 +5045,6 @@ impl VoiceApp {
 
         let cur_page = self.reader_follower.current_page.min(self.reader_doc.page_count() - 1);
         let page_offset = self.reader_doc.page_offset(cur_page);
-        let page_tokens = self.reader_doc.page_tokens(cur_page).to_vec();
         let active_idx = self.reader_follower.cursor;
         let active_sid = self.reader_doc.tokens.get(active_idx).map(|t| t.sentence_id);
 
@@ -5023,33 +5077,47 @@ impl VoiceApp {
                     let space_w = (self.s.reader_font_size * 0.34).round();
                     let para_gap = (self.s.reader_font_size * 0.55).round();
 
-                    // Pre-compute exact layout positions so ScrollArea height fits all words cleanly
-                    let mut layout_items: Vec<(usize, String, f32, f32, f32, bool, usize)> = Vec::with_capacity(page_tokens.len());
-                    let mut cx = 4.0f32;
-                    let mut cy = 6.0f32;
-                    for (local_i, tok) in page_tokens.iter().enumerate() {
-                        let g_idx = page_offset + local_i;
-                        let galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), pal.ink));
-                        let w_px = galley.size().x.ceil();
-                        if cx > 4.0 && cx + w_px > inner_w - 8.0 {
-                            cx = 4.0;
-                            cy += line_h;
+                    let page_tokens = self.reader_doc.page_tokens(cur_page);
+
+                    // Word positions only change with the script, page, font size or width: cache them
+                    // instead of re-measuring every word on every frame.
+                    let key = ReaderLayoutKey {
+                        doc_gen: self.reader_doc_gen,
+                        page: cur_page,
+                        font_size: self.s.reader_font_size,
+                        width: inner_w,
+                    };
+                    if self.reader_layout.as_ref().is_none_or(|(k, _, _)| *k != key) {
+                        let mut pos: Vec<(f32, f32, f32)> = Vec::with_capacity(page_tokens.len());
+                        let mut cx = 4.0f32;
+                        let mut cy = 6.0f32;
+                        for tok in page_tokens {
+                            let galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), pal.ink));
+                            let w_px = galley.size().x.ceil();
+                            if cx > 4.0 && cx + w_px > inner_w - 8.0 {
+                                cx = 4.0;
+                                cy += line_h;
+                            }
+                            pos.push((cx, cy, w_px));
+                            if tok.para_end {
+                                cx = 4.0;
+                                cy += line_h + para_gap;
+                            } else {
+                                cx += w_px + space_w;
+                            }
                         }
-                        layout_items.push((g_idx, tok.word.clone(), cx, cy, w_px, tok.para_end, tok.sentence_id));
-                        if tok.para_end {
-                            cx = 4.0;
-                            cy += line_h + para_gap;
-                        } else {
-                            cx += w_px + space_w;
-                        }
+                        self.reader_layout = Some((key, pos, cy + line_h + 16.0));
                     }
-                    let total_content_h = (cy + line_h + 16.0).max(scroll_h);
+                    let (_, positions, content_h) = self.reader_layout.as_ref().expect("reader layout");
+                    let total_content_h = content_h.max(scroll_h);
                     let (area_rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, total_content_h), egui::Sense::hover());
                     let p = ui.painter();
                     let mut jump_target: Option<usize> = None;
                     let mut active_rect: Option<Rect> = None;
 
-                    for (local_i, (g_idx, word, lx, ly, w_px, _para_end, sid)) in layout_items.into_iter().enumerate() {
+                    for (local_i, (tok, &(lx, ly, w_px))) in page_tokens.iter().zip(positions.iter()).enumerate() {
+                        let g_idx = page_offset + local_i;
+                        let sid = tok.sentence_id;
                         let wx = area_rect.left() + lx;
                         let wy = area_rect.top() + ly;
                         let word_rect = Rect::from_min_size(Pos2::new(wx - 3.0, wy), egui::vec2(w_px + 6.0, line_h - 4.0));
@@ -5091,7 +5159,7 @@ impl VoiceApp {
                         } else {
                             pal.ink
                         };
-                        let painted_galley = ui.fonts_mut(|f| f.layout_no_wrap(word, font.clone(), txt_col));
+                        let painted_galley = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), txt_col));
                         p.galley(Pos2::new(wx, wy + 2.0), painted_galley, txt_col);
                     }
 
@@ -5110,14 +5178,7 @@ impl VoiceApp {
         ui.add_space(4.0);
         // Clickable Sentence Timeline Strip for current page
         {
-            let mut page_sents: Vec<(usize, usize)> = Vec::new();
-            for (wi, tok) in self.reader_doc.tokens.iter().enumerate() {
-                if tok.page_idx == cur_page {
-                    if page_sents.last().is_none_or(|(sid, _)| *sid != tok.sentence_id) {
-                        page_sents.push((tok.sentence_id, wi));
-                    }
-                }
-            }
+            let page_sents = self.reader_doc.page_sentences(cur_page);
             if !page_sents.is_empty() {
                 let strip_w = ui.available_width();
                 let (strip_r, strip_resp) = ui.allocate_exact_size(egui::vec2(strip_w, 26.0), egui::Sense::click());

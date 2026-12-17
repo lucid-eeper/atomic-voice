@@ -73,6 +73,10 @@ pub struct ChapterSpan {
     pub end_word: usize,
     pub start_page: usize,
     pub end_page: usize,
+    /// First sentence id in this chapter (sentence ids increase monotonically).
+    pub first_sentence: usize,
+    /// Number of sentences in this chapter.
+    pub sentence_total: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +167,8 @@ impl ReaderDoc {
                     end_word: tokens.len(),
                     start_page: 0,
                     end_page: pages.len().saturating_sub(1),
+                    first_sentence: 0,
+                    sentence_total: 0,
                 });
             } else {
                 for (hi, (htitle, hstart)) in heading_starts.iter().enumerate() {
@@ -180,10 +186,19 @@ impl ReaderDoc {
                             end_word,
                             start_page,
                             end_page,
+                            first_sentence: 0,
+                            sentence_total: 0,
                         });
                     }
                 }
             }
+        }
+
+        for ch in &mut chapters {
+            let first = tokens[ch.start_word].sentence_id;
+            let last = tokens[ch.end_word - 1].sentence_id;
+            ch.first_sentence = first;
+            ch.sentence_total = last - first + 1;
         }
 
         ReaderDoc {
@@ -212,7 +227,29 @@ impl ReaderDoc {
     }
 
     pub fn sentence_start(&self, sentence_id: usize) -> Option<usize> {
-        self.tokens.iter().position(|t| t.sentence_id == sentence_id)
+        // Sentence ids are non-decreasing across tokens, so binary search instead of a scan.
+        let i = self.tokens.partition_point(|t| t.sentence_id < sentence_id);
+        (self.tokens.get(i)?.sentence_id == sentence_id).then_some(i)
+    }
+
+    /// Index of the chapter containing `sentence_id`, if any.
+    pub fn chapter_of_sentence(&self, sentence_id: usize) -> Option<usize> {
+        let i = self.chapters.partition_point(|c| c.first_sentence <= sentence_id);
+        let ci = i.checked_sub(1)?;
+        let c = &self.chapters[ci];
+        (sentence_id < c.first_sentence + c.sentence_total).then_some(ci)
+    }
+
+    /// `(sentence_id, first_word_index)` for each sentence that starts or continues on `page`.
+    pub fn page_sentences(&self, page: usize) -> Vec<(usize, usize)> {
+        let off = self.page_offset(page);
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (i, tok) in self.page_tokens(page).iter().enumerate() {
+            if out.last().is_none_or(|(sid, _)| *sid != tok.sentence_id) {
+                out.push((tok.sentence_id, off + i));
+            }
+        }
+        out
     }
 
     pub fn sentence_first_word(&self, sentence_id: usize) -> Option<usize> {
@@ -1774,5 +1811,26 @@ mod tests {
         let single = ReaderDoc::from_text("Short", "Just one paragraph without headings.");
         assert_eq!(single.chapters.len(), 1);
         assert_eq!(single.chapters[0].title, "Short");
+    }
+
+    #[test]
+    fn chapter_sentence_index_and_lookup_match_a_scan() {
+        let text = "Chapter One\nA first. A second.\nChapter Two\nThird one here. Fourth! Fifth?";
+        let doc = ReaderDoc::from_text("T", text);
+        assert_eq!(doc.chapters.len(), 2);
+        for (ci, ch) in doc.chapters.iter().enumerate() {
+            let mut sids: Vec<usize> = doc.tokens[ch.start_word..ch.end_word].iter().map(|t| t.sentence_id).collect();
+            sids.dedup();
+            assert_eq!(ch.sentence_total, sids.len());
+            assert_eq!(ch.first_sentence, sids[0]);
+            for sid in sids {
+                assert_eq!(doc.chapter_of_sentence(sid), Some(ci));
+                assert_eq!(doc.sentence_start(sid), doc.tokens.iter().position(|t| t.sentence_id == sid));
+            }
+        }
+        assert_eq!(doc.sentence_start(9999), None);
+        assert_eq!(doc.chapter_of_sentence(9999), None);
+        let ps = doc.page_sentences(0);
+        assert_eq!(ps.len(), doc.sentence_count());
     }
 }
