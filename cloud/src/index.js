@@ -23,7 +23,7 @@ function securityHeaders(kind) {
   return h;
 }
 
-function applySecurity(res, kind, cacheControl, etag) {
+function applySecurity(res, kind, cacheControl, etag, isWorkersDev) {
   const headers = new Headers(res.headers);
   const sec = securityHeaders(kind);
   sec.forEach((v, k) => headers.set(k, v));
@@ -31,6 +31,9 @@ function applySecurity(res, kind, cacheControl, etag) {
   if (etag) headers.set("ETag", etag);
   if (kind === "api") {
     headers.set("Access-Control-Allow-Origin", "*");
+  }
+  if (isWorkersDev) {
+    headers.set("X-Robots-Tag", "noindex, nofollow");
   }
   return headers;
 }
@@ -57,6 +60,7 @@ export default {
     }
 
     const url = new URL(request.url);
+    const isWorkersDev = url.hostname.endsWith(".workers.dev");
 
     // Block direct public access to raw internal chunks
     if (url.pathname.startsWith("/chunks/")) {
@@ -74,12 +78,12 @@ export default {
           if (request.headers.get("If-None-Match") === etag) {
             return new Response(null, {
               status: 304,
-              headers: applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag),
+              headers: applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag, isWorkersDev),
             });
           }
         }
       }
-      const headers = applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag);
+      const headers = applySecurity(res, "api", "public, max-age=30, s-maxage=60, stale-while-revalidate=300", etag, isWorkersDev);
       headers.set("Content-Type", "application/json; charset=utf-8");
       return new Response(request.method === "HEAD" ? null : res.body, { status: res.status, headers });
     }
@@ -149,7 +153,7 @@ export default {
       : isStatic
       ? "public, max-age=3600, s-maxage=86400"
       : "public, max-age=300, s-maxage=600";
-    const headers = applySecurity(res, kind, cache, null);
+    const headers = applySecurity(res, kind, cache, null, isWorkersDev);
     return new Response(request.method === "HEAD" ? null : res.body, { status: res.status, headers });
   },
 };

@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /chunks/
+
+Sitemap: https://voice.lucideeper.com/sitemap.xml

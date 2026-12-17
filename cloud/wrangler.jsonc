@@ -22,7 +22,10 @@
       "/changelog.json",
       "/download/*",
       "/chunks/*",
-      "/.well-known/*"
+      "/.well-known/*",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/favicon.svg"
     ]
   }
 }
