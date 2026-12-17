@@ -1,5 +1,14 @@
 # Atomic Voice — Changelog
 
+## v0.2.23 — Settings Page, Mute Shortcut & Monitor Backups
+- New Settings page (the + tab): workspaces, theme, mute shortcut, muted indicator and app options, each with its full name, a short explanation and an on/off switch.
+- Themes are now DARK and LIGHT (plus AUTO). Light mode is a soft warm grey that is much easier on the eyes.
+- Mute shortcut that works in any app, or none at all.
+- Optional red muted indicator that stays on screen while you are muted: a MIC MUTED box or a mic icon, flashing or steady, and you can drag it anywhere and resize it. It stays sharp at any size.
+- PHONES is now MONITOR, with a list of backup monitors used in order when one is unplugged. With no monitor connected, your mic and virtual mic keep working and the top bar shows NO MONITOR.
+- Clicking the STUDIO REC node selects it, with OPEN AUDIOBOOK and OPEN BOOTH buttons that open those tabs properly.
+- The presets panel now keeps your presets and the SAVE / RENAME / DELETE / RESET TO DEFAULTS actions in separate, labelled rows.
+
 ## v0.2.22 — Workspaces, Downloadable Speech Models & Clearer Labels
 - New workspace tabs: Audiobook and Booth can be closed (×) to free their memory and reopened from the + tab. New installs start with just Chain; existing setups keep their tabs.
 - The top bar has a ☰ menu with the theme, your version and Check for updates.
