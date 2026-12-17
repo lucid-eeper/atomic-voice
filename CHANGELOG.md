@@ -1,5 +1,15 @@
 # Atomic Voice — Changelog
 
+## v0.2.21 — Lighter Voice Follow, Faster Audiobook Page & Window Fixes
+- Voice Follow's speech recognizer now runs only while you use it (Audiobook open, FOLLOW on, engine running) and frees its memory when you leave, minimize, or turn FOLLOW off. It always closes with the app and restarts itself if it crashes.
+- The Follow badge now shows what is really happening: FOLLOW OFF, ENGINE OFF (click to start), STARTING, NO RECOGNIZER, STT FAILED, MUTED, READY, LISTENING and WORD LOCK.
+- The Audiobook page no longer re-scans the whole book every frame, which greatly cuts CPU use on long books. Chapters now show a progress bar, with page range and counts on hover.
+- Removed duplicate RETAKE and FILES buttons. The page bar at the bottom of Audiobook is no longer cut off.
+- The window no longer reopens tiny in a corner: Atomic Voice now remembers its own size and position, and re-centres if that spot is off-screen.
+- The whole title bar can be used to drag the window; on narrow windows the title-bar meters hide to keep room to grab it.
+- Device hot-plug detection no longer stops after a scan that finds no devices.
+- Your loaded script is stored in its own file instead of being re-saved with every settings save.
+
 ## v0.2.20 — Fix Auto-Updater Installer Launch & Tray Exit
 - Fixed the `Windows cannot find '\\'` error when launching the silent updater by switching from `cmd.exe` to PowerShell `Start-Process`.
 - Guaranteed clean audio shutdown and process exit before installation, even when the window is hidden in the system tray.

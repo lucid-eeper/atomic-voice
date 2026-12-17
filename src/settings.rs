@@ -142,6 +142,14 @@ pub struct Settings {
     pub rec_raw: bool,
     pub rec_processed: bool,
     pub start_on_launch: bool,
+    /// Last normal (not minimized/maximized/fullscreen) window position and size, in points.
+    /// Tracked by the app itself because eframe's own window persistence saves the
+    /// minimized geometry (-32000, -32000, 158x26) and reopens the window tiny in a corner.
+    pub win_pos: Option<[f32; 2]>,
+    pub win_size: Option<[f32; 2]>,
+    /// Pixels per point when `win_pos` was saved (to test it against the monitors).
+    pub win_ppp: f32,
+    pub win_maximized: bool,
     pub preset: String,
 
     pub bypass: bool,
@@ -256,6 +264,10 @@ impl Settings {
             rec_raw: true,
             rec_processed: true,
             start_on_launch: true,
+            win_pos: None,
+            win_size: None,
+            win_ppp: 1.0,
+            win_maximized: false,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),

@@ -202,6 +202,8 @@ pub struct VoiceApp {
     selected_take: Option<usize>,
     start_with_windows: bool,
     minimize_once: bool,
+    /// Saved window geometry has been applied (done once, on the first frame).
+    window_restored: bool,
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
@@ -360,6 +362,7 @@ impl VoiceApp {
             selected_take: None,
             start_with_windows: crate::startup::is_enabled(),
             minimize_once: std::env::args().any(|a| a == "--minimized"),
+            window_restored: false,
             last_take: None,
             master_rx: None,
             master_result: None,
@@ -413,6 +416,66 @@ impl VoiceApp {
             app.start();
         }
         app
+    }
+
+    /// Apply the saved window size/position once at startup: ignore sizes below the minimum,
+    /// and centre the window when the saved spot is not on any connected monitor.
+    fn restore_window_geometry(&mut self, ctx: &egui::Context) {
+        let default = egui::vec2(1080.0, 660.0);
+        let size = self
+            .s
+            .win_size
+            .map(egui::Vec2::from)
+            .filter(|s| s.x >= MIN_WINDOW[0] && s.y >= MIN_WINDOW[1])
+            .unwrap_or(default);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        let pos = self
+            .s
+            .win_pos
+            .map(Pos2::from)
+            .filter(|p| window_spot_visible(*p, size, self.s.win_ppp));
+        match pos {
+            Some(p) => ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p)),
+            None => {
+                if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+                    let p = Pos2::new(((m.x - size.x) * 0.5).max(0.0), ((m.y - size.y) * 0.5).max(0.0));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
+                }
+            }
+        }
+        if self.s.win_maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+    }
+
+    /// Remember the window's normal geometry, skipping minimized / hidden / maximized /
+    /// fullscreen states so a bad size is never saved.
+    fn track_window_geometry(&mut self, ctx: &egui::Context) {
+        let (minimized, maximized, fullscreen, outer, inner, ppp) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.minimized.unwrap_or(false),
+                v.maximized.unwrap_or(false),
+                v.fullscreen.unwrap_or(false),
+                v.outer_rect,
+                v.inner_rect,
+                v.native_pixels_per_point.unwrap_or(1.0),
+            )
+        });
+        if self.hidden_to_tray || minimized || fullscreen {
+            return;
+        }
+        self.s.win_maximized = maximized;
+        if maximized {
+            return;
+        }
+        if let (Some(o), Some(i)) = (outer, inner) {
+            if i.width() >= MIN_WINDOW[0] - 1.0 && i.height() >= MIN_WINDOW[1] - 1.0 && o.min.x > -10_000.0 && o.min.y > -10_000.0 {
+                self.s.win_pos = Some([o.min.x, o.min.y]);
+                self.s.win_size = Some([i.width(), i.height()]);
+                self.s.win_ppp = ppp;
+            }
+        }
     }
 
     fn load_reader_text(&mut self, title: String, text: String, path: String) {
@@ -1452,6 +1515,33 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: 
 // Main App Shell
 // ---------------------------------------------------------------------------
 
+const MIN_WINDOW: [f32; 2] = [880.0, 540.0];
+
+/// True if the window's title strip and centre at `pos` (points) land on a connected monitor.
+#[cfg(windows)]
+fn window_spot_visible(pos: Pos2, size: egui::Vec2, ppp: f32) -> bool {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
+    }
+    const MONITOR_DEFAULTTONULL: u32 = 0;
+    let ppp = if ppp.is_finite() && ppp > 0.1 { ppp } else { 1.0 };
+    let on_screen = |x: f32, y: f32| unsafe {
+        MonitorFromPoint(Point { x: (x * ppp) as i32, y: (y * ppp) as i32 }, MONITOR_DEFAULTTONULL) != 0
+    };
+    on_screen(pos.x + 60.0, pos.y + 12.0) && on_screen(pos.x + size.x * 0.5, pos.y + size.y * 0.5)
+}
+
+#[cfg(not(windows))]
+fn window_spot_visible(_pos: Pos2, _size: egui::Vec2, _ppp: f32) -> bool {
+    true
+}
+
 /// Where the loaded script is stored (next to eframe's `app.ron`).
 fn book_cache_path() -> Option<PathBuf> {
     eframe::storage_dir("Atomic Voice").map(|d| d.join("reader_book.txt"))
@@ -1493,6 +1583,12 @@ impl eframe::App for VoiceApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.window_restored {
+            self.track_window_geometry(&ctx);
+        } else {
+            self.window_restored = true;
+            self.restore_window_geometry(&ctx);
+        }
         if self.minimize_once {
             self.minimize_once = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -1911,6 +2007,16 @@ impl eframe::App for VoiceApp {
             let (raw_row, _) = ui.allocate_exact_size(egui::vec2(full_w, 26.0), egui::Sense::hover());
             let row = snap_rect(raw_row);
 
+            // The whole title row is a drag handle. It is registered before the buttons, so any
+            // button on top of it still gets its clicks; every empty spot drags the window.
+            let drag_resp = ui.interact(row.expand2(egui::vec2(0.0, 4.0)), ui.scope_id().with("titlebar_drag"), egui::Sense::click_and_drag());
+            if drag_resp.drag_started() && !self.is_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag_resp.double_clicked() && !self.is_fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
+            }
+
             let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
             let dot = match &self.state {
                 EngineState::Running { .. } if self.s.muted || recording => pal.accent,
@@ -1931,7 +2037,7 @@ impl eframe::App for VoiceApp {
                     draw_logo_vector(ui.painter(), snap_rect(logo_r));
                     let (led_r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                     ui.painter().rect_filled(snap_rect(led_r), 0.0, dot);
-                    ui.label(RichText::new("ATOMIC VOICE").monospace().strong().size(13.0).color(pal.ink));
+                    ui.add(egui::Label::new(RichText::new("ATOMIC VOICE").monospace().strong().size(13.0).color(pal.ink)).selectable(false));
                     ui.add_space(4.0);
 
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -2025,6 +2131,12 @@ impl eframe::App for VoiceApp {
                 Pos2::new((row.right() - right_w).max(left_used_max_x + 8.0), row.top()),
                 row.max,
             );
+            // Keep at least 56 px of empty, draggable title bar: drop the meter pill first and then
+            // the telemetry capsule (still shown when it carries an error) when the window is narrow.
+            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 48.0 + 56.0 + 60.0 + 60.0 + 9.0 * 4.0;
+            let right_room = row.right() - left_used_max_x - 8.0 - 56.0;
+            let show_tel = right_room >= RIGHT_CORE_W + 148.0;
+            let show_meter = right_room >= RIGHT_CORE_W + 148.0 + 92.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -2083,10 +2195,6 @@ impl eframe::App for VoiceApp {
                     }
 
                     // Fixed-width Telemetry Capsule (148 x 24)
-                    let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(148.0, 24.0), egui::Sense::click());
-                    let tel_r = snap_rect(tel_r);
-                    let tp = ui.painter();
-                    tp.rect_filled(tel_r, 0.0, pal.recessed);
                     let (tel_txt, tel_col, has_err, tel_tip) = match &self.state {
                         EngineState::Running { stats, .. } => {
                             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
@@ -2110,64 +2218,59 @@ impl eframe::App for VoiceApp {
                         EngineState::Failed(err) => ("ERR · CLICK".to_string(), pal.accent, true, Some(err.clone())),
                         EngineState::Stopped => ("STANDBY".to_string(), pal.muted, false, None),
                     };
-                    tp.rect_stroke(
-                        tel_r,
-                        0.0,
-                        Stroke::new(1.5, if has_err { pal.accent } else { pal.border }),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_fitted_text(tp, tel_r, egui::Align2::CENTER_CENTER, &tel_txt, 10.0, 7.5, tel_col);
-                    if let Some(tip) = tel_tip {
-                        let _ = tel_resp.clone().on_hover_text(tip);
-                    }
-                    if has_err && tel_resp.clicked() {
-                        self.start();
+                    if show_tel || has_err {
+                        let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(148.0, 24.0), egui::Sense::click());
+                        let tel_r = snap_rect(tel_r);
+                        let tp = ui.painter();
+                        tp.rect_filled(tel_r, 0.0, pal.recessed);
+                        tp.rect_stroke(
+                            tel_r,
+                            0.0,
+                            Stroke::new(1.5, if has_err { pal.accent } else { pal.border }),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_fitted_text(tp, tel_r, egui::Align2::CENTER_CENTER, &tel_txt, 10.0, 7.5, tel_col);
+                        if let Some(tip) = tel_tip {
+                            let _ = tel_resp.clone().on_hover_text(tip);
+                        }
+                        if has_err && tel_resp.clicked() {
+                            self.start();
+                        }
+
                     }
 
-                    // Compact Live I/O + GR Meter Pill (88 x 24)
-                    let (mr, _) = ui.allocate_exact_size(egui::vec2(88.0, 24.0), egui::Sense::hover());
-                    let mr = snap_rect(mr);
-                    let mp = ui.painter();
-                    mp.rect_filled(mr, 0.0, pal.recessed);
-                    mp.rect_stroke(mr, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-                    let in_n = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
-                    let out_n = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
-                    let gr_n = ((-self.comp_gr_db - self.lim_gr_db) / 16.0).clamp(0.0, 1.0);
-                    let bar_w = mr.width() - 10.0;
-                    mp.rect_filled(
-                        Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 5.0), egui::vec2(bar_w * in_n, 4.0)),
-                        0.0,
-                        pal.ok,
-                    );
-                    mp.rect_filled(
-                        Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 11.0), egui::vec2(bar_w * out_n, 4.0)),
-                        0.0,
-                        if self.meter_out > -1.0 { pal.accent } else { pal.ink },
-                    );
-                    if gr_n > 0.02 {
+                    if show_meter && (show_tel || !has_err) {
+                        // Compact Live I/O + GR Meter Pill (88 x 24)
+                        let (mr, _) = ui.allocate_exact_size(egui::vec2(88.0, 24.0), egui::Sense::hover());
+                        let mr = snap_rect(mr);
+                        let mp = ui.painter();
+                        mp.rect_filled(mr, 0.0, pal.recessed);
+                        mp.rect_stroke(mr, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                        let in_n = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
+                        let out_n = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
+                        let gr_n = ((-self.comp_gr_db - self.lim_gr_db) / 16.0).clamp(0.0, 1.0);
+                        let bar_w = mr.width() - 10.0;
                         mp.rect_filled(
-                            Rect::from_min_size(Pos2::new(mr.right() - 5.0 - bar_w * gr_n, mr.top() + 17.0), egui::vec2(bar_w * gr_n, 2.5)),
+                            Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 5.0), egui::vec2(bar_w * in_n, 4.0)),
                             0.0,
-                            pal.accent,
+                            pal.ok,
                         );
+                        mp.rect_filled(
+                            Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 11.0), egui::vec2(bar_w * out_n, 4.0)),
+                            0.0,
+                            if self.meter_out > -1.0 { pal.accent } else { pal.ink },
+                        );
+                        if gr_n > 0.02 {
+                            mp.rect_filled(
+                                Rect::from_min_size(Pos2::new(mr.right() - 5.0 - bar_w * gr_n, mr.top() + 17.0), egui::vec2(bar_w * gr_n, 2.5)),
+                                0.0,
+                                pal.accent,
+                            );
+                        }
                     }
                 });
             });
 
-            // Draggable Titlebar Region = Exact center gap between Left and Right clusters
-            if right_rect.left() > left_used_max_x + 12.0 {
-                let drag_rect = Rect::from_min_max(
-                    Pos2::new(left_used_max_x + 4.0, row.top()),
-                    Pos2::new(right_rect.left() - 4.0, row.bottom()),
-                );
-                let drag_resp = ui.interact(drag_rect, ui.scope_id().with("titlebar_drag"), egui::Sense::click_and_drag());
-                if drag_resp.drag_started() && !self.is_fullscreen {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                if drag_resp.double_clicked() && !self.is_fullscreen {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
-                }
-            }
             ui.add_space(4.0);
         });
 
@@ -5030,7 +5133,11 @@ impl VoiceApp {
         }
 
         ui.add_space(4.0);
-        let sheet_h = (height - 96.0).max(200.0);
+        // Size the book sheet from the space actually left, reserving room below it for the
+        // sentence strip (26) and the page bar (24) plus their gaps, so the page bar is never cut off.
+        let gap_y = ui.spacing().item_spacing.y;
+        let bottom_reserve = 4.0 + 26.0 + 4.0 + 24.0 + 4.0 * gap_y + 6.0;
+        let sheet_h = (ui.available_height().min(height) - bottom_reserve).max(160.0);
 
         if self.reader_edit_mode {
             egui::ScrollArea::vertical().max_height(sheet_h).show(ui, |ui| {
@@ -5654,7 +5761,9 @@ pub fn run() -> eframe::Result {
             .with_icon(Arc::new(icon))
             .with_decorations(false)
             .with_inner_size([1080.0, 660.0])
-            .with_min_inner_size([880.0, 540.0]),
+            .with_min_inner_size(MIN_WINDOW),
+        // Window geometry is saved by the app (`track_window_geometry`), not by eframe.
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))
