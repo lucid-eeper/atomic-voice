@@ -6883,7 +6883,7 @@ fn key_needs_modifier(k: egui::Key) -> bool {
 
 fn mute_key_label(mods: u32, vk: u32) -> String {
     if vk == 0 {
-        return "NONE · CLICK TO SET".to_string();
+        return "NO SHORTCUT · CLICK TO SET".to_string();
     }
     let mut out = String::new();
     for (bit, n) in [(crate::tray::MOD_CONTROL, "CTRL+"), (crate::tray::MOD_ALT, "ALT+"), (crate::tray::MOD_SHIFT, "SHIFT+")] {

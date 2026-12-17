@@ -547,7 +547,8 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         let pen = CreatePen(0, px(2.6).max(2), ink);
         let op = SelectObject(hdc, pen);
         let ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        Arc(hdc, cx - px(10.5), px(10.0), cx + px(10.5), px(31.0), cx + px(10.5), px(20.0), cx - px(10.5), px(20.0));
+        // Counter-clockwise from left to right = the lower half (the U under the capsule).
+        Arc(hdc, cx - px(10.5), px(10.0), cx + px(10.5), px(31.0), cx - px(10.5), px(20.0), cx + px(10.5), px(20.0));
         MoveToEx(hdc, cx, px(31.0), std::ptr::null_mut());
         LineTo(hdc, cx, px(36.0));
         MoveToEx(hdc, cx - px(6.0), px(36.0), std::ptr::null_mut());
