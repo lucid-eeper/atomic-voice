@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.14",
-    "sha256":  "a992024e3d8a946f27b3d34d5b7d5633ba4077faeba40a580ec57d1d93dc0073",
-    "size":  53211841,
+    "version":  "0.2.15",
+    "sha256":  "513930b158da6ba17dbfbf875f381c2a52346f0c78de9b1ca38b6f97791138c5",
+    "size":  53217894,
     "chunks":  [
-                   "v0.2.14-part00",
-                   "v0.2.14-part01",
-                   "v0.2.14-part02",
-                   "v0.2.14-part03"
+                   "v0.2.15-part00",
+                   "v0.2.15-part01",
+                   "v0.2.15-part02",
+                   "v0.2.15-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Fixed Task Manager display name encoding to clean Atomic Voice; Added AUTO-UPD toggle to opt out of startup update checks; Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow",
-    "released_at":  "2026-12-17T05:34:08.0289921Z"
+    "notes":  "Automatic background audio device hot-plug detection every 2s without UI stutter; Preserves selected mic/output when temporarily unplugged; Automatic disconnect watchdog and auto-reconnect when device returns",
+    "released_at":  "2026-12-17T11:38:23.5131516Z"
 }

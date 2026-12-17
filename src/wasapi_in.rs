@@ -82,15 +82,32 @@ pub(crate) fn spawn(
             // Room for a few periods; WASAPI never hands over more than its buffer.
             let cap = client.get_buffer_size().unwrap_or(4096) as usize * 4;
             let mut buf = vec![0u8; cap * frame_bytes];
-            while !stop.load(Ordering::Relaxed) {
+            let mut consec_errs: u32 = 0;
+            'outer: while !stop.load(Ordering::Relaxed) {
                 if event.wait_for_event(50).is_err() {
                     continue;
                 }
                 loop {
                     let (frames, _info) = match capture.read_from_device(&mut buf) {
-                        Ok(v) => v,
+                        Ok(v) => {
+                            consec_errs = 0;
+                            v
+                        }
                         Err(e) => {
                             eprintln!("[capture] {e}");
+                            consec_errs += 1;
+                            let es = e.to_string();
+                            let fatal = es.contains("0x88890004")
+                                || es.contains("DEVICE_INVALIDATED")
+                                || es.contains("NOT_RUNNING");
+                            if fatal || consec_errs >= 5 {
+                                if let Ok(mut g) = st.stats.stream_error.lock() {
+                                    if g.is_none() {
+                                        *g = Some(format!("Microphone disconnected ({e})"));
+                                    }
+                                }
+                                break 'outer;
+                            }
                             break;
                         }
                     };

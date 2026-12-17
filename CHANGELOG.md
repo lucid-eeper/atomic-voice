@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.15 — Auto Device Hot-Plug & Reconnect
+- Added automatic background audio device hot-plug detection every 2 seconds without UI stutter.
+- Preserved your selected mic and output devices while temporarily unplugged so they automatically match again when reconnected.
+- Added a disconnect watchdog (WASAPI error + callback stall detection) that automatically reconnects when your device is plugged back in.
+
 ## v0.2.14 — Task Manager Name Fix & SignPath CI Readiness
 - Fixed Task Manager display name encoding to clean `Atomic Voice`.
 - Added `AUTO-UPD` toggle in the `OUTPUT` node to opt out of startup update checks.

@@ -237,6 +237,14 @@ pub struct VoiceApp {
 
     // Cloud auto-updater
     updater: crate::updater::Updater,
+
+    // Background device hot-plug & auto-reconnect
+    dev_poll_rx: Option<Receiver<(Vec<String>, Vec<String>, Vec<String>)>>,
+    last_dev_poll: std::time::Instant,
+    last_cb_count: u64,
+    last_cb_advance: std::time::Instant,
+    auto_reconnect: bool,
+    last_reconnect_try: std::time::Instant,
 }
 
 impl VoiceApp {
@@ -365,6 +373,12 @@ impl VoiceApp {
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
+            dev_poll_rx: None,
+            last_dev_poll: std::time::Instant::now(),
+            last_cb_count: 0,
+            last_cb_advance: std::time::Instant::now(),
+            auto_reconnect: false,
+            last_reconnect_try: std::time::Instant::now(),
         };
         if app.s.auto_check_updates {
             app.updater.check_now();
@@ -415,35 +429,45 @@ impl VoiceApp {
         }
     }
 
-    fn refresh_devices(&mut self) {
-        if let Ok(host) = devices::host(Backend::Wasapi) {
-            self.inputs = devices::names(&host, true);
-            self.outputs = devices::names(&host, false);
-        }
-        self.asio_drivers = devices::asio_drivers();
+    fn apply_device_list(
+        &mut self,
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+        asio_drivers: Vec<String>,
+        preserve_missing: bool,
+    ) {
+        self.inputs = inputs;
+        self.outputs = outputs;
+        self.asio_drivers = asio_drivers;
         if self.s.input_mode == InputMode::Asio && !devices::ASIO_BUILD {
             self.s.input_mode = InputMode::LowLatency;
         }
-        if self.s.asio_device.is_empty() || !self.asio_drivers.contains(&self.s.asio_device) {
+        if self.s.asio_device.is_empty()
+            || (!preserve_missing && !self.asio_drivers.contains(&self.s.asio_device))
+        {
             if let Some(n) = devices::guess(&self.asio_drivers, devices::SCARLETT_HINT)
                 .or_else(|| self.asio_drivers.first().cloned())
             {
                 self.s.asio_device = n;
             }
         }
-        if self.s.input_device.is_empty() || !self.inputs.contains(&self.s.input_device) {
+        if self.s.input_device.is_empty()
+            || (!preserve_missing && !self.inputs.contains(&self.s.input_device))
+        {
             if let Some(n) = devices::guess(&self.inputs, devices::SCARLETT_HINT)
                 .or_else(|| self.inputs.first().cloned())
             {
                 self.s.input_device = n;
             }
         }
-        if self.s.output_device.is_empty() || !self.outputs.contains(&self.s.output_device) {
+        if self.s.output_device.is_empty()
+            || (!preserve_missing && !self.outputs.contains(&self.s.output_device))
+        {
             if let Some(n) = devices::guess(&self.outputs, devices::CABLE_IN_HINT) {
                 self.s.output_device = n;
             }
         }
-        if !self.s.monitor_device.is_empty() && !self.outputs.contains(&self.s.monitor_device) {
+        if !preserve_missing && !self.s.monitor_device.is_empty() && !self.outputs.contains(&self.s.monitor_device) {
             self.s.monitor_device.clear();
         }
         if self.s.monitor_device.is_empty() {
@@ -457,6 +481,43 @@ impl VoiceApp {
             {
                 self.s.monitor_device = n;
             }
+        }
+    }
+
+    fn refresh_devices(&mut self) {
+        let (inputs, outputs) = if let Ok(host) = devices::host(Backend::Wasapi) {
+            (devices::names(&host, true), devices::names(&host, false))
+        } else {
+            (self.inputs.clone(), self.outputs.clone())
+        };
+        let asio = devices::asio_drivers();
+        self.apply_device_list(inputs, outputs, asio, false);
+    }
+
+    fn poll_hotplug_devices(&mut self) {
+        if let Some(rx) = &self.dev_poll_rx {
+            if let Ok((inputs, outputs, asio)) = rx.try_recv() {
+                self.dev_poll_rx = None;
+                self.apply_device_list(inputs, outputs, asio, true);
+            }
+        }
+        if self.dev_poll_rx.is_none() && self.last_dev_poll.elapsed() >= Duration::from_secs(2) {
+            self.last_dev_poll = std::time::Instant::now();
+            let (tx, rx) = bounded(1);
+            self.dev_poll_rx = Some(rx);
+            let _ = std::thread::Builder::new()
+                .name("voice-dev-poll".into())
+                .spawn(move || {
+                    let (inputs, outputs) = if let Ok(host) = devices::host(Backend::Wasapi) {
+                        (devices::names(&host, true), devices::names(&host, false))
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    let asio = devices::asio_drivers();
+                    if !inputs.is_empty() || !outputs.is_empty() || !asio.is_empty() {
+                        let _ = tx.send((inputs, outputs, asio));
+                    }
+                });
         }
     }
 
@@ -484,6 +545,8 @@ impl VoiceApp {
 
     fn start(&mut self) {
         self.stop();
+        self.last_cb_count = 0;
+        self.last_cb_advance = std::time::Instant::now();
         let cfg = EngineConfig {
             backend: Backend::Wasapi,
             input_mode: self.s.input_mode,
@@ -570,6 +633,7 @@ impl VoiceApp {
     }
 
     fn stop(&mut self) {
+        self.auto_reconnect = false;
         let take_res = if let EngineState::Running { rec, .. } = &self.state {
             if rec.is_recording() {
                 Some(rec.stop().map_err(|e| format!("{e:#}")))
@@ -591,6 +655,7 @@ impl VoiceApp {
     }
 
     fn poll_engine(&mut self) {
+        self.poll_hotplug_devices();
         if let EngineState::Starting { rx, .. } = &self.state {
             if let Ok(res) = rx.try_recv() {
                 let old = std::mem::replace(&mut self.state, EngineState::Stopped);
@@ -599,15 +664,61 @@ impl VoiceApp {
                     _ => unreachable!(),
                 };
                 self.state = match res {
-                    Ok((stats, info, rec)) => EngineState::Running {
-                        stats,
-                        info,
-                        rec,
-                        stop,
-                        devices: self.device_choice(),
-                    },
+                    Ok((stats, info, rec)) => {
+                        self.last_cb_count = 0;
+                        self.last_cb_advance = std::time::Instant::now();
+                        self.auto_reconnect = false;
+                        EngineState::Running {
+                            stats,
+                            info,
+                            rec,
+                            stop,
+                            devices: self.device_choice(),
+                        }
+                    }
                     Err(e) => EngineState::Failed(e),
                 };
+            }
+        }
+
+        let disconnect_msg = if let EngineState::Running { stats, .. } = &self.state {
+            let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
+            let cbs = stats.input_callbacks.load(Ordering::Relaxed);
+            if cbs != self.last_cb_count {
+                self.last_cb_count = cbs;
+                self.last_cb_advance = std::time::Instant::now();
+            }
+            if let Some(err) = stream_err {
+                Some(format!("{err} — waiting to reconnect..."))
+            } else if self.last_cb_advance.elapsed() >= Duration::from_secs(3) {
+                Some("Device disconnected — waiting to reconnect...".to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(msg) = disconnect_msg {
+            self.stop();
+            self.state = EngineState::Failed(msg);
+            self.auto_reconnect = true;
+            self.last_reconnect_try = std::time::Instant::now();
+        }
+
+        if self.auto_reconnect
+            && matches!(self.state, EngineState::Failed(_))
+            && self.last_reconnect_try.elapsed() >= Duration::from_secs(2)
+        {
+            let input_ok = if self.s.input_mode == InputMode::Asio {
+                self.asio_drivers.contains(&self.s.asio_device)
+            } else {
+                self.inputs.contains(&self.s.input_device)
+            };
+            let output_ok = self.outputs.contains(&self.s.output_device);
+            if input_ok && output_ok {
+                self.last_reconnect_try = std::time::Instant::now();
+                self.start();
             }
         }
     }

@@ -1,5 +1,14 @@
 [
     {
+        "version":  "v0.2.15",
+        "title":  "Auto Device Hot-Plug \u0026 Reconnect",
+        "items":  [
+                      "Automatic background audio device hot-plug detection every 2s without UI stutter",
+                      "Preserves selected mic/output when temporarily unplugged",
+                      "Automatic disconnect watchdog and auto-reconnect when device returns"
+                  ]
+    },
+    {
         "version":  "v0.2.14",
         "title":  "Task Manager Name Fix \u0026 SignPath CI Readiness",
         "items":  [
@@ -56,7 +65,7 @@
         "version":  "v0.2.8",
         "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
         "items":  [
-                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (Ãƒâ€šÃ‚Â±18 dB / Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±18 dB / ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
                       "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
                       "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
                   ]
