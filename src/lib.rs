@@ -8,6 +8,7 @@ pub mod engine;
 pub mod file;
 pub mod logo;
 pub mod measure;
+pub mod models;
 pub mod ns;
 #[cfg(windows)]
 pub mod nvafx;

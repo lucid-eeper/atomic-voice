@@ -62,6 +62,8 @@ pub struct SpeechRecognizer {
     retry_at: Option<Instant>,
     gave_up: bool,
     unavailable: bool,
+    /// Downloaded model to use instead of Windows speech (`None` = Windows speech).
+    engine: Option<crate::models::ModelFiles>,
 }
 
 impl SpeechRecognizer {
@@ -81,7 +83,28 @@ impl SpeechRecognizer {
             retry_at: None,
             gave_up: false,
             unavailable: false,
+            engine: None,
         }
+    }
+
+    /// Choose the recognizer: a downloaded model, or `None` for Windows speech.
+    /// Switching stops the running recognizer; the next `ensure_started` starts the new one.
+    pub fn set_engine(&mut self, engine: Option<crate::models::ModelFiles>) {
+        let same = match (&self.engine, &engine) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.encoder == b.encoder,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.stop();
+        self.unavailable = false;
+        self.engine = engine;
+    }
+
+    pub fn uses_model(&self) -> bool {
+        self.engine.is_some()
     }
 
     /// Start the helper if it is not running; restart it (with backoff, at most
@@ -130,9 +153,13 @@ impl SpeechRecognizer {
         let state = Arc::new(AtomicU8::new(W_STARTING));
         let (stop_c, state_c) = (stop.clone(), state.clone());
         let (audio_rx, event_tx, vp) = (self.audio_rx.clone(), self.event_tx.clone(), self.vocab_path.clone());
+        let engine = self.engine.clone();
         match thread::Builder::new()
             .name("voice-speech-stt".into())
-            .spawn(move || run_windows_stt(audio_rx, event_tx, vp, stop_c, state_c))
+            .spawn(move || match engine {
+                Some(files) => run_model_stt(audio_rx, event_tx, files, stop_c, state_c),
+                None => run_windows_stt(audio_rx, event_tx, vp, stop_c, state_c),
+            })
         {
             Ok(thread) => self.worker = Some(Worker { stop, state, thread }),
             Err(_) => self.gave_up = true,
@@ -274,8 +301,70 @@ fn encode_utf16_b64(script: &str) -> String {
 /// Put `child` in a process-wide Job Object with KILL_ON_JOB_CLOSE. The job handle is
 /// never closed explicitly; Windows closes it when this process exits (normally, via
 /// `std::process::exit`, or by crashing), which terminates every helper in the job.
+/// Run a downloaded streaming model (sherpa-onnx) in this process. Partial text is sent
+/// as it grows; an endpoint (a pause) sends the final text and starts a new utterance.
+fn run_model_stt(
+    audio_rx: Receiver<Pcm16Chunk>,
+    event_tx: Sender<SpeechEvent>,
+    files: crate::models::ModelFiles,
+    stop: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
+) {
+    use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
+    let s = |p: &std::path::Path| Some(p.to_string_lossy().into_owned());
+    let mut cfg = OnlineRecognizerConfig::default();
+    cfg.model_config.transducer.encoder = s(&files.encoder);
+    cfg.model_config.transducer.decoder = s(&files.decoder);
+    cfg.model_config.transducer.joiner = s(&files.joiner);
+    cfg.model_config.tokens = s(&files.tokens);
+    cfg.model_config.num_threads = 2;
+    cfg.decoding_method = Some("greedy_search".into());
+    cfg.enable_endpoint = true;
+    cfg.rule1_min_trailing_silence = 2.4;
+    cfg.rule2_min_trailing_silence = 0.8;
+    cfg.rule3_min_utterance_length = 20.0;
+    let Some(rec) = OnlineRecognizer::create(&cfg) else {
+        // A broken or missing model: report it, do not retry in a loop.
+        state.store(W_UNAVAILABLE, Ordering::Relaxed);
+        return;
+    };
+    let mut stream = rec.create_stream();
+    state.store(W_READY, Ordering::Relaxed);
+    let mut utterance_id = 1u64;
+    let mut last_text = String::new();
+    let mut buf = Vec::with_capacity(480);
+    while !stop.load(Ordering::Relaxed) {
+        let chunk = match audio_rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(c) => c,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        buf.clear();
+        buf.extend(chunk.iter().map(|&v| v as f32 / 32768.0));
+        stream.accept_waveform(16_000, &buf);
+        while rec.is_ready(&stream) {
+            rec.decode(&stream);
+        }
+        let text = rec.get_result(&stream).map(|r| r.text.trim().to_lowercase()).unwrap_or_default();
+        let endpoint = rec.is_endpoint(&stream);
+        if !text.is_empty() && (text != last_text || endpoint) {
+            let _ = event_tx.try_send(SpeechEvent { utterance_id, is_final: endpoint, text: text.clone() });
+            last_text = text;
+        }
+        if endpoint {
+            rec.reset(&stream);
+            if !last_text.is_empty() {
+                utterance_id += 1;
+            }
+            last_text.clear();
+        }
+        let _ = &mut stream;
+    }
+    state.store(W_EXITED, Ordering::Relaxed);
+}
+
 #[cfg(windows)]
-fn assign_to_kill_on_close_job(child: &std::process::Child) {
+pub(crate) fn assign_to_kill_on_close_job(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
 

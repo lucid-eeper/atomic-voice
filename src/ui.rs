@@ -220,6 +220,10 @@ pub struct VoiceApp {
     /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
     menu_open: bool,
     menu_anchor: Rect,
+    /// Speech model downloads (Workspaces page) and a model to switch to once its download ends.
+    models: crate::models::ModelManager,
+    model_pending_use: Option<&'static str>,
+    model_msg: Option<(String, bool)>,
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
@@ -271,10 +275,15 @@ pub struct VoiceApp {
 
 impl VoiceApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut s: Settings = cc
-            .storage
-            .and_then(|st| eframe::get_value(st, SETTINGS_KEY))
-            .unwrap_or_default();
+        let saved: Option<Settings> = cc.storage.and_then(|st| eframe::get_value(st, SETTINGS_KEY));
+        let first_run = saved.is_none();
+        let mut s: Settings = saved.unwrap_or_default();
+        if first_run {
+            // New installs start with only Chain; Audiobook and Booth are opened from the + tab.
+            // Existing users keep the tabs they had (missing fields default to open).
+            s.ws_audiobook = false;
+            s.ws_booth = false;
+        }
         s.ensure_presets_seeded();
         if s.reader_wpm < 60.0 {
             s.reader_wpm = 155.0;
@@ -388,6 +397,9 @@ impl VoiceApp {
             window_restored: false,
             menu_open: false,
             menu_anchor: Rect::NOTHING,
+            models: crate::models::ModelManager::default(),
+            model_pending_use: None,
+            model_msg: None,
             last_take: None,
             master_rx: None,
             master_result: None,
@@ -436,6 +448,7 @@ impl VoiceApp {
             }
         }
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
+        app.apply_speech_engine();
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
             app.start();
@@ -500,6 +513,167 @@ impl VoiceApp {
                 self.s.win_size = Some([i.width(), i.height()]);
                 self.s.win_ppp = ppp;
             }
+        }
+    }
+
+    /// Point Voice Follow at the chosen downloaded model, or Windows speech when none is
+    /// chosen or the chosen one is no longer installed.
+    fn apply_speech_engine(&mut self) {
+        let files = crate::models::pack(&self.s.speech_model).and_then(crate::models::files);
+        if files.is_none() {
+            self.s.speech_model.clear();
+        }
+        self.speech.set_engine(files);
+    }
+
+    /// Model rows on the Workspaces page: Download / progress / Use / Remove, licence.
+    fn speech_models_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        use crate::models::{PackState, PACKS};
+        if let Some(id) = self.model_pending_use {
+            if !self.models.busy(id) {
+                self.model_pending_use = None;
+                if let Some(p) = crate::models::pack(id).filter(|p| crate::models::is_installed(p)) {
+                    self.s.speech_model = p.id.to_string();
+                    self.apply_speech_engine();
+                    self.model_msg = Some((format!("{} downloaded and now used by Voice Follow.", p.name), false));
+                }
+            }
+        }
+        let any_busy = PACKS.iter().any(|p| self.models.busy(p.id));
+        if any_busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("AUDIOBOOK · VOICE FOLLOW SPEECH MODELS").monospace().strong().size(12.0).color(pal.ink));
+        ui.label(
+            RichText::new("Downloaded from the official sherpa-onnx release and checked before use. Kept outside the app, so updates never re-download them.")
+                .monospace()
+                .size(10.5)
+                .color(pal.muted),
+        );
+        ui.add_space(6.0);
+        let full_w = ui.available_width().min(1300.0);
+        let row_h = 40.0;
+        let mut act: Option<(usize, &'static str)> = None; // (pack index or usize::MAX, action)
+        let rows = PACKS.len() + 1;
+        for i in 0..rows {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
+            let r = snap_rect(r);
+            let p = ui.painter();
+            p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
+            let cy = r.center().y;
+            let col_x = [r.left(), r.left() + 130.0, r.left() + 470.0, r.left() + 560.0];
+            let (tier, name, size, licence, url) = if i < PACKS.len() {
+                let pk = &PACKS[i];
+                (pk.tier, pk.name, format!("{} MB", pk.disk_mb), pk.licence, Some(pk.licence_url))
+            } else {
+                ("BUILT IN", "Windows speech (fallback)", "0 MB".to_string(), "Part of Windows", None)
+            };
+            let in_use = if i < PACKS.len() { self.s.speech_model == PACKS[i].id } else { self.s.speech_model.is_empty() };
+            p.text(Pos2::new(col_x[0], cy), egui::Align2::LEFT_CENTER, tier, egui::FontId::monospace(11.0), if i == 1 { pal.accent } else { pal.ink });
+            p.text(Pos2::new(col_x[1], cy), egui::Align2::LEFT_CENTER, name, egui::FontId::monospace(11.0), pal.ink);
+            p.text(Pos2::new(col_x[2], cy), egui::Align2::LEFT_CENTER, &size, egui::FontId::monospace(11.0), pal.muted);
+            let lic_r = Rect::from_min_size(Pos2::new(col_x[3], r.top() + 8.0), egui::vec2(220.0, row_h - 16.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(lic_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                match url {
+                    Some(u) => {
+                        ui.hyperlink_to(RichText::new(licence).monospace().size(10.5).color(pal.muted), u);
+                    }
+                    None => {
+                        ui.label(RichText::new(licence).monospace().size(10.5).color(pal.muted));
+                    }
+                }
+            });
+            let act_r = Rect::from_min_max(Pos2::new((r.right() - 330.0).max(col_x[3] + 230.0), r.top() + 6.0), Pos2::new(r.right(), r.bottom() - 6.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(act_r).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if i == PACKS.len() {
+                    if in_use {
+                        let _ = ink_button_w(ui, pal, "IN USE", true, false, 110.0, 28.0);
+                    } else if ink_button_w(ui, pal, "USE THIS", false, true, 110.0, 28.0) {
+                        act = Some((i, "use"));
+                    }
+                    return;
+                }
+                let pk = &PACKS[i];
+                match self.models.state(pk.id) {
+                    PackState::Downloading(got) => {
+                        if ink_button_w(ui, pal, "CANCEL", false, true, 90.0, 28.0) {
+                            act = Some((i, "cancel"));
+                        }
+                        let frac = (got as f32 / pk.archive_bytes as f32).clamp(0.0, 1.0);
+                        let (br, _) = ui.allocate_exact_size(egui::vec2(160.0, 28.0), egui::Sense::hover());
+                        let bp = ui.painter();
+                        bp.rect_filled(br, 0.0, pal.recessed);
+                        bp.rect_filled(Rect::from_min_size(br.min, egui::vec2(br.width() * frac, br.height())), 0.0, pal.amber);
+                        bp.rect_stroke(br, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                        paint_fitted_text(bp, br, egui::Align2::CENTER_CENTER, &format!("{:.0}% · {} MB", frac * 100.0, got / 1_000_000), 10.0, 8.0, pal.ink);
+                    }
+                    PackState::Verifying => {
+                        let _ = ink_button_w(ui, pal, "CHECKING...", false, false, 160.0, 28.0);
+                    }
+                    PackState::Unpacking => {
+                        let _ = ink_button_w(ui, pal, "UNPACKING...", false, false, 160.0, 28.0);
+                    }
+                    st => {
+                        if crate::models::is_installed(pk) {
+                            if ink_button_w(ui, pal, "REMOVE", false, true, 90.0, 28.0) {
+                                act = Some((i, "remove"));
+                            }
+                            if in_use {
+                                let _ = ink_button_w(ui, pal, "IN USE", true, false, 110.0, 28.0);
+                            } else if ink_button_w(ui, pal, "USE THIS", false, true, 110.0, 28.0) {
+                                act = Some((i, "use"));
+                            }
+                        } else {
+                            let lbl = format!("DOWNLOAD · {} MB", pk.archive_bytes / 1_000_000);
+                            if ink_button_w(ui, pal, &lbl, true, true, 190.0, 28.0) {
+                                act = Some((i, "download"));
+                            }
+                            if let PackState::Failed(e) = st {
+                                let _ = ui.label(RichText::new("FAILED").monospace().size(10.0).color(pal.accent)).on_hover_text(e);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(n) = PACKS.iter().find_map(|p| p.notice.filter(|_| crate::models::is_installed(p) || self.models.busy(p.id))) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(n).monospace().size(10.0).color(pal.muted));
+        }
+        if let Some((m, err)) = &self.model_msg {
+            ui.add_space(6.0);
+            ui.label(RichText::new(m).monospace().size(10.5).color(if *err { pal.accent } else { pal.ok }));
+        }
+        match act {
+            Some((i, "use")) => {
+                self.s.speech_model = PACKS.get(i).map(|p| p.id.to_string()).unwrap_or_default();
+                self.apply_speech_engine();
+                self.model_msg = None;
+            }
+            Some((i, "download")) => {
+                self.models.download(&PACKS[i]);
+                self.model_pending_use = Some(PACKS[i].id);
+                self.model_msg = None;
+            }
+            Some((i, "cancel")) => {
+                self.models.cancel(PACKS[i].id);
+                self.model_pending_use = None;
+            }
+            Some((i, "remove")) => {
+                let pk = &PACKS[i];
+                if self.s.speech_model == pk.id {
+                    self.s.speech_model.clear();
+                    self.apply_speech_engine();
+                }
+                self.model_msg = match self.models.remove(pk) {
+                    Ok(()) => Some((format!("{} removed.", pk.name), false)),
+                    Err(e) => Some((e, true)),
+                };
+            }
+            _ => {}
         }
     }
 
@@ -623,6 +797,8 @@ impl VoiceApp {
                 });
             });
         }
+        // The card contents are laid out in child scopes; continue below the whole card grid.
+        ui.advance_cursor_after_rect(area);
         if recording {
             ui.add_space(8.0);
             ui.label(RichText::new("Stop recording before closing a tab.").monospace().size(10.5).color(pal.amber));
@@ -632,6 +808,7 @@ impl VoiceApp {
             Some((pg, false)) => self.close_workspace(pg),
             None => {}
         }
+        self.speech_models_ui(ui, pal);
     }
 
     /// Tabs shown in the top bar, in order. Chain is always first.
@@ -5352,7 +5529,7 @@ impl VoiceApp {
             } else if !engine_running {
                 ("ENGINE OFF", pal.amber, Color32::WHITE, "The audio engine is stopped. Click to start it.")
             } else if stt == SttState::Unavailable {
-                ("NO RECOGNIZER", pal.accent, Color32::WHITE, "Windows has no English speech recognizer installed, so FOLLOW cannot hear you.")
+                ("NO RECOGNIZER", pal.accent, Color32::WHITE, if self.speech.uses_model() { "The downloaded speech model could not be loaded. Remove it and download it again from the + page." } else { "Windows has no English speech recognizer here. Download a speech model from the + (Workspaces) page." })
             } else if stt == SttState::Failed {
                 ("STT FAILED", pal.accent, Color32::WHITE, "The speech helper stopped 3 times in a row. Toggle FOLLOW off and on to retry.")
             } else if stt == SttState::Starting || stt == SttState::Off {

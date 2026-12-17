@@ -21,6 +21,36 @@ Atomic Voice incorporates and links against the following open-source libraries 
   - License: `MIT OR Apache-2.0`
   - Source: <https://github.com/sonos/tract>
 
+- **sherpa-onnx** (`sherpa-onnx` crate, statically linked; Voice Follow speech engine)
+  - Copyright (c) Xiaomi Corporation and k2-fsa contributors
+  - License: `Apache-2.0`
+  - Source: <https://github.com/k2-fsa/sherpa-onnx>
+
+- **ONNX Runtime** (statically linked through sherpa-onnx)
+  - Copyright (c) Microsoft Corporation
+  - License: `MIT`
+  - Source: <https://github.com/microsoft/onnxruntime>
+
+- **kaldi-native-fbank** (statically linked through sherpa-onnx)
+  - Copyright (c) Xiaomi Corporation
+  - License: `Apache-2.0`
+  - Source: <https://github.com/csukuangfj/kaldi-native-fbank>
+
+---
+
+## Optional Speech Models (Downloaded In-App, Not Bundled)
+
+These models are not included in the installer. When you press Download on the Workspaces page, the app fetches them directly from the official sherpa-onnx release on GitHub and checks a pinned SHA-256 before use.
+
+- **Streaming Zipformer EN (2023-06-26)** — trained by the k2-fsa / icefall project
+  - License: `Apache-2.0`
+  - Source: <https://huggingface.co/Zengwei/icefall-asr-librispeech-streaming-zipformer-2023-05-17>
+
+- **NVIDIA Nemotron Speech Streaming EN 0.6B** (int8 ONNX export by sherpa-onnx)
+  - Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+  - License: <https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/>
+  - Source: <https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b>
+
 ---
 
 ## UI, Audio I/O & Core Rust Crates
@@ -47,3 +77,31 @@ Atomic Voice incorporates and links against the following open-source libraries 
 - **VB-Cable** — VB-Audio Software (donationware; installed separately by the user).
 - **NVIDIA Audio Effects SDK (`NVAudioEffects.dll`)** — NVIDIA Corporation (proprietary; detected and loaded only if installed separately by the user).
 - **Steinberg ASIO SDK** — Steinberg Media Technologies GmbH (excluded from repository and default builds; optional `--features asio` requires the user to supply the SDK under Steinberg's license).
+
+---
+
+## ONNX Runtime License (MIT)
+
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Apache-2.0 components (sherpa-onnx, kaldi-native-fbank and others above) are covered by the full Apache License 2.0 text in `LICENSE-APACHE`.

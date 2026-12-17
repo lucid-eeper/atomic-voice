@@ -1,0 +1,4 @@
+# sherpa-onnx ships its static libraries built against the static C runtime (/MT),
+# so the whole app links the static CRT too (one runtime, no LIBCMT/MSVCRT mix).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

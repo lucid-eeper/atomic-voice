@@ -33,6 +33,8 @@ flate2 = "1.1"
 quick-xml = "0.41"
 eframe = { version = "0.38", default-features = false, features = ["glow", "persistence", "default_fonts", "accesskit", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
+# Offline streaming speech recognition for Voice Follow models (Apache-2.0). Links statically.
+sherpa-onnx = "2.0.4"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

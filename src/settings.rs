@@ -153,6 +153,8 @@ pub struct Settings {
     /// Workspace tabs that are open (Chain is always open). A closed workspace frees its memory.
     pub ws_audiobook: bool,
     pub ws_booth: bool,
+    /// Voice Follow recognizer: a downloaded model's id, or empty for Windows speech.
+    pub speech_model: String,
     pub preset: String,
 
     pub bypass: bool,
@@ -273,6 +275,7 @@ impl Settings {
             win_maximized: false,
             ws_audiobook: true,
             ws_booth: true,
+            speech_model: String::new(),
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),
@@ -734,6 +737,22 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn older_settings_keep_workspace_tabs_open() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let mut d = Settings::default();
+        d.ws_audiobook = false;
+        d.ws_booth = false;
+        eframe::set_value(&mut st, "k", &d);
+        let saved = st.get_string("k").unwrap();
+        let old = saved.replacen("ws_audiobook:false,", "", 1).replacen("ws_booth:false,", "", 1);
+        assert!(!old.contains("ws_audiobook") && !old.contains("ws_booth"));
+        st.set_string("k", old);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
     use super::*;
 
     #[test]
