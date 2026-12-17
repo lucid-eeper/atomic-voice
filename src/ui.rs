@@ -104,6 +104,19 @@ enum AppPage {
     Chain,
     Audiobook,
     Booth,
+    /// The + tab: lists workspaces to open or close.
+    Workspaces,
+}
+
+impl AppPage {
+    fn tab_name(self) -> &'static str {
+        match self {
+            AppPage::Chain => "CHAIN",
+            AppPage::Audiobook => "AUDIOBOOK",
+            AppPage::Booth => "BOOTH",
+            AppPage::Workspaces => "WORKSPACES",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,6 +217,9 @@ pub struct VoiceApp {
     minimize_once: bool,
     /// Saved window geometry has been applied (done once, on the first frame).
     window_restored: bool,
+    /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
+    menu_open: bool,
+    menu_anchor: Rect,
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
@@ -289,10 +305,16 @@ impl VoiceApp {
         s.apply_to(&params);
 
         let speech = SpeechRecognizer::start();
-        let reader_doc = ReaderDoc::from_text(s.reader_title.clone(), s.reader_text.clone());
+        let reader_doc = if s.ws_audiobook {
+            ReaderDoc::from_text(s.reader_title.clone(), s.reader_text.clone())
+        } else {
+            ReaderDoc::from_text(String::new(), String::new())
+        };
         speech.update_script_vocabulary(&reader_doc.vocabulary_words());
         let mut reader_follower = VoiceFollower::default();
-        reader_follower.jump_to(&reader_doc, s.reader_word_idx);
+        if s.ws_audiobook {
+            reader_follower.jump_to(&reader_doc, s.reader_word_idx);
+        }
 
         let quitting = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
@@ -363,6 +385,8 @@ impl VoiceApp {
             start_with_windows: crate::startup::is_enabled(),
             minimize_once: std::env::args().any(|a| a == "--minimized"),
             window_restored: false,
+            menu_open: false,
+            menu_anchor: Rect::NOTHING,
             last_take: None,
             master_rx: None,
             master_result: None,
@@ -478,6 +502,203 @@ impl VoiceApp {
         }
     }
 
+    /// The top-bar menu: theme, version and updates, workspaces.
+    fn top_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let w = 240.0;
+        let pos = Pos2::new((self.menu_anchor.right() - w).max(4.0), self.menu_anchor.bottom() + 6.0);
+        let area = egui::Area::new(egui::Id::unique("top_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.5, pal.border))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 20.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
+                        ui.label(RichText::new("THEME").monospace().size(9.5).color(pal.muted));
+                        ui.horizontal(|ui| {
+                            for (t, lbl) in [(Theme::Dark, "NEG"), (Theme::Light, "RISO"), (Theme::Auto, "AUTO")] {
+                                if ink_button_w(ui, pal, lbl, self.s.theme == t, true, 70.0, 24.0) {
+                                    self.s.theme = t;
+                                }
+                            }
+                        });
+                        ui.add_space(2.0);
+                        let (lbl, can_check) = match self.updater.state() {
+                            crate::updater::UpdateState::Checking => ("CHECKING...".to_string(), false),
+                            crate::updater::UpdateState::UpToDate => (format!("v{} · UP TO DATE", crate::updater::CURRENT_VERSION), true),
+                            crate::updater::UpdateState::Available(m) => (format!("v{} AVAILABLE", m.version), false),
+                            _ => (format!("v{} · CHECK FOR UPDATES", crate::updater::CURRENT_VERSION), true),
+                        };
+                        if ink_button_w(ui, pal, &lbl, false, can_check, w - 20.0, 26.0) {
+                            self.updater.check_now();
+                        }
+                        if ink_button_w(ui, pal, "WORKSPACES...", false, true, w - 20.0, 26.0) {
+                            self.page = AppPage::Workspaces;
+                            self.menu_open = false;
+                        }
+                    });
+            });
+        let menu_rect = area.response.rect;
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !menu_rect.contains(p) && !self.menu_anchor.contains(p))
+        });
+        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu_open = false;
+        }
+    }
+
+    /// The + tab: one card per workspace, to open or close it.
+    fn workspaces_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        ui.label(RichText::new("WORKSPACES").monospace().strong().size(16.0).color(pal.ink));
+        ui.label(
+            RichText::new("Close a workspace tab to free its memory. Its settings and your loaded script are kept.")
+                .monospace()
+                .size(11.0)
+                .color(pal.muted),
+        );
+        ui.add_space(10.0);
+        let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
+        let cards = [
+            (AppPage::Chain, crate::updater::CURRENT_VERSION, "Live mic chain: Blueprint routing, denoise, EQ, gate, compressor, de-esser and limiter."),
+            (AppPage::Audiobook, "1.0", "Script reader with chapters, Voice Follow, DROP-IN recording and ACX checks."),
+            (AppPage::Booth, "1.0", "Singing and vocal takes with a lyrics pad, live waveform and vocal transport."),
+        ];
+        let gap = 12.0;
+        let card_w = ((ui.available_width() - gap * 2.0) / 3.0).max(200.0);
+        let mut action: Option<(AppPage, bool)> = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (pg, ver, desc) in cards {
+                let open = self.workspace_is_open(pg);
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.5, if self.page == pg { pal.accent } else { pal.border }))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 31.0);
+                        ui.set_min_height(150.0);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(pg.tab_name()).monospace().strong().size(13.0).color(pal.ink));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("v{ver}")).monospace().size(10.5).color(pal.muted));
+                            });
+                        });
+                        ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(pal.ink)).wrap());
+                        let (status, col) = match (pg, open) {
+                            (AppPage::Chain, _) => ("CORE · ALWAYS OPEN", pal.ok),
+                            (_, true) => ("OPEN IN A TAB", pal.ok),
+                            (_, false) => ("CLOSED · USING NO MEMORY", pal.muted),
+                        };
+                        ui.label(RichText::new(status).monospace().size(10.0).color(col));
+                        ui.horizontal(|ui| {
+                            let bw = (ui.available_width() - 6.0) / 2.0;
+                            if pg == AppPage::Chain {
+                                if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
+                                    action = Some((pg, true));
+                                }
+                            } else if open {
+                                if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
+                                    action = Some((pg, true));
+                                }
+                                if ink_button_w(ui, pal, "CLOSE TAB", false, !recording, bw, 28.0) {
+                                    action = Some((pg, false));
+                                }
+                            } else if ink_button_w(ui, pal, "OPEN", true, true, bw, 28.0) {
+                                action = Some((pg, true));
+                            }
+                        });
+                    });
+            }
+        });
+        if recording {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Stop recording before closing a tab.").monospace().size(10.5).color(pal.amber));
+        }
+        match action {
+            Some((pg, true)) => self.open_workspace(pg),
+            Some((pg, false)) => self.close_workspace(pg),
+            None => {}
+        }
+    }
+
+    /// Tabs shown in the top bar, in order. Chain is always first.
+    fn open_tabs(&self) -> Vec<AppPage> {
+        let mut tabs = vec![AppPage::Chain];
+        if self.s.ws_audiobook {
+            tabs.push(AppPage::Audiobook);
+        }
+        if self.s.ws_booth {
+            tabs.push(AppPage::Booth);
+        }
+        tabs
+    }
+
+    fn workspace_is_open(&self, pg: AppPage) -> bool {
+        match pg {
+            AppPage::Audiobook => self.s.ws_audiobook,
+            AppPage::Booth => self.s.ws_booth,
+            AppPage::Chain | AppPage::Workspaces => true,
+        }
+    }
+
+    fn open_workspace(&mut self, pg: AppPage) {
+        match pg {
+            AppPage::Audiobook if !self.s.ws_audiobook => {
+                self.s.ws_audiobook = true;
+                self.reload_reader_doc();
+            }
+            AppPage::Booth => self.s.ws_booth = true,
+            _ => {}
+        }
+        self.page = pg;
+    }
+
+    /// Close a workspace tab and drop what it holds in memory. Its settings and the
+    /// loaded book (cached on disk) are kept, so reopening restores it.
+    fn close_workspace(&mut self, pg: AppPage) {
+        match pg {
+            AppPage::Audiobook if self.s.ws_audiobook => {
+                self.s.reader_word_idx = self.reader_follower.cursor;
+                self.s.ws_audiobook = false;
+                self.speech.stop();
+                self.reader_doc = ReaderDoc::from_text(String::new(), String::new());
+                self.reader_layout = None;
+                self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
+                self.chapter_rec_counts = Vec::new();
+                self.reader_edit_mode = false;
+                self.reader_edit_buf = String::new();
+                self.reader_follower = VoiceFollower::default();
+            }
+            AppPage::Booth => self.s.ws_booth = false,
+            _ => return,
+        }
+        if self.page == pg {
+            self.page = AppPage::Chain;
+        }
+        trim_working_set();
+    }
+
+    /// Rebuild the script view after the Audiobook workspace is reopened.
+    fn reload_reader_doc(&mut self) {
+        self.reader_doc = ReaderDoc::from_text(self.s.reader_title.clone(), self.s.reader_text.clone());
+        self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
+        self.reader_layout = None;
+        let mut counts = vec![0; self.reader_doc.chapters.len()];
+        for &sid in &self.recorded_sentences {
+            if let Some(c) = self.reader_doc.chapter_of_sentence(sid).and_then(|ci| counts.get_mut(ci)) {
+                *c += 1;
+            }
+        }
+        self.chapter_rec_counts = counts;
+        self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
+        self.reader_follower.jump_to(&self.reader_doc, self.s.reader_word_idx);
+    }
+
     fn load_reader_text(&mut self, title: String, text: String, path: String) {
         self.s.reader_title = title.clone();
         save_book_cache(&text);
@@ -508,6 +729,7 @@ impl VoiceApp {
     fn load_reader_path(&mut self, path: &std::path::Path) {
         match reader::load_file(path) {
             Ok((title, text)) => {
+                self.s.ws_audiobook = true;
                 self.load_reader_text(title, text, path.display().to_string());
                 self.page = AppPage::Audiobook;
             }
@@ -1577,7 +1799,9 @@ fn trim_working_set() {}
 
 impl eframe::App for VoiceApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.s.reader_word_idx = self.reader_follower.cursor;
+        if self.s.ws_audiobook {
+            self.s.reader_word_idx = self.reader_follower.cursor;
+        }
         eframe::set_value(storage, SETTINGS_KEY, &self.s);
     }
 
@@ -1724,14 +1948,13 @@ impl eframe::App for VoiceApp {
                 }
             }
             if !cmd && !mods.alt {
-                if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
-                    self.page = AppPage::Chain;
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::Num2)) {
-                    self.page = AppPage::Audiobook;
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
-                    self.page = AppPage::Booth;
+                let tabs = self.open_tabs();
+                for (key, idx) in [(egui::Key::Num1, 0usize), (egui::Key::Num2, 1), (egui::Key::Num3, 2)] {
+                    if ctx.input(|i| i.key_pressed(key)) {
+                        if let Some(&pg) = tabs.get(idx) {
+                            self.page = pg;
+                        }
+                    }
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::M)) {
                     self.s.muted = !self.s.muted;
@@ -2041,14 +2264,18 @@ impl eframe::App for VoiceApp {
                     ui.add_space(4.0);
 
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for (pg, lbl, tab_w) in [
-                        (AppPage::Chain, "01 // CHAIN", 104.0),
-                        (AppPage::Audiobook, "02 // AUDIOBOOK", 128.0),
-                        (AppPage::Booth, "03 // BOOTH", 104.0),
-                    ] {
+                    // Workspace tabs: Chain is pinned; others have a close box that frees their memory.
+                    let mut close_req = None;
+                    for (i, pg) in self.open_tabs().into_iter().enumerate() {
                         let active = self.page == pg;
+                        let closable = pg != AppPage::Chain;
+                        let lbl = format!("{:02} // {}", i + 1, pg.tab_name());
+                        let x_w = if closable { 22.0 } else { 0.0 };
+                        let tab_w = (measure_mono_text_w(ui, &lbl, 10.5) + 24.0 + x_w).max(96.0);
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 24.0), egui::Sense::click());
                         let r = snap_rect(r);
+                        let x_r = Rect::from_min_max(Pos2::new(r.right() - x_w, r.top()), r.max);
+                        let over_x = closable && resp.hover_pos().is_some_and(|p| x_r.contains(p));
                         let p = ui.painter();
                         p.rect_filled(r, 0.0, if active { pal.ink } else { pal.recessed });
                         p.rect_stroke(
@@ -2057,32 +2284,71 @@ impl eframe::App for VoiceApp {
                             Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
                             egui::StrokeKind::Inside,
                         );
-                        let has_rec_dot = recording && pg == self.page && matches!(pg, AppPage::Audiobook | AppPage::Booth);
+                        let fg = if active { pal.bg } else { pal.ink };
+                        let has_rec_dot = recording && active && matches!(pg, AppPage::Audiobook | AppPage::Booth);
                         if has_rec_dot {
                             p.circle_filled(Pos2::new(r.left() + 8.0, r.center().y), 3.0, pal.accent);
                         }
-                        let lbl_r = if has_rec_dot {
-                            Rect::from_min_max(Pos2::new(r.left() + 12.0, r.top()), r.max)
-                        } else {
-                            r
-                        };
-                        paint_fitted_text(
-                            p,
-                            lbl_r,
-                            egui::Align2::CENTER_CENTER,
-                            lbl,
-                            10.5,
-                            8.0,
-                            if active { pal.bg } else { pal.ink },
+                        let lbl_r = Rect::from_min_max(
+                            Pos2::new(r.left() + if has_rec_dot { 12.0 } else { 0.0 }, r.top()),
+                            Pos2::new(r.right() - x_w, r.bottom()),
                         );
-                        if resp.clicked() {
+                        paint_fitted_text(p, lbl_r, egui::Align2::CENTER_CENTER, &lbl, 10.5, 8.0, fg);
+                        if closable {
+                            let blocked = recording;
+                            if over_x && !blocked {
+                                p.rect_filled(x_r.shrink(3.0), 0.0, pal.accent);
+                            }
+                            let c = x_r.center();
+                            let col = if over_x && !blocked { pal.bg } else if blocked { pal.muted } else { fg };
+                            let st = Stroke::new(1.5, col);
+                            p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], st);
+                            p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], st);
+                            let close_click = (resp.clicked() && over_x) || resp.middle_clicked();
+                            if over_x {
+                                let _ = resp.clone().on_hover_text(if blocked {
+                                    "Stop recording before closing a tab"
+                                } else {
+                                    "Close tab (frees its memory)"
+                                });
+                            }
+                            if close_click && !blocked {
+                                close_req = Some(pg);
+                            } else if resp.clicked() && !over_x {
+                                self.page = pg;
+                            }
+                        } else if resp.clicked() {
                             self.page = pg;
                         }
                     }
+                    // + tab: the Workspaces page
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
+                    let r = snap_rect(r);
+                    let on = self.page == AppPage::Workspaces;
+                    let p = ui.painter();
+                    p.rect_filled(r, 0.0, if on { pal.ink } else { pal.recessed });
+                    p.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    let c = r.center();
+                    let st = Stroke::new(1.5, if on { pal.bg } else { pal.ink });
+                    p.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], st);
+                    p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], st);
+                    if resp.clicked() {
+                        self.page = AppPage::Workspaces;
+                    }
+                    let _ = resp.on_hover_text("Workspaces: open or close Audiobook and Booth");
+                    if let Some(pg) = close_req {
+                        self.close_workspace(pg);
+                    }
 
+                    // Update button only while there is something to act on; the version and
+                    // "check for updates" live in the menu.
                     ui.add_space(6.0);
-                    let st = self.updater.state();
-                    match st {
+                    match self.updater.state() {
                         crate::updater::UpdateState::Available(m) => {
                             let lbl = format!("UPDATE v{}", m.version);
                             if ink_button(ui, pal, &lbl, true, true, 24.0) {
@@ -2091,15 +2357,6 @@ impl eframe::App for VoiceApp {
                         }
                         crate::updater::UpdateState::Downloading(_) => {
                             let _ = ink_button(ui, pal, "UPDATING...", true, false, 24.0);
-                        }
-                        crate::updater::UpdateState::Checking => {
-                            let _ = ink_button(ui, pal, "CHECKING...", false, false, 24.0);
-                        }
-                        crate::updater::UpdateState::UpToDate => {
-                            let lbl = format!("v{} OK", crate::updater::CURRENT_VERSION);
-                            if ink_button(ui, pal, &lbl, false, true, 24.0) {
-                                self.updater.check_now();
-                            }
                         }
                         crate::updater::UpdateState::ReadyToRestart(_) => {
                             let _ = ink_button(ui, pal, "RESTART...", true, false, 24.0);
@@ -2114,12 +2371,7 @@ impl eframe::App for VoiceApp {
                                 .response;
                             let _ = resp.on_hover_text(format!("Update failed: {err}\nClick to retry"));
                         }
-                        crate::updater::UpdateState::Idle => {
-                            let lbl = format!("v{}", crate::updater::CURRENT_VERSION);
-                            if ink_button(ui, pal, &lbl, false, true, 24.0) {
-                                self.updater.check_now();
-                            }
-                        }
+                        _ => {}
                     }
                     left_used_max_x = ui.min_rect().right();
                 });
@@ -2133,7 +2385,7 @@ impl eframe::App for VoiceApp {
             );
             // Keep at least 56 px of empty, draggable title bar: drop the meter pill first and then
             // the telemetry capsule (still shown when it carries an error) when the window is narrow.
-            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 48.0 + 56.0 + 60.0 + 60.0 + 9.0 * 4.0;
+            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 32.0 + 56.0 + 60.0 + 60.0 + 9.0 * 4.0;
             let right_room = row.right() - left_used_max_x - 8.0 - 56.0;
             let show_tel = right_room >= RIGHT_CORE_W + 148.0;
             let show_meter = right_room >= RIGHT_CORE_W + 148.0 + 92.0;
@@ -2160,19 +2412,25 @@ impl eframe::App for VoiceApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
                     }
 
-                    // Theme cycle button (fixed width, zero ComboBox shift)
-                    let theme_lbl = match self.s.theme {
-                        Theme::Dark => "NEG",
-                        Theme::Light => "RISO",
-                        Theme::Auto => "AUTO",
-                    };
-                    if ink_button_w(ui, pal, theme_lbl, false, true, 48.0, 24.0) {
-                        self.s.theme = match self.s.theme {
-                            Theme::Dark => Theme::Light,
-                            Theme::Light => Theme::Auto,
-                            Theme::Auto => Theme::Dark,
-                        };
+                    // Menu button: theme, updates, workspaces (keeps the title bar free to drag)
+                    let (mr, mresp) = ui.allocate_exact_size(egui::vec2(32.0, 24.0), egui::Sense::click());
+                    let mr = snap_rect(mr);
+                    let mp = ui.painter();
+                    mp.rect_filled(mr, 0.0, if self.menu_open { pal.surface } else { pal.recessed });
+                    mp.rect_stroke(
+                        mr,
+                        0.0,
+                        Stroke::new(1.5, if mresp.hovered() || self.menu_open { pal.accent } else { pal.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    for dy in [-4.0, 0.0, 4.0] {
+                        let y = mr.center().y + dy;
+                        mp.line_segment([Pos2::new(mr.center().x - 6.0, y), Pos2::new(mr.center().x + 6.0, y)], Stroke::new(1.5, pal.ink));
                     }
+                    if mresp.clicked() {
+                        self.menu_open = !self.menu_open;
+                    }
+                    self.menu_anchor = mr;
 
                     let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
                     if running {
@@ -2274,6 +2532,10 @@ impl eframe::App for VoiceApp {
             ui.add_space(4.0);
         });
 
+        if self.menu_open {
+            self.top_menu_ui(&ctx, pal);
+        }
+
         // --- Active Page -----------------------------------------------------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(10)))
@@ -2281,6 +2543,7 @@ impl eframe::App for VoiceApp {
                 AppPage::Chain => self.patch_page_ui(ui, pal),
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
+                AppPage::Workspaces => self.workspaces_page_ui(ui, pal),
             });
 
         // Bottom-right resize grip + crisp 1.5px outer frame

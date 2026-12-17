@@ -150,6 +150,9 @@ pub struct Settings {
     /// Pixels per point when `win_pos` was saved (to test it against the monitors).
     pub win_ppp: f32,
     pub win_maximized: bool,
+    /// Workspace tabs that are open (Chain is always open). A closed workspace frees its memory.
+    pub ws_audiobook: bool,
+    pub ws_booth: bool,
     pub preset: String,
 
     pub bypass: bool,
@@ -268,6 +271,8 @@ impl Settings {
             win_size: None,
             win_ppp: 1.0,
             win_maximized: false,
+            ws_audiobook: true,
+            ws_booth: true,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),
