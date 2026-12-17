@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.20",
-    "sha256":  "9ab64ba582e6b9d23a0d2f0b4976cab1ad499b8569b6c313ce0ac5f49e85dfa0",
-    "size":  53218872,
+    "version":  "0.2.21",
+    "sha256":  "6e9ab497b81fe2846a1a607101901843ebad8bdf71c9b70866f8bc70ad8f0a56",
+    "size":  53222697,
     "chunks":  [
-                   "v0.2.20-part00",
-                   "v0.2.20-part01",
-                   "v0.2.20-part02",
-                   "v0.2.20-part03"
+                   "v0.2.21-part00",
+                   "v0.2.21-part01",
+                   "v0.2.21-part02",
+                   "v0.2.21-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Fixed Windows cannot find \u0027\\\\\u0027 error when launching the silent updater by switching from cmd.exe to PowerShell Start-Process; Guaranteed clean app exit before install even when hidden in the system tray",
-    "released_at":  "2026-12-17T17:53:01.2954671Z"
+    "notes":  "Voice Follow recognizer only runs while in use and frees memory when you leave; faster Audiobook page on long books; chapter progress bars; window no longer reopens tiny in a corner; whole title bar drags; page bar no longer cut off.",
+    "released_at":  "2026-12-17T19:18:00.2285708Z"
 }
