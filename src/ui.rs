@@ -364,12 +364,11 @@ impl VoiceApp {
             scroll_to_active_word: false,
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
-            updater: {
-                let u = crate::updater::Updater::new();
-                u.check_now();
-                u
-            },
+            updater: crate::updater::Updater::new(),
         };
+        if app.s.auto_check_updates {
+            app.updater.check_now();
+        }
         if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
             if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
                 app.rvc.load_model(entry);
@@ -3761,6 +3760,7 @@ impl VoiceApp {
                             self.start_with_windows = before;
                         }
                     }
+                    ink_toggle(ui, pal, "AUTO-UPD", &mut self.s.auto_check_updates);
                     if let EngineState::Running { info, .. } = &self.state {
                         let out_mode = if info.cable_config.starts_with("exclusive") { "EXCL" } else { "SHARED" };
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));

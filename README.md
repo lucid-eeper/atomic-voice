@@ -49,3 +49,8 @@ cargo build --release --features asio
 - **No Warranty:** Atomic Voice is provided "as is", without warranty of any kind, as stated in the MIT and Apache-2.0 licenses.
 - **No Voice Models Bundled:** Atomic Voice does not ship or distribute any `.pth` or `.onnx` character/celebrity voice models. Users are solely responsible for ensuring they have the legal rights and consent for any voice models they load and for complying with applicable laws (including disclosure and impersonation laws).
 - **Non-Affiliation:** Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by NVIDIA, Steinberg, VB-Audio, Discord, Focusrite, or Shure.
+
+## Privacy & Code Signing Policy
+
+- **Privacy:** Atomic Voice processes all audio locally with zero telemetry. See [PRIVACY.md](PRIVACY.md) for details (including how to opt out of startup update checks via `AUTO-UPD`).
+- **Code Signing Policy:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Release binaries are built from public source via GitHub Actions (`.github/workflows/release.yml`). Maintainer & Approver: `lucid-eeper`.

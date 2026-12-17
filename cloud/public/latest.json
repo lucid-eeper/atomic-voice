@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.13",
-    "sha256":  "3777a17568b6c6f99724b018a6e8a77cc1a4ccb153f322535fbe88695da14165",
-    "size":  53203644,
+    "version":  "0.2.14",
+    "sha256":  "a992024e3d8a946f27b3d34d5b7d5633ba4077faeba40a580ec57d1d93dc0073",
+    "size":  53211841,
     "chunks":  [
-                   "v0.2.13-part00",
-                   "v0.2.13-part01",
-                   "v0.2.13-part02",
-                   "v0.2.13-part03"
+                   "v0.2.14-part00",
+                   "v0.2.14-part01",
+                   "v0.2.14-part02",
+                   "v0.2.14-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Renamed app executable from voice.exe to AtomicVoice.exe; Installer cleanly closes and removes legacy voice.exe on upgrade",
-    "released_at":  "2026-12-17T05:13:19.9733117Z"
+    "notes":  "Fixed Task Manager display name encoding to clean Atomic Voice; Added AUTO-UPD toggle to opt out of startup update checks; Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow",
+    "released_at":  "2026-12-17T05:34:08.0289921Z"
 }

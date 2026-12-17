@@ -214,6 +214,7 @@ pub struct Settings {
     pub ai_chunk_ms: f32,
     pub ai_mix: f32,
     pub ai_protect: f32,
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -315,6 +316,7 @@ impl Settings {
             ai_chunk_ms: p.ai_chunk_ms.get(),
             ai_mix: p.ai_mix.get(),
             ai_protect: p.ai_protect.get(),
+            auto_check_updates: true,
         }
     }
 

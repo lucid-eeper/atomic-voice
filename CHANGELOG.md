@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.14 — Task Manager Name Fix & SignPath CI Readiness
+- Fixed Task Manager display name encoding to clean `Atomic Voice`.
+- Added `AUTO-UPD` toggle in the `OUTPUT` node to opt out of startup update checks.
+- Added `PRIVACY.md`, SignPath Code Signing Policy in `README.md`, and `.github/workflows/release.yml` CI release pipeline.
+
 ## v0.2.13 — Renamed Executable to AtomicVoice.exe
 - Renamed the app executable from `voice.exe` to `AtomicVoice.exe`.
 - Updated the installer to cleanly close and remove legacy `voice.exe` during upgrades.

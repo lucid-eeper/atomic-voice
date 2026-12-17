@@ -14,7 +14,7 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Atomic Voice\0"
-            VALUE "FileDescription", "Atomic Voice — Real-time Mic Processor\0"
+            VALUE "FileDescription", "Atomic Voice\0"
             VALUE "FileVersion", "__VER_DOT__\0"
             VALUE "InternalName", "Atomic Voice\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Lucid\0"

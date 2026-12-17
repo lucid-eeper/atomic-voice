@@ -1,4 +1,4 @@
-//! Cloud auto-updater backed by Cloudflare Workers (`atomic-voice.aungzayhtet18.workers.dev`).
+//! Cloud auto-updater backed by Cloudflare Workers (`atomic-voice.quietpost-7k2.workers.dev`).
 //!
 //! Checks `latest.json` in a background thread using Windows' built-in `curl.exe`,
 //! downloads `AtomicVoiceSetup.exe` to `%TEMP%`, verifies its SHA-256 via PowerShell

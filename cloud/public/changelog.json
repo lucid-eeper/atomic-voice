@@ -1,5 +1,14 @@
 [
     {
+        "version":  "v0.2.14",
+        "title":  "Task Manager Name Fix \u0026 SignPath CI Readiness",
+        "items":  [
+                      "Fixed Task Manager display name encoding to clean Atomic Voice",
+                      "Added AUTO-UPD toggle to opt out of startup update checks",
+                      "Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow"
+                  ]
+    },
+    {
         "version":  "v0.2.13",
         "title":  "Renamed Executable to AtomicVoice.exe",
         "items":  [
@@ -47,7 +56,7 @@
         "version":  "v0.2.8",
         "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
         "items":  [
-                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (Ã‚Â±18 dB / Ã‚Â±12 dB) to the parametric EQ graph.",
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (Ãƒâ€šÃ‚Â±18 dB / Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
                       "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
                       "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
                   ]
