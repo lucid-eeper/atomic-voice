@@ -507,6 +507,23 @@ impl VoiceApp {
         if maximized {
             return;
         }
+        if let Some(i) = inner {
+            // Restoring a frameless window from maximized (double-click on the title bar) can
+            // hand back a tiny window below the minimum size. Put the last good size back.
+            if i.width() < MIN_WINDOW[0] - 1.0 || i.height() < MIN_WINDOW[1] - 1.0 {
+                let size = self
+                    .s
+                    .win_size
+                    .map(egui::Vec2::from)
+                    .filter(|s| s.x >= MIN_WINDOW[0] && s.y >= MIN_WINDOW[1])
+                    .unwrap_or(egui::vec2(1080.0, 660.0));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                if let Some(p) = self.s.win_pos.map(Pos2::from).filter(|p| window_spot_visible(*p, size, self.s.win_ppp)) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
+                }
+                return;
+            }
+        }
         if let (Some(o), Some(i)) = (outer, inner) {
             if i.width() >= MIN_WINDOW[0] - 1.0 && i.height() >= MIN_WINDOW[1] - 1.0 && o.min.x > -10_000.0 && o.min.y > -10_000.0 {
                 self.s.win_pos = Some([o.min.x, o.min.y]);
