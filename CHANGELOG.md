@@ -1,5 +1,8 @@
 # Atomic Voice — Changelog
 
+## v0.2.16 — Custom Domain (`voice.lucideeper.com`)
+- Migrated the download page and auto-updater to `https://voice.lucideeper.com` while keeping seamless in-place updates from previous `workers.dev` installs.
+
 ## v0.2.15 — Auto Device Hot-Plug & Reconnect
 - Added automatic background audio device hot-plug detection every 2 seconds without UI stutter.
 - Preserved your selected mic and output devices while temporarily unplugged so they automatically match again when reconnected.

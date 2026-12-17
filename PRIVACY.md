@@ -8,7 +8,7 @@ Atomic Voice is designed to run **100% locally** on your Windows PC.
 - **Telemetry / Analytics / Crash Reports:** None. Atomic Voice collects zero analytics, usage metrics, or personal identifiers.
 
 ## Network Requests
-- **Update Check (Optional):** By default, Atomic Voice checks `https://atomic-voice.quietpost-7k2.workers.dev/latest.json` on startup (and when you click **CHECK UPDATES**) using a standard HTTPS `GET` request to read the latest version number, SHA-256 hash, and release notes. No device IDs, user accounts, or telemetry are sent.
+- **Update Check (Optional):** By default, Atomic Voice checks `https://voice.lucideeper.com/latest.json` on startup (and when you click **CHECK UPDATES**) using a standard HTTPS `GET` request to read the latest version number, SHA-256 hash, and release notes. No device IDs, user accounts, or telemetry are sent.
 - **Opt-Out:** You can disable automatic startup update checks at any time by turning off **`AUTO-UPD`** inside the **`OUTPUT`** node in the **`01 // PATCH`** tab.
 
 ## Local Settings

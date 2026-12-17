@@ -1,5 +1,13 @@
 [
     {
+        "version":  "v0.2.16",
+        "title":  "Custom Domain: voice.lucideeper.com",
+        "items":  [
+                      "Migrated download page and auto-updater to https://voice.lucideeper.com",
+                      "Seamless upgrade from previous workers.dev installs"
+                  ]
+    },
+    {
         "version":  "v0.2.15",
         "title":  "Auto Device Hot-Plug \u0026 Reconnect",
         "items":  [
@@ -65,7 +73,7 @@
         "version":  "v0.2.8",
         "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
         "items":  [
-                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±18 dB / ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±18 dB / ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±12 dB) to the parametric EQ graph.",
                       "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
                       "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
                   ]

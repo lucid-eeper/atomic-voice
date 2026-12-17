@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.15",
-    "sha256":  "513930b158da6ba17dbfbf875f381c2a52346f0c78de9b1ca38b6f97791138c5",
-    "size":  53217894,
+    "version":  "0.2.16",
+    "sha256":  "e84653f97dd31e6100cda96fc2f98be427ccd22e83b85f98283162751e72253b",
+    "size":  53219756,
     "chunks":  [
-                   "v0.2.15-part00",
-                   "v0.2.15-part01",
-                   "v0.2.15-part02",
-                   "v0.2.15-part03"
+                   "v0.2.16-part00",
+                   "v0.2.16-part01",
+                   "v0.2.16-part02",
+                   "v0.2.16-part03"
                ],
-    "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Automatic background audio device hot-plug detection every 2s without UI stutter; Preserves selected mic/output when temporarily unplugged; Automatic disconnect watchdog and auto-reconnect when device returns",
-    "released_at":  "2026-12-17T11:38:23.5131516Z"
+    "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
+    "notes":  "Migrated download page and auto-updater to https://voice.lucideeper.com; Seamless upgrade from previous workers.dev installs",
+    "released_at":  "2026-12-17T12:59:29.7960827Z"
 }

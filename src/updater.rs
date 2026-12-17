@@ -1,4 +1,4 @@
-//! Cloud auto-updater backed by Cloudflare Workers (`atomic-voice.quietpost-7k2.workers.dev`).
+//! Cloud auto-updater backed by Cloudflare Workers (`voice.lucideeper.com`).
 //!
 //! Checks `latest.json` in a background thread using Windows' built-in `curl.exe`,
 //! downloads `AtomicVoiceSetup.exe` to `%TEMP%`, verifies its SHA-256 via PowerShell
@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-pub const UPDATE_BASE_URL: &str = "https://atomic-voice.quietpost-7k2.workers.dev";
+pub const UPDATE_BASE_URL: &str = "https://voice.lucideeper.com";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(windows)]
@@ -278,7 +278,7 @@ mod tests {
   "version": "0.2.1",
   "sha256": "ABCDEF0123456789",
   "size": 31457280,
-  "url": "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
+  "url": "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
   "notes": "Bug fixes & \"faster\" RVC"
 }"#;
         let m = parse_manifest(raw).unwrap();

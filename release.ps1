@@ -102,7 +102,7 @@ $manifest = [ordered]@{
     sha256 = $hash
     size = $totalSize
     chunks = @($chunkNames)
-    url = "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe"
+    url = "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe"
     notes = $Notes
     released_at = (Get-Date).ToUniversalTime().ToString("o")
 }
@@ -140,4 +140,4 @@ try {
     Pop-Location
 }
 
-Write-Host "=== Released Atomic Voice v$Version to https://atomic-voice.quietpost-7k2.workers.dev ===" -ForegroundColor Green
+Write-Host "=== Released Atomic Voice v$Version to https://voice.lucideeper.com ===" -ForegroundColor Green
