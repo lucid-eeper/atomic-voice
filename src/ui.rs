@@ -1158,7 +1158,8 @@ fn ink_button_w(
 }
 
 fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabled: bool, height: f32) -> bool {
-    let w = (measure_mono_text_w(ui, label, 10.5) + 20.0).max(56.0);
+    let avail = ui.available_width().max(40.0);
+    let w = (measure_mono_text_w(ui, label, 10.5) + 20.0).max(56.0).min(avail);
     ink_button_w(ui, pal, label, primary, enabled, w, height)
 }
 
@@ -1254,21 +1255,22 @@ fn splitter_v(ui: &mut egui::Ui, pal: Palette, height: f32) -> f32 {
     if resp.dragged() { resp.drag_delta().x } else { 0.0 }
 }
 
-fn ink_segmented<T: PartialEq + Copy>(
+fn ink_segmented_h<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     pal: Palette,
     value: &mut T,
     items: &[(T, &str)],
     enabled: bool,
+    height: f32,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for &(item, label) in items {
             let active = *value == item;
-            let w = (measure_mono_text_w(ui, label, 10.5) + 18.0).max(52.0);
+            let w = (measure_mono_text_w(ui, label, 10.5) + 14.0).max(38.0);
             let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-            let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w.round(), 26.0), sense);
+            let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w.round(), height.round()), sense);
             let rect = snap_rect(raw_rect);
             let p = ui.painter();
             let fill = if active {
@@ -1298,6 +1300,16 @@ fn ink_segmented<T: PartialEq + Copy>(
         }
     });
     changed
+}
+
+fn ink_segmented<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    value: &mut T,
+    items: &[(T, &str)],
+    enabled: bool,
+) -> bool {
+    ink_segmented_h(ui, pal, value, items, enabled, 26.0)
 }
 
 fn draw_cad_dots(p: &egui::Painter, rect: Rect, pal: Palette) {
@@ -4295,7 +4307,7 @@ impl VoiceApp {
     }
 
     fn quick_presets_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let half_w = ((ui.available_width() - 6.0) * 0.5).clamp(68.0, 110.0);
+        let half_w = ((ui.available_width() - 6.0) * 0.5).clamp(56.0, 110.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ink_toggle_w(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, &mut self.s.muted, half_w, 24.0);
@@ -4468,9 +4480,13 @@ impl VoiceApp {
     fn audiobook_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let ratio = self.s.studio_split_ratio.clamp(0.42, 0.78);
-        let left_w = ((total_w - 14.0) * ratio).max(400.0);
-        let right_w = (total_w - left_w - 14.0).max(270.0);
+        let gap = 18.0;
+        let min_left = 360.0;
+        let min_right = 260.0;
+        let usable = (total_w - gap).max(min_left + min_right);
+        let ratio = self.s.studio_split_ratio.clamp(0.42, 0.76);
+        let left_w = (usable * ratio).clamp(min_left, (usable - min_right).max(min_left));
+        let right_w = (usable - left_w).max(min_right);
 
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -4482,14 +4498,17 @@ impl VoiceApp {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
 
-            // Left 64%: Optional Chapter Bookbar + Editorial Audiobook Stage
+            // Left: Optional Chapter Bookbar + Editorial Audiobook Stage
             ui.allocate_ui_with_layout(
                 egui::vec2(left_w, total_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(left_w);
+                    ui.set_min_width(left_w);
+                    ui.set_max_width(left_w);
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     ink_frame(pal, pal.recessed).show(ui, |ui| {
-                        ui.set_width(left_w - 18.0);
+                        ui.set_width((left_w - 18.0).max(200.0));
                         ui.set_min_height(total_h - 18.0);
 
                         if self.book_show_chapters {
@@ -4561,16 +4580,21 @@ impl VoiceApp {
             // Adjustable Vertical Splitter between Reader and Studio Engineer Rack
             let dx = splitter_v(ui, pal, total_h);
             if dx.abs() > 0.01 {
-                self.s.studio_split_ratio = ((left_w + dx) / (total_w - 14.0).max(1.0)).clamp(0.42, 0.78);
+                self.s.studio_split_ratio = ((left_w + dx) / usable.max(1.0)).clamp(0.42, 0.76);
             }
 
             // Right Column: Studio Engineer Rack (Mode, Transport + Wave, ACX, Monitor, Takes)
             ui.allocate_ui_with_layout(egui::vec2(right_w, total_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(right_w);
+                ui.set_min_width(right_w);
+                ui.set_max_width(right_w);
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                let inner_w = (right_w - 20.0).max(180.0);
 
                 // Bento 1: Audiobook ACX Preset
                 ink_frame(pal, pal.surface).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("AUDIOBOOK // ACX").monospace().strong().size(11.0).color(pal.ink));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4583,7 +4607,7 @@ impl VoiceApp {
                         });
                     });
                     ui.add_space(4.0);
-                    if ink_button(ui, pal, "APPLY AUDIOBOOK SETUP (BROADCAST + 24B)", false, !recording, 24.0) {
+                    if ink_button_w(ui, pal, "APPLY AUDIOBOOK SETUP (BROADCAST + 24B)", false, !recording, inner_w, 24.0) {
                         self.s.load_preset("broadcast");
                         self.s.ns_mode = NsMode::Best as u32;
                         self.s.rec_format = RecFormat::Int24;
@@ -4595,15 +4619,17 @@ impl VoiceApp {
 
                 // Bento 2: Transport + Compact Live Bayer Waveform + 4-Cell Meters
                 ink_frame(pal, pal.surface).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let w = ui.available_width();
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    let w = inner_w;
                     let (w_rect, _) = ui.allocate_exact_size(egui::vec2(w, 64.0), egui::Sense::hover());
                     let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
                     draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
                     ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
 
                     ui.add_space(6.0);
-                    let disp_w = (w - 154.0).clamp(96.0, 136.0);
+                    let disp_w = (w - 152.0).clamp(72.0, 136.0);
+                    let rec_w = (w - disp_w - 60.0).clamp(64.0, 92.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
@@ -4646,10 +4672,10 @@ impl VoiceApp {
                         );
 
                         if recording {
-                            if ink_button_w(ui, pal, "STOP", true, true, 92.0, 32.0) {
+                            if ink_button_w(ui, pal, "STOP", true, true, rec_w, 32.0) {
                                 self.toggle_recording();
                             }
-                        } else if ink_button_w(ui, pal, "RECORD", rec.is_some(), rec.is_some(), 92.0, 32.0) {
+                        } else if ink_button_w(ui, pal, "RECORD", rec.is_some(), rec.is_some(), rec_w, 32.0) {
                             self.toggle_recording();
                         }
 
@@ -4666,26 +4692,32 @@ impl VoiceApp {
                     });
 
                     ui.add_space(5.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    let half_w = ((w - 4.0) * 0.5).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         let drop_in_active = self.punch_roll_until.is_some();
-                        if ink_button_w(ui, pal, "DROP-IN", drop_in_active, rec.is_some(), 74.0, 22.0) {
+                        if ink_button_w(ui, pal, "DROP-IN", drop_in_active, rec.is_some(), half_w, 22.0) {
                             if drop_in_active {
                                 self.punch_roll_until = None;
                             } else {
                                 self.start_punch_and_roll();
                             }
                         }
-                        if ink_button_w(ui, pal, "RETAKE", false, !self.reader_doc.tokens.is_empty(), 68.0, 22.0) {
+                        if ink_button_w(ui, pal, "RETAKE", false, !self.reader_doc.tokens.is_empty(), half_w, 22.0) {
                             self.reader_follower.retake_sentence(&self.reader_doc);
                             self.scroll_to_active_word = true;
                         }
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                         if !recording {
-                            ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 56.0, 22.0);
-                            ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 62.0, 22.0);
-                            ink_segmented(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true);
+                            ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
+                            ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 58.0, 22.0);
+                            ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
                         }
-                        if ink_button_w(ui, pal, "FOLDER", false, true, 62.0, 22.0) {
+                        if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
                             let d = self.rec_dir();
                             let _ = std::fs::create_dir_all(&d);
                             open_folder(&d);
@@ -4693,7 +4725,7 @@ impl VoiceApp {
                     });
 
                     ui.add_space(5.0);
-                    let cell_w = ((w - 12.0) / 4.0).max(58.0).floor();
+                    let cell_w = ((w - 12.0) / 4.0).max(38.0).floor();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let cells = [
@@ -4724,13 +4756,14 @@ impl VoiceApp {
                     .or_else(|| self.last_take.as_ref().and_then(|r| r.as_ref().ok().cloned()));
 
                 ink_frame(pal, pal.surface).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
                     if let Some(rep) = shown_take {
                         let l = &rep.loudness;
                         let acx = l.acx();
                         ui.label(RichText::new(format!("{} · {:.1}s · {:.1} LUFS", rep.name, l.seconds, l.lufs)).monospace().strong());
                         ui.add_space(3.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(format!("RMS {:.1}dB", l.rms_db)).monospace().size(10.5).color(if acx.rms_ok { pal.ok } else { pal.amber }));
                             ui.separator();
                             ui.label(RichText::new(format!("PK {:.1}dB", l.peak_db)).monospace().size(10.5).color(if acx.peak_ok { pal.ok } else { pal.amber }));
@@ -4738,7 +4771,7 @@ impl VoiceApp {
                             ui.label(RichText::new(format!("FLR {:.1}dB", l.noise_floor_db)).monospace().size(10.5).color(if acx.noise_ok { pal.ok } else { pal.amber }));
                         });
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if let Some(src) = rep.processed_path.clone().or_else(|| rep.raw_path.clone()) {
                                 let busy = self.master_rx.is_some();
                                 if ink_button(ui, pal, "MAKE ACX MASTER", true, !busy && !acx.all_ok(), 24.0) {
@@ -4770,13 +4803,13 @@ impl VoiceApp {
 
                 // Bento 4: Monitor Trim + Session Takes
                 ink_frame(pal, pal.surface).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let w = ui.available_width();
-                    ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, inner_w);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 24.0);
-                        let mw = ui.available_width().max(90.0);
+                        ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 78.0, 24.0);
+                        let mw = (inner_w - 78.0 - 6.0).max(60.0);
                         ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
                     });
                     ui.add_space(6.0);
@@ -4789,8 +4822,7 @@ impl VoiceApp {
                                 let sel = self.selected_take == Some(idx);
                                 let pass = tk.loudness.acx().all_ok();
                                 let lbl = format!("{} · {:.1}s · {:.1} LUFS [{}]", tk.name, tk.loudness.seconds, tk.loudness.lufs, if pass { "ACX" } else { "RAW" });
-                                let tw = ui.available_width();
-                                if ink_button_w(ui, pal, &lbl, sel, true, tw, 22.0) {
+                                if ink_button_w(ui, pal, &lbl, sel, true, inner_w - 8.0, 22.0) {
                                     self.selected_take = Some(idx);
                                 }
                             }
@@ -5112,8 +5144,12 @@ impl VoiceApp {
     fn booth_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let left_w = ((total_w - 14.0) * 0.62).max(400.0);
-        let right_w = (total_w - left_w - 14.0).max(270.0);
+        let gap = 12.0;
+        let min_left = 360.0;
+        let min_right = 260.0;
+        let usable = (total_w - gap).max(min_left + min_right);
+        let left_w = (usable * 0.62).clamp(min_left, (usable - min_right).max(min_left));
+        let right_w = (usable - left_w).max(min_right);
 
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -5131,8 +5167,11 @@ impl VoiceApp {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(left_w);
+                    ui.set_min_width(left_w);
+                    ui.set_max_width(left_w);
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     ink_frame(pal, pal.recessed).show(ui, |ui| {
-                        ui.set_width(left_w - 18.0);
+                        ui.set_width((left_w - 18.0).max(200.0));
                         ui.set_min_height(total_h - 18.0);
 
                         ui.horizontal_wrapped(|ui| {
@@ -5192,16 +5231,21 @@ impl VoiceApp {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(right_w);
+                    ui.set_min_width(right_w);
+                    ui.set_max_width(right_w);
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    let inner_w = (right_w - 20.0).max(180.0);
 
                     // Bento 1: Vocal Transport + 4-Cell Meters
                     ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let w = ui.available_width();
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        let w = inner_w;
                         ui.label(RichText::new("VOCAL TRANSPORT").monospace().strong().size(10.5).color(pal.muted));
                         ui.add_space(6.0);
 
-                        let disp_w = (w - 190.0).clamp(96.0, 134.0);
-                        let rec_w = (w - disp_w - 64.0).clamp(96.0, 132.0);
+                        let disp_w = (w - 160.0).clamp(76.0, 134.0);
+                        let rec_w = (w - disp_w - 60.0).clamp(76.0, 132.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
@@ -5234,7 +5278,7 @@ impl VoiceApp {
                             }
 
                             let clipping = self.anim_t < self.clip_hold_until;
-                            let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(52.0, 32.0), egui::Sense::click());
+                            let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 32.0), egui::Sense::click());
                             let clip_r = snap_rect(clip_r);
                             let cp = ui.painter();
                             cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
@@ -5246,14 +5290,14 @@ impl VoiceApp {
                         });
 
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                             if !recording {
-                                ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 56.0, 22.0);
-                                ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 62.0, 22.0);
-                                ink_segmented(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true);
+                                ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
+                                ink_toggle_w(ui, pal, "PROC", &mut self.s.rec_processed, 58.0, 22.0);
+                                ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
                             }
-                            if ink_button_w(ui, pal, "FOLDER", false, true, 62.0, 22.0) {
+                            if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
                                 let d = self.rec_dir();
                                 let _ = std::fs::create_dir_all(&d);
                                 open_folder(&d);
@@ -5261,7 +5305,7 @@ impl VoiceApp {
                         });
 
                         ui.add_space(6.0);
-                        let cell_w = ((w - 12.0) / 4.0).max(58.0).floor();
+                        let cell_w = ((w - 12.0) / 4.0).max(38.0).floor();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let cells = [
@@ -5288,13 +5332,13 @@ impl VoiceApp {
 
                     // Bento 2: Monitor Trim + Session Takes
                     ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let w = ui.available_width();
-                        ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, inner_w);
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 24.0);
-                            let mw = ui.available_width().max(90.0);
+                            ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 78.0, 24.0);
+                            let mw = (inner_w - 78.0 - 6.0).max(60.0);
                             ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
                         });
                         ui.add_space(6.0);
@@ -5306,8 +5350,7 @@ impl VoiceApp {
                                 for (idx, tk) in self.session_takes.iter().enumerate().rev() {
                                     let sel = self.selected_take == Some(idx);
                                     let lbl = format!("{} · {:.1}s · {:.1} LUFS", tk.name, tk.loudness.seconds, tk.loudness.lufs);
-                                    let tw = ui.available_width();
-                                    if ink_button_w(ui, pal, &lbl, sel, true, tw, 22.0) {
+                                    if ink_button_w(ui, pal, &lbl, sel, true, inner_w - 8.0, 22.0) {
                                         self.selected_take = Some(idx);
                                     }
                                 }

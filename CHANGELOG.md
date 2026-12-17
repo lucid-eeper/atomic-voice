@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.19 — Responsive Split-Pane & Rack Layout Fix
+- Fixed right-side rack clipping and overflow when dragging the vertical splitter in `02 // AUDIOBOOK` and `03 // BOOTH`.
+- Added strict split-pane width clamping, column clip rects, compact 22px format segmented controls (`24B`/`32F`), and responsive transport/meter/gain bar sizing.
+- Capped auto-measured `ink_button` widths to `ui.available_width()` so wide labels never blow out narrow containers.
+
 ## v0.2.18 — UI Overflow Auto-Fit & Reliable Auto-Updater
 - Fixed the topbar update button (`UPDATE v0.2.x`) and version numbers overflowing their box borders.
 - Added automatic font-fitting and clipping across all buttons, toggles, segmented controls, scrub bars, telemetry pills, Blueprint nodes, EQ HUD, preset pills, and Audiobook/Booth transport controls.

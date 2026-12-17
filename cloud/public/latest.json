@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.18",
-    "sha256":  "e7ed8ad847c6e1e297ebf45586f722e099d2d3541170f323a15e2675b74569f9",
-    "size":  53218331,
+    "version":  "0.2.19",
+    "sha256":  "0b03dc3f7fc354040d87f43ea150f9008b097384b6b054047098203c61b53832",
+    "size":  53218717,
     "chunks":  [
-                   "v0.2.18-part00",
-                   "v0.2.18-part01",
-                   "v0.2.18-part02",
-                   "v0.2.18-part03"
+                   "v0.2.19-part00",
+                   "v0.2.19-part01",
+                   "v0.2.19-part02",
+                   "v0.2.19-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Fixed topbar update button and text overflowing boxes across the entire UI with automatic font-fitting and clipping; Fixed auto-updater reliability by eliminating CDN cache mismatches, surfacing update errors, stopping audio cleanly before exit, and delaying silent installer launch until the app exits",
-    "released_at":  "2026-12-17T17:30:07.1007937Z"
+    "notes":  "Fixed right-side rack clipping and overflow when dragging the vertical splitter in 02 AUDIOBOOK and 03 BOOTH; Added strict split-pane width clamping, column clipping, compact 22px format segmented controls, and responsive transport/meter/gain bar sizing",
+    "released_at":  "2026-12-17T17:39:39.1547629Z"
 }
