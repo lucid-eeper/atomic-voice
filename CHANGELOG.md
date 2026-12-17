@@ -1,5 +1,9 @@
 # Atomic Voice — Changelog
 
+## v0.2.20 — Fix Auto-Updater Installer Launch & Tray Exit
+- Fixed the `Windows cannot find '\\'` error when launching the silent updater by switching from `cmd.exe` to PowerShell `Start-Process`.
+- Guaranteed clean audio shutdown and process exit before installation, even when the window is hidden in the system tray.
+
 ## v0.2.19 — Responsive Split-Pane & Rack Layout Fix
 - Fixed right-side rack clipping and overflow when dragging the vertical splitter in `02 // AUDIOBOOK` and `03 // BOOTH`.
 - Added strict split-pane width clamping, column clip rects, compact 22px format segmented controls (`24B`/`32F`), and responsive transport/meter/gain bar sizing.

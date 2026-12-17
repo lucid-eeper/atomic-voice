@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.19",
-    "sha256":  "0b03dc3f7fc354040d87f43ea150f9008b097384b6b054047098203c61b53832",
-    "size":  53218717,
+    "version":  "0.2.20",
+    "sha256":  "9ab64ba582e6b9d23a0d2f0b4976cab1ad499b8569b6c313ce0ac5f49e85dfa0",
+    "size":  53218872,
     "chunks":  [
-                   "v0.2.19-part00",
-                   "v0.2.19-part01",
-                   "v0.2.19-part02",
-                   "v0.2.19-part03"
+                   "v0.2.20-part00",
+                   "v0.2.20-part01",
+                   "v0.2.20-part02",
+                   "v0.2.20-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Fixed right-side rack clipping and overflow when dragging the vertical splitter in 02 AUDIOBOOK and 03 BOOTH; Added strict split-pane width clamping, column clipping, compact 22px format segmented controls, and responsive transport/meter/gain bar sizing",
-    "released_at":  "2026-12-17T17:39:39.1547629Z"
+    "notes":  "Fixed Windows cannot find \u0027\\\\\u0027 error when launching the silent updater by switching from cmd.exe to PowerShell Start-Process; Guaranteed clean app exit before install even when hidden in the system tray",
+    "released_at":  "2026-12-17T17:53:01.2954671Z"
 }

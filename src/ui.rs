@@ -1474,12 +1474,16 @@ impl eframe::App for VoiceApp {
             }
         }
         if let crate::updater::UpdateState::ReadyToRestart(installer_path) = self.updater.state() {
+            self.stop();
             if !self.update_launched {
                 self.update_launched = true;
                 let _ = crate::updater::launch_installer_after_exit(&installer_path);
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    std::process::exit(0);
+                });
             }
             self.quitting.store(true, Ordering::SeqCst);
-            self.stop();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }

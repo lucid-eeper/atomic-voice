@@ -279,13 +279,17 @@ fn download_verify_and_run(manifest: &ReleaseManifest) -> Result<PathBuf, String
     Ok(dest)
 }
 
+pub fn build_delayed_launch_ps(installer_path: &std::path::Path) -> String {
+    let escaped = installer_path.to_string_lossy().replace('\'', "''");
+    format!(
+        "Start-Sleep -Seconds 2; Start-Process -FilePath '{escaped}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/FORCECLOSEAPPLICATIONS'"
+    )
+}
+
 pub fn launch_installer_after_exit(installer_path: &std::path::Path) -> Result<(), String> {
-    let path_str = installer_path.to_string_lossy();
-    let cmd_str = format!(
-        "timeout /t 2 /nobreak >nul & start \"\" \"{path_str}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
-    );
-    hidden_cmd("cmd.exe")
-        .args(["/C", &cmd_str])
+    let ps_cmd = build_delayed_launch_ps(installer_path);
+    hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
         .spawn()
         .map_err(|e| format!("Failed to launch installer: {e}"))?;
     Ok(())
@@ -329,5 +333,13 @@ mod tests {
             cache_busted_url("https://voice.lucideeper.com/download/AtomicVoiceSetup.exe?foo=1", "0.2.18"),
             "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe?foo=1&v=0.2.18"
         );
+    }
+
+    #[test]
+    fn delayed_launch_ps_escapes_single_quotes_and_uses_no_double_quotes() {
+        let cmd = build_delayed_launch_ps(std::path::Path::new(r"C:\Users\O'Connor\AppData\Local\Temp\AtomicVoiceSetup.exe"));
+        assert!(!cmd.contains('"'), "unexpected double quote in: {cmd}");
+        assert!(cmd.contains("O''Connor"), "missing escaped single quote in: {cmd}");
+        assert!(cmd.contains("/FORCECLOSEAPPLICATIONS"));
     }
 }
