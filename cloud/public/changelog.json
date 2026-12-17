@@ -186,7 +186,7 @@
         "title":  "Core Audio, Blueprint \u0026 Studio Foundation",
         "items":  [
                       "Adaptive PI clock-drift resampler (fixes long-running mic crackling), local RTX AI Voice (RVC CUDA), and Voice Changer character presets.",
-                      "UE5 Blueprint-style zoomable node graph with corridor wires \u0026 shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader."
+                      "Blueprint-style zoomable node graph with corridor wires \u0026 shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader."
                   ]
     }
 ]

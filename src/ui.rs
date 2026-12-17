@@ -1,5 +1,5 @@
 //! Atomic Voice — Dithering & Halftone Print UI with Custom Print Controls,
-//! Live Pre/Post Voice Spectrogram EQ, UE5 Blueprint Graph & Audiobook Reader.
+//! Live Pre/Post Voice Spectrogram EQ, Blueprint Graph & Audiobook Reader.
 
 use crate::devices::{self, Backend};
 use crate::dsp::{
@@ -226,6 +226,8 @@ pub struct VoiceApp {
     models: crate::models::ModelManager,
     model_pending_use: Option<&'static str>,
     model_msg: Option<(String, bool)>,
+    /// The ☰ menu is waiting for the next key press to become the mute shortcut.
+    capturing_mute_key: bool,
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
@@ -402,6 +404,7 @@ impl VoiceApp {
             models: crate::models::ModelManager::default(),
             model_pending_use: None,
             model_msg: None,
+            capturing_mute_key: false,
             last_take: None,
             master_rx: None,
             master_result: None,
@@ -451,6 +454,7 @@ impl VoiceApp {
         }
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
         app.apply_speech_engine();
+        app.apply_mute_key();
         app.refresh_devices();
         if app.s.start_on_launch && app.devices_ready() {
             app.start();
@@ -533,6 +537,12 @@ impl VoiceApp {
                 self.s.win_ppp = ppp;
             }
         }
+    }
+
+    /// Hand the mute shortcut and overlay settings to the tray thread, which owns them.
+    fn apply_mute_key(&mut self) {
+        #[cfg(windows)]
+        self.tray.set_mute_key(self.s.mute_key_mods, self.s.mute_key_vk, self.s.mute_overlay, self.s.mute_overlay_bottom);
     }
 
     /// Point Voice Follow at the chosen downloaded model, or Windows speech when none is
@@ -698,8 +708,40 @@ impl VoiceApp {
 
     /// The top-bar menu: theme, version and updates, workspaces.
     fn top_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let w = 240.0;
+        let w = 280.0;
         let pos = Pos2::new((self.menu_anchor.right() - w).max(4.0), self.menu_anchor.bottom() + 6.0);
+        if self.capturing_mute_key {
+            let got = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, m)) = got {
+                if key == egui::Key::Escape {
+                    self.capturing_mute_key = false;
+                } else if let Some((vk, _)) = key_to_vk(key) {
+                    let mut mods = 0;
+                    if m.ctrl {
+                        mods |= crate::tray::MOD_CONTROL;
+                    }
+                    if m.alt {
+                        mods |= crate::tray::MOD_ALT;
+                    }
+                    if m.shift {
+                        mods |= crate::tray::MOD_SHIFT;
+                    }
+                    // A bare letter or number would fire while typing anywhere, so those need a modifier.
+                    if mods != 0 || !key_needs_modifier(key) {
+                        self.s.mute_key_mods = mods;
+                        self.s.mute_key_vk = vk;
+                        self.capturing_mute_key = false;
+                        self.apply_mute_key();
+                    }
+                }
+                ctx.input_mut(|i| i.events.clear());
+            }
+        }
         let area = egui::Area::new(egui::Id::unique("top_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -729,6 +771,46 @@ impl VoiceApp {
                         if ink_button_w(ui, pal, &lbl, false, can_check, w - 20.0, 26.0) {
                             self.updater.check_now();
                         }
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("MUTE SHORTCUT (WORKS IN ANY APP)").monospace().size(9.5).color(pal.muted));
+                        ui.horizontal(|ui| {
+                            let lbl = if self.capturing_mute_key {
+                                "PRESS KEYS... (ESC CANCELS)".to_string()
+                            } else {
+                                mute_key_label(self.s.mute_key_mods, self.s.mute_key_vk)
+                            };
+                            if ink_button_w(ui, pal, &lbl, self.capturing_mute_key, true, w - 20.0 - 74.0, 26.0) {
+                                self.capturing_mute_key = !self.capturing_mute_key;
+                            }
+                            if ink_button_w(ui, pal, "NONE", false, self.s.mute_key_vk != 0, 70.0, 26.0) {
+                                self.s.mute_key_mods = 0;
+                                self.s.mute_key_vk = 0;
+                                self.capturing_mute_key = false;
+                                self.apply_mute_key();
+                            }
+                        });
+                        #[cfg(windows)]
+                        if !self.tray.mute_key_ok() {
+                            ui.label(RichText::new("Another app already uses this shortcut. Pick a different one.").monospace().size(9.5).color(pal.accent));
+                        }
+                        ui.label(RichText::new("RED MUTED OVERLAY ON SCREEN").monospace().size(9.5).color(pal.muted));
+                        ui.horizontal(|ui| {
+                            let mut changed = false;
+                            for (on, bottom, lbl) in [(false, false, "OFF"), (true, false, "TOP"), (true, true, "BOTTOM")] {
+                                let sel = self.s.mute_overlay == on && (!on || self.s.mute_overlay_bottom == bottom);
+                                if ink_button_w(ui, pal, lbl, sel, true, (w - 28.0) / 3.0, 24.0) {
+                                    self.s.mute_overlay = on;
+                                    if on {
+                                        self.s.mute_overlay_bottom = bottom;
+                                    }
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                self.apply_mute_key();
+                            }
+                        });
+                        ui.add_space(2.0);
                         if ink_button_w(ui, pal, "WORKSPACES...", false, true, w - 20.0, 26.0) {
                             self.page = AppPage::Workspaces;
                             self.menu_open = false;
@@ -740,8 +822,9 @@ impl VoiceApp {
             i.pointer.any_pressed()
                 && i.pointer.interact_pos().is_some_and(|p| !menu_rect.contains(p) && !self.menu_anchor.contains(p))
         });
-        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if clicked_outside || (!self.capturing_mute_key && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.menu_open = false;
+            self.capturing_mute_key = false;
         }
     }
 
@@ -2782,7 +2865,7 @@ impl eframe::App for VoiceApp {
 }
 
 // ---------------------------------------------------------------------------
-// Page 1: 01 // PATCH (UE5 Blueprint Node Canvas + Live Spectrogram Inspector)
+// Page 1: 01 // PATCH (Blueprint Node Canvas + Live Spectrogram Inspector)
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
@@ -2901,7 +2984,7 @@ impl VoiceApp {
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let poly = ue5_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
+            let poly = blueprint_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
             for seg in poly.windows(2) {
                 if dist_point_to_seg(pt, seg[0], seg[1]) < 11.0 {
                     return Some(*w);
@@ -3202,7 +3285,16 @@ impl VoiceApp {
                 ("AI VOICE", txt, self.s.ai_on)
             }
             BlueprintKind::Output => ("OUTPUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
-            BlueprintKind::Studio => ("STUDIO REC", "Book / Booth".into(), true),
+            BlueprintKind::Studio => (
+                "STUDIO REC",
+                match (self.s.ws_audiobook, self.s.ws_booth) {
+                    (true, true) => "AUDIOBOOK · BOOTH".into(),
+                    (true, false) => "AUDIOBOOK".into(),
+                    (false, true) => "BOOTH".into(),
+                    (false, false) => "NONE OPEN".into(),
+                },
+                true,
+            ),
         }
     }
 
@@ -3327,13 +3419,13 @@ impl VoiceApp {
         let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 2.5;
         let shadow_col = if pal.dark { Color32::from_black_alpha(185) } else { Color32::from_black_alpha(60) };
 
-        // Draw UE5-style Bezier wires (under-shadow casing + directional arrowheads + 3 signal beads)
+        // Draw Bezier wires (under-shadow casing + directional arrowheads + 3 signal beads)
         for (w_idx, w) in self.s.graph_wires.iter().enumerate() {
             let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
             let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
             let ra = node_rect(na.x, na.y);
             let rb = node_rect(nb.x, nb.y);
-            let poly = ue5_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
+            let poly = blueprint_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
 
             let is_hovered = hovered_wire == Some(*w);
             let is_sel_in = w.to == self.selected_node_id;
@@ -3391,7 +3483,7 @@ impl VoiceApp {
                         (ptr, Pos2::new(rb.left(), rb.center().y))
                     }
                 };
-                let pts = ue5_bezier_points(p0, p3);
+                let pts = blueprint_bezier_points(p0, p3);
                 let mut prev = pts[0];
                 for s in 1..=28 {
                     let cur = eval_bezier(pts, s as f32 / 28.0);
@@ -3443,7 +3535,7 @@ impl VoiceApp {
             };
             let pointer_inside = pointer_pos.is_some_and(|pos| rect.expand(10.0).contains(pos));
 
-            // Paint UE5-style Node Card
+            // Paint Node Card
             let fill = if sel { pal.surface } else { pal.bg };
             let border = if pointer_inside && would_cycle {
                 pal.accent
@@ -3459,7 +3551,7 @@ impl VoiceApp {
             p.rect_filled(rect, 0.0, fill);
             p.rect_stroke(rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.5 }, border), egui::StrokeKind::Inside);
 
-            // Colored UE5 Category Header Bar (scaled by zoom)
+            // Colored Category Header Bar (scaled by zoom)
             let hdr_h = (19.0 * z).round();
             let hdr_rect = Rect::from_min_size(rect.min, egui::vec2(card_w, hdr_h));
             let hdr_col = node_header_color(n.kind, active, pal);
@@ -3628,8 +3720,6 @@ impl VoiceApp {
                         self.selected_nodes.push(n.id);
                     }
                     self.selected_node_id = n.id;
-                } else if n.kind == BlueprintKind::Studio {
-                    self.page = AppPage::Audiobook;
                 } else {
                     self.selected_node_id = n.id;
                     self.selected_nodes = vec![n.id];
@@ -3697,7 +3787,7 @@ impl VoiceApp {
                 } else {
                     pal.ink
                 };
-                draw_ue5_exec_pin(p, in_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, in_wired, pin_col, pal.bg);
+                draw_blueprint_exec_pin(p, in_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, in_wired, pin_col, pal.bg);
             }
 
             if has_out && canvas_rect.contains(out_pin_pos) {
@@ -3734,7 +3824,7 @@ impl VoiceApp {
                 } else {
                     pal.ink
                 };
-                draw_ue5_exec_pin(p, out_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, out_wired, pin_col, pal.bg);
+                draw_blueprint_exec_pin(p, out_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, out_wired, pin_col, pal.bg);
             }
 
             // Drag-release drop onto pin or node card
@@ -4536,6 +4626,26 @@ impl VoiceApp {
                 );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
+                if sel_kind == BlueprintKind::Studio {
+                    ui.label(RichText::new("STUDIO REC // RECORD IN A WORKSPACE").monospace().strong());
+                    ui.add_space(4.0);
+                    let mut go = None;
+                    ui.horizontal(|ui| {
+                        for (pg, open_lbl, go_lbl) in [
+                            (AppPage::Audiobook, "OPEN AUDIOBOOK", "GO TO AUDIOBOOK"),
+                            (AppPage::Booth, "OPEN BOOTH", "GO TO BOOTH"),
+                        ] {
+                            let lbl = if self.workspace_is_open(pg) { go_lbl } else { open_lbl };
+                            if ink_button_w(ui, pal, lbl, true, true, 200.0, 30.0) {
+                                go = Some(pg);
+                            }
+                        }
+                    });
+                    if let Some(pg) = go {
+                        self.open_workspace(pg);
+                    }
+                    ui.add_space(8.0);
+                }
                 ui.label(RichText::new("OUTPUT // ROUTING & MONITOR").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -4976,36 +5086,6 @@ impl VoiceApp {
         }
         ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
         ui.add_space(3.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            if let Some(ref cur) = active_name {
-                if ink_button(ui, pal, "SAVE", true, true, 18.0) {
-                    self.confirm_delete_preset = None;
-                    self.s.save_custom_preset(cur);
-                }
-                if ink_button(ui, pal, "RENAME", false, true, 18.0) {
-                    self.confirm_delete_preset = None;
-                    self.renaming_preset = Some((cur.clone(), cur.clone()));
-                }
-                if self.s.custom_presets.len() > 1 {
-                    let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
-                    let lbl = if armed { "DEL?" } else { "DEL" };
-                    if ink_button(ui, pal, lbl, armed, true, 18.0) {
-                        if armed {
-                            self.s.delete_custom_preset(cur);
-                            self.confirm_delete_preset = None;
-                        } else {
-                            self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
-                        }
-                    }
-                }
-            }
-            if ink_button(ui, pal, "DEFAULTS", false, true, 18.0) {
-                self.confirm_delete_preset = None;
-                self.s.restore_default_presets();
-            }
-        });
-        ui.add_space(4.0);
 
         if let Some((old_name, mut draft)) = self.renaming_preset.take() {
             let mut keep_editing = true;
@@ -5067,6 +5147,43 @@ impl VoiceApp {
                     self.confirm_delete_preset = None;
                     self.renaming_preset = Some((name.clone(), name.clone()));
                 }
+            }
+        });
+        ui.add_space(8.0);
+        let manage = match &active_name {
+            Some(n) => format!("MANAGE · {}", n.to_uppercase()),
+            None => "MANAGE".to_string(),
+        };
+        ui.label(RichText::new(manage).monospace().strong().size(10.5).color(pal.muted));
+        ui.add_space(3.0);
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            if let Some(ref cur) = active_name {
+                if ink_button(ui, pal, "SAVE", false, true, 22.0) {
+                    self.confirm_delete_preset = None;
+                    self.s.save_custom_preset(cur);
+                }
+                if ink_button(ui, pal, "RENAME", false, true, 22.0) {
+                    self.confirm_delete_preset = None;
+                    self.renaming_preset = Some((cur.clone(), cur.clone()));
+                }
+                if self.s.custom_presets.len() > 1 {
+                    let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
+                    let lbl = if armed { "DELETE?" } else { "DELETE" };
+                    if ink_button(ui, pal, lbl, armed, true, 22.0) {
+                        if armed {
+                            self.s.delete_custom_preset(cur);
+                            self.confirm_delete_preset = None;
+                        } else {
+                            self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
+                        }
+                    }
+                }
+            }
+            if ink_button(ui, pal, "RESET TO DEFAULTS", false, true, 22.0) {
+                self.confirm_delete_preset = None;
+                self.s.restore_default_presets();
             }
         });
         ui.add_space(4.0);
@@ -6042,9 +6159,9 @@ impl VoiceApp {
     }
 }
 
-fn ue5_wire_polyline(p0: Pos2, p3: Pos2) -> Vec<Pos2> {
+fn blueprint_wire_polyline(p0: Pos2, p3: Pos2) -> Vec<Pos2> {
     if p3.x >= p0.x + 20.0 {
-        let pts = ue5_bezier_points(p0, p3);
+        let pts = blueprint_bezier_points(p0, p3);
         return (0..=32).map(|s| eval_bezier(pts, s as f32 / 32.0)).collect();
     }
     // Corridor routing around boxes for row-wraps or backward connections
@@ -6111,7 +6228,7 @@ fn dist_point_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(proj)
 }
 
-fn ue5_bezier_points(p0: Pos2, p3: Pos2) -> [Pos2; 4] {
+fn blueprint_bezier_points(p0: Pos2, p3: Pos2) -> [Pos2; 4] {
     let dx = p3.x - p0.x;
     let dy = (p3.y - p0.y).abs();
     let tangent = if dx >= 0.0 {
@@ -6161,7 +6278,7 @@ fn draw_arrowhead(p: &egui::Painter, tip: Pos2, dir: egui::Vec2, size: f32, col:
     ));
 }
 
-fn draw_ue5_exec_pin(p: &egui::Painter, center: Pos2, r: f32, wired: bool, col: Color32, bg: Color32) {
+fn draw_blueprint_exec_pin(p: &egui::Painter, center: Pos2, r: f32, wired: bool, col: Color32, bg: Color32) {
     let pts = vec![
         Pos2::new(center.x - r * 0.75, center.y - r * 0.72),
         Pos2::new(center.x + r * 0.15, center.y - r * 0.72),
@@ -6525,4 +6642,72 @@ mod tests {
         assert!((shrunk - 8.4).abs() < 0.01);
         assert_eq!(fit_font_size(400.0, 40.0, 10.5, 7.5), 7.5);
     }
+}
+
+/// Windows virtual-key code and display name for keys allowed as the mute shortcut.
+fn key_to_vk(k: egui::Key) -> Option<(u32, String)> {
+    use egui::Key::*;
+    let name = k.name().to_string();
+    let vk = match k {
+        A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V | W | X | Y | Z => {
+            name.chars().next()? as u32
+        }
+        Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 => 0x30 + (k as u32 - Num0 as u32),
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16 | F17 | F18 | F19 | F20 | F21 | F22 | F23 | F24 => {
+            0x70 + (k as u32 - F1 as u32)
+        }
+        Space => 0x20,
+        Insert => 0x2D,
+        Delete => 0x2E,
+        Home => 0x24,
+        End => 0x23,
+        PageUp => 0x21,
+        PageDown => 0x22,
+        ArrowLeft => 0x25,
+        ArrowUp => 0x26,
+        ArrowRight => 0x27,
+        ArrowDown => 0x28,
+        Pause => 0x13,
+        _ => return None,
+    };
+    Some((vk, name))
+}
+
+/// Keys that are part of normal typing: as a shortcut they need Ctrl, Alt or Shift.
+fn key_needs_modifier(k: egui::Key) -> bool {
+    use egui::Key::*;
+    !matches!(
+        k,
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16 | F17 | F18 | F19 | F20 | F21 | F22 | F23 | F24 | Pause | Insert
+    )
+}
+
+fn mute_key_label(mods: u32, vk: u32) -> String {
+    if vk == 0 {
+        return "NONE · CLICK TO SET".to_string();
+    }
+    let mut out = String::new();
+    for (bit, n) in [(crate::tray::MOD_CONTROL, "CTRL+"), (crate::tray::MOD_ALT, "ALT+"), (crate::tray::MOD_SHIFT, "SHIFT+")] {
+        if mods & bit != 0 {
+            out.push_str(n);
+        }
+    }
+    let key = match vk {
+        0x41..=0x5A | 0x30..=0x39 => char::from_u32(vk).map(String::from).unwrap_or_default(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0x20 => "SPACE".into(),
+        0x2D => "INSERT".into(),
+        0x2E => "DELETE".into(),
+        0x24 => "HOME".into(),
+        0x23 => "END".into(),
+        0x21 => "PAGE UP".into(),
+        0x22 => "PAGE DOWN".into(),
+        0x25 => "LEFT".into(),
+        0x26 => "UP".into(),
+        0x27 => "RIGHT".into(),
+        0x28 => "DOWN".into(),
+        0x13 => "PAUSE".into(),
+        _ => format!("KEY {vk}"),
+    };
+    out + &key
 }

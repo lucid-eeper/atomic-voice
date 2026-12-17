@@ -1,6 +1,6 @@
 # Atomic Voice
 
-Low-latency Windows microphone processor with a UE5 Blueprint-style signal router, NVIDIA RTX & DeepFilterNet3 noise suppression, 12-band parametric EQ, Studio audiobook/singing recorder, and optional local AI Voice (RVC) conversion.
+Low-latency Windows microphone processor with a Blueprint-style signal router, NVIDIA RTX & DeepFilterNet3 noise suppression, 12-band parametric EQ, Studio audiobook/singing recorder, and optional local AI Voice (RVC) conversion.
 
 **Download Installer:** <https://voice.lucideeper.com>
 

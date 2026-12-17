@@ -155,6 +155,12 @@ pub struct Settings {
     pub ws_booth: bool,
     /// Voice Follow recognizer: a downloaded model's id, or empty for Windows speech.
     pub speech_model: String,
+    /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
+    pub mute_key_mods: u32,
+    pub mute_key_vk: u32,
+    /// Show the red MIC MUTED overlay while muted, at the top (or bottom) of the main screen.
+    pub mute_overlay: bool,
+    pub mute_overlay_bottom: bool,
     pub preset: String,
 
     pub bypass: bool,
@@ -276,6 +282,10 @@ impl Settings {
             ws_audiobook: true,
             ws_booth: true,
             speech_model: String::new(),
+            mute_key_mods: 0,
+            mute_key_vk: 0,
+            mute_overlay: true,
+            mute_overlay_bottom: false,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),

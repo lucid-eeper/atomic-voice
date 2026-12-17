@@ -111,7 +111,7 @@
 - Real-time AI Voice (RVC CUDA) conversion and local `voices/` folder loader.
 - Real-time Voice Changer node with character presets.
 - Atomic Hex branding across executable icon, Task Manager, Taskbar, System Tray, and titlebar.
-- UE5 Blueprint-style zoomable/pannable node graph with corridor-routed wires and `Ctrl+Z/C/V/X/D` shortcuts.
+- Blueprint-style zoomable/pannable node graph with corridor-routed wires and `Ctrl+Z/C/V/X/D` shortcuts.
 - Native NVIDIA RTX (`RTX`, `RTX+ECHO`, `DE-ECHO`), DeepFilterNet3 (`Fast` / `Best`), RNNoise (`Light`), and neural Keyboard Shield.
 - 12-band parametric EQ with live pre/post-EQ spectrogram and solo auditioning.
 - WASAPI Exclusive VB-Cable output and native Windows ASIO host.

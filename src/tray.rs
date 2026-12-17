@@ -22,22 +22,66 @@ pub struct SystemTray {
     cmd_rx: Receiver<TrayCmd>,
     tray_hwnd: Arc<AtomicIsize>,
     thread: Option<JoinHandle<()>>,
+    mute_cfg: Arc<MuteKeyConfig>,
 }
+
+/// Global mute shortcut and the on-screen MUTED overlay, shared with the tray thread.
+/// `vk == 0` means no shortcut.
+#[derive(Default)]
+pub struct MuteKeyConfig {
+    pub mods: AtomicU32,
+    pub vk: AtomicU32,
+    pub overlay: AtomicBool,
+    pub overlay_bottom: AtomicBool,
+    /// False when Windows refused the shortcut (another app already uses it).
+    pub registered: AtomicBool,
+}
+
+/// RegisterHotKey modifier bits.
+pub const MOD_ALT: u32 = 0x1;
+pub const MOD_CONTROL: u32 = 0x2;
+pub const MOD_SHIFT: u32 = 0x4;
+pub const MOD_WIN: u32 = 0x8;
 
 impl SystemTray {
     pub fn start(ctx: egui::Context, params: Arc<Params>, quitting: Arc<AtomicBool>) -> Self {
         let (cmd_tx, cmd_rx) = unbounded();
         let tray_hwnd = Arc::new(AtomicIsize::new(0));
         let hwnd_slot = tray_hwnd.clone();
+        let mute_cfg = Arc::new(MuteKeyConfig::default());
+        let cfg = mute_cfg.clone();
         let thread = thread::Builder::new()
             .name("voice-tray".into())
-            .spawn(move || run_tray(ctx, params, quitting, cmd_tx, hwnd_slot))
+            .spawn(move || run_tray(ctx, params, quitting, cmd_tx, hwnd_slot, cfg))
             .ok();
         SystemTray {
             cmd_rx,
             tray_hwnd,
             thread,
+            mute_cfg,
         }
+    }
+
+    /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, overlay_bottom: bool) {
+        let c = &self.mute_cfg;
+        c.mods.store(mods, Ordering::Relaxed);
+        c.vk.store(vk, Ordering::Relaxed);
+        c.overlay.store(overlay, Ordering::Relaxed);
+        c.overlay_bottom.store(overlay_bottom, Ordering::Relaxed);
+        let hwnd = self.tray_hwnd.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            unsafe {
+                PostMessageW(hwnd, WM_MUTE_KEY_CHANGED, 0, 0);
+            }
+        } else {
+            c.registered.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// False when Windows would not give us the chosen shortcut.
+    pub fn mute_key_ok(&self) -> bool {
+        self.mute_cfg.vk.load(Ordering::Relaxed) == 0 || self.mute_cfg.registered.load(Ordering::Relaxed)
     }
 
     pub fn poll(&self) -> Vec<TrayCmd> {
@@ -66,6 +110,13 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_APP: u32 = 0x8000;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_EXISTING: u32 = WM_APP + 2;
+const WM_MUTE_KEY_CHANGED: u32 = WM_APP + 3;
+const WM_HOTKEY: u32 = 0x0312;
+const WM_TIMER: u32 = 0x0113;
+const WM_PAINT: u32 = 0x000F;
+const HOTKEY_MUTE: i32 = 1;
+const MOD_NOREPEAT: u32 = 0x4000;
+const OVERLAY_TIMER: usize = 7;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -214,6 +265,37 @@ extern "system" {
     fn SetWindowLongPtrW(h_wnd: isize, n_index: i32, dw_new_long: isize) -> isize;
     fn GetWindowLongPtrW(h_wnd: isize, n_index: i32) -> isize;
     fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
+    fn RegisterHotKey(h_wnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(h_wnd: isize, id: i32) -> i32;
+    fn SetTimer(h_wnd: isize, id: usize, elapse: u32, func: *const c_void) -> usize;
+    fn SetWindowPos(h_wnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn SetLayeredWindowAttributes(h_wnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> i32;
+    fn GetDpiForSystem() -> u32;
+    fn BeginPaint(h_wnd: isize, ps: *mut PaintStruct) -> isize;
+    fn EndPaint(h_wnd: isize, ps: *const PaintStruct) -> i32;
+    fn FillRect(hdc: isize, rc: *const Rect, brush: isize) -> i32;
+    fn DrawTextW(hdc: isize, text: *const u16, len: i32, rc: *mut Rect, format: u32) -> i32;
+    fn GetClientRect(h_wnd: isize, rc: *mut Rect) -> i32;
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct PaintStruct {
+    hdc: isize,
+    erase: i32,
+    rc: Rect,
+    restore: i32,
+    inc_update: i32,
+    reserved: [u8; 32],
 }
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
@@ -228,6 +310,11 @@ extern "system" {
     fn CreateDIBSection(hdc: isize, pbmi: *const BitmapInfoHeader, usage: u32, ppv_bits: *mut *mut u8, h_section: isize, offset: u32) -> isize;
     fn CreateBitmap(n_width: i32, n_height: i32, n_planes: u32, n_bit_count: u32, lp_bits: *const c_void) -> isize;
     fn DeleteObject(ho: isize) -> i32;
+    fn CreateSolidBrush(color: u32) -> isize;
+    fn SetTextColor(hdc: isize, color: u32) -> u32;
+    fn SetBkMode(hdc: isize, mode: i32) -> i32;
+    fn SelectObject(hdc: isize, h: isize) -> isize;
+    fn CreateFontW(h: i32, w: i32, esc: i32, orient: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out_prec: u32, clip_prec: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
 }
 
 #[link(name = "kernel32")]
@@ -245,7 +332,122 @@ struct TrayState {
     quitting: Arc<AtomicBool>,
     cmd_tx: Sender<TrayCmd>,
     hicon: isize,
+    mute_cfg: Arc<MuteKeyConfig>,
+    overlay_hwnd: isize,
+    overlay_shown: Option<bool>, // Some(bottom) while visible
 }
+
+/// Register (or clear) the global mute shortcut on the tray window's thread.
+unsafe fn apply_mute_key(hwnd: isize, cfg: &MuteKeyConfig) {
+    UnregisterHotKey(hwnd, HOTKEY_MUTE);
+    let vk = cfg.vk.load(Ordering::Relaxed);
+    let ok = vk == 0 || RegisterHotKey(hwnd, HOTKEY_MUTE, cfg.mods.load(Ordering::Relaxed) | MOD_NOREPEAT, vk) != 0;
+    cfg.registered.store(ok, Ordering::Relaxed);
+}
+
+/// Show the MUTED overlay while the mic is muted and the overlay is enabled; hide it otherwise.
+/// Click-through, never takes focus, small, centred at the top (or bottom) of the main screen.
+unsafe fn sync_overlay(st: &mut TrayState) {
+    if st.overlay_hwnd == 0 {
+        return;
+    }
+    let want = st.mute_cfg.overlay.load(Ordering::Relaxed) && st.params.muted.load(Ordering::Relaxed);
+    let bottom = st.mute_cfg.overlay_bottom.load(Ordering::Relaxed);
+    match (want, st.overlay_shown) {
+        (false, None) => {}
+        (false, Some(_)) => {
+            ShowWindow(st.overlay_hwnd, SW_HIDE);
+            st.overlay_shown = None;
+        }
+        (true, shown) => {
+            let mut wa = Rect::default();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut Rect as *mut c_void, 0);
+            let scale = GetDpiForSystem().max(96) as f32 / 96.0;
+            let (w, h, gap) = ((178.0 * scale) as i32, (34.0 * scale) as i32, (10.0 * scale) as i32);
+            let x = wa.left + (wa.right - wa.left - w) / 2;
+            let y = if bottom { wa.bottom - h - gap } else { wa.top + gap };
+            SetWindowPos(st.overlay_hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if shown.is_none() {
+                ShowWindow(st.overlay_hwnd, SW_SHOWNOACTIVATE);
+            }
+            st.overlay_shown = Some(bottom);
+        }
+    }
+}
+
+unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if msg == WM_PAINT {
+        let mut ps: PaintStruct = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rc = Rect::default();
+        GetClientRect(hwnd, &mut rc);
+        let red = CreateSolidBrush(0x0000_1CE6); // RGB(230, 28, 0) as 0x00BBGGRR
+        FillRect(hdc, &rc, red);
+        DeleteObject(red);
+        let face = wide_z("Segoe UI");
+        let font = CreateFontW(-(rc.bottom - rc.top) * 5 / 10, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let old = SelectObject(hdc, font);
+        SetBkMode(hdc, 1);
+        SetTextColor(hdc, 0x00FF_FFFF);
+        let text = wide_z("\u{25CF}  MIC MUTED");
+        DrawTextW(hdc, text.as_ptr(), -1, &mut rc, 0x1 | 0x4 | 0x20); // centre, vcentre, single line
+        SelectObject(hdc, old);
+        DeleteObject(font);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn create_overlay(hinst: isize) -> isize {
+    let cls = wide_z("AtomicVoiceMuteOverlay");
+    let wc = WndClassW {
+        style: 0,
+        lpfn_wnd_proc: overlay_proc,
+        cb_cls_extra: 0,
+        cb_wnd_extra: 0,
+        h_instance: hinst,
+        h_icon: 0,
+        h_cursor: 0,
+        h_br_background: 0,
+        lpsz_menu_name: std::ptr::null(),
+        lpsz_class_name: cls.as_ptr(),
+    };
+    RegisterClassW(&wc);
+    let title = wide_z("Atomic Voice mute");
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        cls.as_ptr(),
+        title.as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        10,
+        10,
+        0,
+        0,
+        hinst,
+        std::ptr::null_mut(),
+    );
+    if hwnd != 0 {
+        SetLayeredWindowAttributes(hwnd, 0, 235, LWA_ALPHA);
+    }
+    hwnd
+}
+
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_EX_LAYERED: u32 = 0x0008_0000;
+const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+const LWA_ALPHA: u32 = 0x2;
+const HWND_TOPMOST: isize = -1;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const SW_HIDE: i32 = 0;
+const SW_SHOWNOACTIVATE: i32 = 4;
+const SPI_GETWORKAREA: u32 = 0x0030;
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -327,6 +529,27 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     if tb_msg != 0 && msg == tb_msg && !ptr.is_null() {
         let st = &*ptr;
         add_tray_icon(hwnd, st.hicon);
+        return 0;
+    }
+    if msg == WM_HOTKEY && wparam as i32 == HOTKEY_MUTE && !ptr.is_null() {
+        let st = &mut *ptr;
+        let muted = st.params.muted.load(Ordering::Relaxed);
+        st.params.muted.store(!muted, Ordering::Relaxed);
+        let _ = st.cmd_tx.send(TrayCmd::ToggleMute);
+        st.ctx.request_repaint();
+        sync_overlay(st);
+        return 0;
+    }
+    if msg == WM_MUTE_KEY_CHANGED && !ptr.is_null() {
+        let st = &mut *ptr;
+        apply_mute_key(hwnd, &st.mute_cfg);
+        sync_overlay(st);
+        st.ctx.request_repaint();
+        return 0;
+    }
+    if msg == WM_TIMER && wparam == OVERLAY_TIMER && !ptr.is_null() {
+        // Follows mute changes made anywhere (app button, tray menu, shortcut).
+        sync_overlay(&mut *ptr);
         return 0;
     }
     if msg == WM_SHOW_EXISTING && !ptr.is_null() {
@@ -431,7 +654,11 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     } else if msg == WM_DESTROY {
         if !ptr.is_null() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            UnregisterHotKey(hwnd, HOTKEY_MUTE);
             let boxed = Box::from_raw(ptr);
+            if boxed.overlay_hwnd != 0 {
+                DestroyWindow(boxed.overlay_hwnd);
+            }
             if boxed.hicon != 0 {
                 DestroyIcon(boxed.hicon);
             }
@@ -448,6 +675,7 @@ fn run_tray(
     quitting: Arc<AtomicBool>,
     cmd_tx: Sender<TrayCmd>,
     hwnd_slot: Arc<AtomicIsize>,
+    mute_cfg: Arc<MuteKeyConfig>,
 ) {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
@@ -492,9 +720,14 @@ fn run_tray(
             quitting,
             cmd_tx,
             hicon,
+            mute_cfg,
+            overlay_hwnd: create_overlay(hinst),
+            overlay_shown: None,
         });
+        apply_mute_key(hwnd, &state.mute_cfg);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         hwnd_slot.store(hwnd, Ordering::Relaxed);
+        SetTimer(hwnd, OVERLAY_TIMER, 150, std::ptr::null());
 
         let tb_name = wide_z("TaskbarCreated");
         TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(tb_name.as_ptr()), Ordering::Relaxed);
