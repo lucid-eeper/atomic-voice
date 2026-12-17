@@ -8,6 +8,7 @@
     :root {
       --bg: #0b0c0e;
       --surface: #14161a;
+      --recessed: #0e1013;
       --border: #2c313a;
       --ink: #f0ece3;
       --muted: #98958e;
@@ -18,16 +19,18 @@
     body {
       margin: 0;
       min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: radial-gradient(circle at 20% 20%, rgba(255,59,0,0.08), transparent 45%), var(--bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: radial-gradient(circle at 20% 15%, rgba(255,59,0,0.08), transparent 45%), var(--bg);
       color: var(--ink);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      padding: 24px;
+      padding: 36px 20px 56px;
+      gap: 20px;
     }
     .card {
       width: 100%;
-      max-width: 620px;
+      max-width: 760px;
       background: var(--surface);
       border: 1.5px solid var(--border);
       padding: 28px;
@@ -45,6 +48,12 @@
       margin: 0 0 8px 0;
       font-size: 26px;
       letter-spacing: 0.04em;
+    }
+    h2 {
+      margin: 0 0 16px 0;
+      font-size: 15px;
+      letter-spacing: 0.12em;
+      color: var(--ink);
     }
     p {
       color: var(--muted);
@@ -75,6 +84,54 @@
     .meta strong { color: var(--ink); }
     .ok { color: var(--ok); }
     a.link { color: var(--ok); }
+
+    .changelog-list {
+      display: grid;
+      gap: 12px;
+    }
+    .release {
+      background: var(--recessed);
+      border: 1px solid var(--border);
+      padding: 14px 16px;
+    }
+    .release.latest {
+      border-color: var(--accent);
+    }
+    .rel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+      font-size: 13px;
+    }
+    .rel-ver {
+      color: var(--ok);
+      font-weight: 700;
+      letter-spacing: 0.05em;
+    }
+    .rel-badge {
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      padding: 2px 6px;
+      background: var(--accent);
+      color: #0b0c0e;
+      font-weight: 700;
+    }
+    .rel-title {
+      color: var(--ink);
+      font-weight: 700;
+    }
+    .release ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+    .release li strong {
+      color: var(--ink);
+    }
   </style>
 </head>
 <body>
@@ -94,6 +151,124 @@
       </div>
     </div>
   </main>
+
+  <section class="card" aria-label="Changelog">
+    <h2>CHANGELOG</h2>
+    <div class="changelog-list">
+      <article class="release latest">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.10</span>
+          <span class="rel-badge">LATEST</span>
+          <span class="rel-title">Single-Instance Guard</span>
+        </div>
+        <ul>
+          <li>Added a Windows single-instance mutex so two copies of Atomic Voice cannot open at the same time.</li>
+          <li>Launching the app while already running (or hidden in the tray) restores and focuses the existing window.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.9</span>
+          <span class="rel-title">Major Memory &amp; CPU Optimization</span>
+        </div>
+        <ul>
+          <li><strong>Lazy single-model noise suppression:</strong> loads only the active model instead of all 5 neural engines at once, dropping unused models on switch or after ~5s when Denoise is Off.</li>
+          <li><strong>Lazy Speech-to-Text:</strong> Windows speech recognizer &amp; 16 kHz decimation only run when the Studio tab is open and visible.</li>
+          <li><strong>Zero-idle tray &amp; minimized mode:</strong> skips UI layout, graph rendering, and duplicate visualization DSP when hidden, and trims Windows working-set RAM.</li>
+          <li><strong>Faster FFT &amp; stripped binary:</strong> 50 Hz spectrum hop and symbol-stripped release executable.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.8</span>
+          <span class="rel-title">Pro EQ Axes &amp; Live Frequency Scale</span>
+        </div>
+        <ul>
+          <li>Added full logarithmic decade grid lines (20..20k) and a left dB axis (&plusmn;18 dB / &plusmn;12 dB) to the parametric EQ graph.</li>
+          <li>Added a live 48-band <strong>Frequency Activity Strip</strong> with decade scale &amp; peak Hz readout under Gate, Compressor, and De-Esser graphs.</li>
+          <li>Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.6</span>
+          <span class="rel-title">Reliability &amp; Peak Hold Meter</span>
+        </div>
+        <ul>
+          <li>Fixed preset migration and VB-Cable fallback when starting the microphone.</li>
+          <li>Silenced audio output when a Blueprint wire is cut so raw audio cannot leak through.</li>
+          <li>Added <strong>MAX dB</strong> peak hold readout for setting Gate and Compressor thresholds.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.5</span>
+          <span class="rel-title">Gate Scope, Integrated Filters &amp; Safer Presets</span>
+        </div>
+        <ul>
+          <li>Added live Gate waveform scope with Range control and integrated HPF + LPF inside the EQ graph.</li>
+          <li>Added 2-step delete confirmation for presets and fixed WASAPI VB-Cable period/quality for Discord.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.4</span>
+          <span class="rel-title">Generic I/O &amp; Custom Presets</span>
+        </div>
+        <ul>
+          <li>Renamed device nodes to generic <strong>INPUT</strong> / <strong>OUTPUT</strong> (Standard mode default).</li>
+          <li>Added user-creatable, renameable, and deletable custom presets plus themed tooltips.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.3</span>
+          <span class="rel-title">Precision Sliders &amp; Versioned Updates</span>
+        </div>
+        <ul>
+          <li>Click-to-type exact values on sliders, fixed double-click reset, and versioned update chunks.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.2 / v0.2.1</span>
+          <span class="rel-title">Updater UX</span>
+        </div>
+        <ul>
+          <li>Moved <strong>CHECK UPDATES</strong> to the topbar version pill and system tray menu.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.2.0</span>
+          <span class="rel-title">Installer, Cloud Auto-Updater &amp; Persistent Tray</span>
+        </div>
+        <ul>
+          <li>Added Inno Setup Windows installer, Cloudflare Workers chunked auto-updater with SHA-256 verification, and Discord-style persistent system tray.</li>
+        </ul>
+      </article>
+
+      <article class="release">
+        <div class="rel-head">
+          <span class="rel-ver">v0.1.x</span>
+          <span class="rel-title">Core Audio, Blueprint &amp; Studio Foundation</span>
+        </div>
+        <ul>
+          <li>Adaptive PI clock-drift resampler (fixes long-running mic crackling), local RTX AI Voice (RVC CUDA), and Voice Changer character presets.</li>
+          <li>UE5 Blueprint-style zoomable node graph with corridor wires &amp; shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
   <script>
     fetch('/latest.json', { cache: 'no-store' })
       .then(r => r.json())

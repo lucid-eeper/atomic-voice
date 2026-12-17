@@ -1,0 +1,55 @@
+# Atomic Voice — Changelog
+
+## v0.2.10 — Single-Instance Guard
+- Added Windows named mutex (`Local\AtomicVoiceSingleInstanceMutex`) so only one instance of Atomic Voice runs at a time.
+- Launching Atomic Voice while it is already running (or hidden in the system tray) automatically restores and focuses the existing window instead of opening a duplicate.
+
+## v0.2.9 — Major Memory & CPU Optimization
+- **Lazy single-model noise suppression**: loads only the active model (`Fast`, `Best`, or one NVIDIA RTX mode) instead of all 5 neural networks up front; drops the previous model on switch and unloads models after ~5 seconds when Denoise is `Off`.
+- **Lazy Speech-to-Text**: Windows `SpeechRecognitionEngine` only starts when the **Studio** tab is open and visible, and 16 kHz decimation is skipped otherwise.
+- **Zero-idle tray & minimized mode**: skips egui layout, waveform/spectrogram rendering, and duplicate visualization DSP while hidden or minimized, and trims the Windows working set (`SetProcessWorkingSetSize`).
+- **Faster spectrum & smaller binary**: doubled FFT hop to `960` samples (50 Hz update rate) and enabled `strip = "symbols"` in release builds.
+
+## v0.2.8 — Pro EQ Axes & Live Frequency Scale
+- Added full logarithmic decade grid lines (`20..20k`, highlighting `100`, `1k`, `10k`) and a left dB axis (`±18 dB` / `±12 dB`) to the parametric EQ graph.
+- Added a live 48-band **Frequency Activity Strip** with logarithmic decade labels and a `PEAK <freq>` readout under the Gate, Compressor, and De-Esser graphs.
+- Enlarged the default bottom inspector height and made the Gate, Compressor, and EQ graphs scale dynamically with the inspector splitter.
+
+## v0.2.6 — Reliability & Peak Hold Meter
+- Fixed preset migration and VB-Cable fallback when starting the microphone.
+- Silenced audio output when a Blueprint wire is cut so raw unprocessed audio cannot leak through.
+- Added `MAX dB` peak hold readout for dialing in Gate and Compressor thresholds.
+
+## v0.2.5 — Gate Scope, Integrated Filters & Safer Presets
+- Added live Gate waveform scope with Range control.
+- Integrated HPF (high-pass) and LPF (low-pass) filters directly into the EQ graph.
+- Added 2-step delete confirmation on presets to prevent accidental deletion.
+- Fixed WASAPI VB-Cable period/quality handling for cleaner Discord audio.
+
+## v0.2.4 — Generic I/O & Custom Presets
+- Renamed device nodes to generic `INPUT` / `OUTPUT` (Standard mode default).
+- Added user-creatable, renameable, and deletable custom presets.
+- Replaced default OS hover boxes with themed Atomic Voice tooltips.
+
+## v0.2.3 — Precision Sliders & Versioned Updates
+- Added click-to-type exact numeric values on sliders and fixed double-click reset to default.
+- Versioned update chunks on the CDN to prevent stale cache mismatches.
+
+## v0.2.2 / v0.2.1 — Updater UX
+- Moved **CHECK UPDATES** to the topbar version pill and system tray context menu.
+
+## v0.2.0 — Installer, Cloud Auto-Updater & Persistent Tray
+- Added Inno Setup Windows installer (`AtomicVoiceSetup.exe`).
+- Added Cloudflare Workers chunked auto-updater with SHA-256 verification.
+- Added Discord-style persistent Windows system tray icon.
+
+## v0.1.x — Core Audio, Blueprint & Studio Foundation
+- Adaptive PI clock-drift resampler to eliminate long-running mic crackling.
+- Real-time AI Voice (RVC CUDA) conversion and local `voices/` folder loader.
+- Real-time Voice Changer node with character presets.
+- Atomic Hex branding across executable icon, Task Manager, Taskbar, System Tray, and titlebar.
+- UE5 Blueprint-style zoomable/pannable node graph with corridor-routed wires and `Ctrl+Z/C/V/X/D` shortcuts.
+- Native NVIDIA RTX (`RTX`, `RTX+ECHO`, `DE-ECHO`), DeepFilterNet3 (`Fast` / `Best`), RNNoise (`Light`), and neural Keyboard Shield.
+- 12-band parametric EQ with live pre/post-EQ spectrogram and solo auditioning.
+- WASAPI Exclusive VB-Cable output and native Windows ASIO host.
+- Studio audiobook/script reader with live spoken-word highlighting and ACX mastering.
