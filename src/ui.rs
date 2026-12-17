@@ -11,7 +11,7 @@ use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoiceP
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
-use crate::speech::SpeechRecognizer;
+use crate::speech::{SpeechRecognizer, SttState};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
 use std::collections::VecDeque;
@@ -209,6 +209,8 @@ pub struct VoiceApp {
 
     // Audiobook / Script Reader + Live Speech Recognizer
     speech: SpeechRecognizer,
+    /// Last time the speech helper was needed; it is stopped after a short grace period.
+    speech_last_needed: std::time::Instant,
     reader_doc: ReaderDoc,
     reader_follower: VoiceFollower,
     reader_edit_mode: bool,
@@ -352,6 +354,7 @@ impl VoiceApp {
             tray_was_fullscreen: false,
             hidden_to_tray: false,
             speech,
+            speech_last_needed: std::time::Instant::now(),
             reader_doc,
             reader_follower,
             reader_edit_mode: false,
@@ -487,9 +490,14 @@ impl VoiceApp {
 
     fn poll_hotplug_devices(&mut self) {
         if let Some(rx) = &self.dev_poll_rx {
-            if let Ok((inputs, outputs, asio)) = rx.try_recv() {
-                self.dev_poll_rx = None;
-                self.apply_device_list(inputs, outputs, asio, true);
+            match rx.try_recv() {
+                Ok((inputs, outputs, asio)) => {
+                    self.dev_poll_rx = None;
+                    self.apply_device_list(inputs, outputs, asio, true);
+                }
+                // The poll found no devices and sent nothing: clear it so polling continues.
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.dev_poll_rx = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
             }
         }
         if self.dev_poll_rx.is_none() && self.last_dev_poll.elapsed() >= Duration::from_secs(2) {
@@ -1499,9 +1507,23 @@ impl eframe::App for VoiceApp {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let ui_active = !self.hidden_to_tray && !minimized;
         self.params.ui_visible.store(ui_active, Ordering::Relaxed);
-        self.params.stt_active.store(ui_active && self.page == AppPage::Audiobook, Ordering::Relaxed);
-        if ui_active && self.page == AppPage::Audiobook {
+        // Speech helper lifecycle: run it only while Follow can actually use it, feed it only
+        // while unmuted, and stop it (freeing its process) when the window is hidden or after
+        // a short grace period away from Audiobook / with Follow off / with the engine stopped.
+        let engine_running = matches!(self.state, EngineState::Running { .. });
+        let speech_needed =
+            ui_active && self.page == AppPage::Audiobook && self.s.reader_follow_voice && engine_running;
+        self.params
+            .stt_active
+            .store(speech_needed && !self.s.muted, Ordering::Relaxed);
+        if speech_needed {
+            self.speech_last_needed = std::time::Instant::now();
             self.speech.ensure_started();
+        } else if !ui_active
+            || !self.s.reader_follow_voice
+            || self.speech_last_needed.elapsed() >= Duration::from_secs(10)
+        {
+            self.speech.stop();
         }
         if !ui_active {
             self.poll_engine();
@@ -4890,17 +4912,35 @@ impl VoiceApp {
             ui.spacing_mut().item_spacing.x = 5.0;
             let locked = self.reader_follower.match_flash > 0.0;
             let spk = self.reader_follower.speaking && self.s.reader_follow_voice;
-            let (st_lbl, st_bg, st_fg) = if locked {
-                ("WORD LOCK", pal.ok, Color32::WHITE)
+            let engine_running = matches!(self.state, EngineState::Running { .. });
+            let stt = self.speech.state();
+            let (st_lbl, st_bg, st_fg, st_tip) = if !self.s.reader_follow_voice {
+                ("FOLLOW OFF", pal.surface, pal.muted, "Turn on FOLLOW to track your reading by voice.")
+            } else if !engine_running {
+                ("ENGINE OFF", pal.amber, Color32::WHITE, "The audio engine is stopped. Click to start it.")
+            } else if stt == SttState::Unavailable {
+                ("NO RECOGNIZER", pal.accent, Color32::WHITE, "Windows has no English speech recognizer installed, so FOLLOW cannot hear you.")
+            } else if stt == SttState::Failed {
+                ("STT FAILED", pal.accent, Color32::WHITE, "The speech helper stopped 3 times in a row. Toggle FOLLOW off and on to retry.")
+            } else if stt == SttState::Starting || stt == SttState::Off {
+                ("STARTING", pal.amber, Color32::WHITE, "Starting the speech recognizer…")
+            } else if self.s.muted {
+                ("MUTED", pal.surface, pal.muted, "Output is muted, so FOLLOW is paused.")
+            } else if locked {
+                ("WORD LOCK", pal.ok, Color32::WHITE, "Your speech matched the highlighted word.")
             } else if spk {
-                ("LISTENING", pal.accent, Color32::WHITE)
+                ("LISTENING", pal.accent, Color32::WHITE, "Hearing speech; waiting for a word on the page.")
             } else {
-                ("READY", pal.surface, pal.muted)
+                ("READY", pal.surface, pal.muted, "Recognizer ready. Start reading.")
             };
-            let (sr, _) = ui.allocate_exact_size(egui::vec2(94.0, 24.0), egui::Sense::hover());
+            let (sr, st_resp) = ui.allocate_exact_size(egui::vec2(94.0, 24.0), egui::Sense::click());
+            let st_resp = st_resp.on_hover_text(st_tip);
+            if st_resp.clicked() && !engine_running && self.s.reader_follow_voice && self.devices_ready() {
+                self.start();
+            }
             let sr = snap_rect(sr);
             ui.painter().rect_filled(sr, 0.0, st_bg);
-            ui.painter().rect_stroke(sr, 0.0, Stroke::new(1.5, if locked || spk { st_bg } else { pal.border }), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(sr, 0.0, Stroke::new(1.5, if st_bg != pal.surface { st_bg } else { pal.border }), egui::StrokeKind::Inside);
             ui.painter().circle_filled(Pos2::new(sr.left() + 10.0, sr.center().y), 3.0, st_fg);
             let st_r = Rect::from_min_max(Pos2::new(sr.left() + 15.0, sr.top()), Pos2::new(sr.right() - 2.0, sr.bottom()));
             paint_fitted_text(ui.painter(), st_r, egui::Align2::LEFT_CENTER, st_lbl, 9.5, 7.0, st_fg);

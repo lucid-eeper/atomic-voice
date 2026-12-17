@@ -9,7 +9,7 @@ Atomic Voice is designed to run **100% locally** on your Windows PC.
 
 ## Network Requests
 - **Update Check (Optional):** By default, Atomic Voice checks `https://voice.lucideeper.com/latest.json` on startup (and when you click **CHECK UPDATES**) using a standard HTTPS `GET` request to read the latest version number, SHA-256 hash, and release notes. No device IDs, user accounts, or telemetry are sent.
-- **Opt-Out:** You can disable automatic startup update checks at any time by turning off **`AUTO-UPD`** inside the **`OUTPUT`** node in the **`01 // PATCH`** tab.
+- **Opt-Out:** You can disable automatic startup update checks at any time by turning off **`AUTO-UPD`** inside the **`OUTPUT`** node in the **`01 // CHAIN`** tab.
 
 ## Local Settings
 - Settings and custom presets are stored locally on your machine in the standard `eframe` application data directory.
