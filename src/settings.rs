@@ -132,6 +132,8 @@ pub struct Settings {
     pub output_device: String,
     pub cable_exclusive: bool,
     pub monitor_device: String,
+    /// Backup monitor devices, in order, used when the one above is missing.
+    pub monitor_backups: Vec<String>,
     /// ASIO driver used when input_mode is Asio (e.g. "Focusrite USB ASIO").
     pub asio_device: String,
     /// ASIO buffer in samples; 0 = whatever the driver's control panel is set to.
@@ -158,9 +160,11 @@ pub struct Settings {
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
     pub mute_key_mods: u32,
     pub mute_key_vk: u32,
-    /// Show the red MIC MUTED overlay while muted, at the top (or bottom) of the main screen.
+    /// Show the red MIC MUTED overlay while muted; where the user put it (screen px, None =
+    /// top centre) and its size in percent.
     pub mute_overlay: bool,
-    pub mute_overlay_bottom: bool,
+    pub mute_overlay_pos: Option<[i32; 2]>,
+    pub mute_overlay_scale: u32,
     pub preset: String,
 
     pub bypass: bool,
@@ -268,6 +272,7 @@ impl Settings {
             output_device: String::new(),
             cable_exclusive: cfg!(windows),
             monitor_device: String::new(),
+            monitor_backups: Vec::new(),
             asio_device: String::new(),
             asio_buffer: 0,
             rec_dir: String::new(),
@@ -285,7 +290,8 @@ impl Settings {
             mute_key_mods: 0,
             mute_key_vk: 0,
             mute_overlay: true,
-            mute_overlay_bottom: false,
+            mute_overlay_pos: None,
+            mute_overlay_scale: 100,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),

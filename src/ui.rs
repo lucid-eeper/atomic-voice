@@ -228,6 +228,11 @@ pub struct VoiceApp {
     model_msg: Option<(String, bool)>,
     /// The ☰ menu is waiting for the next key press to become the mute shortcut.
     capturing_mute_key: bool,
+    /// A monitor device that failed while in use: skipped (so a backup is used) until it
+    /// leaves the device list or 30 s pass.
+    monitor_skip: Option<(String, std::time::Instant, bool)>,
+    /// The MUTED overlay is shown so the user can drag it and scroll to resize it.
+    adjusting_overlay: bool,
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
@@ -405,6 +410,8 @@ impl VoiceApp {
             model_pending_use: None,
             model_msg: None,
             capturing_mute_key: false,
+            monitor_skip: None,
+            adjusting_overlay: false,
             last_take: None,
             master_rx: None,
             master_result: None,
@@ -542,7 +549,81 @@ impl VoiceApp {
     /// Hand the mute shortcut and overlay settings to the tray thread, which owns them.
     fn apply_mute_key(&mut self) {
         #[cfg(windows)]
-        self.tray.set_mute_key(self.s.mute_key_mods, self.s.mute_key_vk, self.s.mute_overlay, self.s.mute_overlay_bottom);
+        self.tray.set_mute_key(
+            self.s.mute_key_mods,
+            self.s.mute_key_vk,
+            self.s.mute_overlay,
+            self.s.mute_overlay_pos,
+            self.s.mute_overlay_scale,
+            self.adjusting_overlay,
+        );
+    }
+
+    /// Backup monitors in priority order, and which monitor is in use right now.
+    fn monitor_backups_ui(&mut self, ui: &mut egui::Ui, pal: Palette, outputs: &[String]) {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("BACKUP MONITORS · USED IN THIS ORDER IF THE MONITOR ABOVE IS UNPLUGGED")
+                .monospace()
+                .size(9.5)
+                .color(pal.muted),
+        );
+        let mut action: Option<(usize, bool)> = None; // (index, true = move up / false = remove)
+        for (i, name) in self.s.monitor_backups.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let present = self.outputs.contains(name);
+                ui.label(
+                    RichText::new(format!("{}. {}{}", i + 2, name, if present { "" } else { "  (unplugged)" }))
+                        .monospace()
+                        .size(10.5)
+                        .color(if present { pal.ink } else { pal.muted }),
+                );
+                if i > 0 && ink_button_w(ui, pal, "UP", false, true, 40.0, 20.0) {
+                    action = Some((i, true));
+                }
+                if ink_button_w(ui, pal, "REMOVE", false, true, 66.0, 20.0) {
+                    action = Some((i, false));
+                }
+            });
+        }
+        match action {
+            Some((i, true)) => self.s.monitor_backups.swap(i, i - 1),
+            Some((i, false)) => {
+                self.s.monitor_backups.remove(i);
+            }
+            None => {}
+        }
+        let addable: Vec<String> = outputs
+            .iter()
+            .filter(|o| **o != self.s.monitor_device && !self.s.monitor_backups.contains(o))
+            .cloned()
+            .collect();
+        let mut pick = String::new();
+        combo(ui, "p_mon_backup", "+ BACKUP", &mut pick, &addable, false);
+        if !pick.is_empty() {
+            self.s.monitor_backups.push(pick);
+        }
+        let active = self.active_monitor();
+        let (txt, col) = if active.is_empty() {
+            ("NO MONITOR CONNECTED · your mic and virtual mic keep working".to_string(), pal.amber)
+        } else if active != self.s.monitor_device {
+            (format!("USING BACKUP: {active}"), pal.amber)
+        } else {
+            (format!("USING: {active}"), pal.ok)
+        };
+        ui.label(RichText::new(txt).monospace().size(10.0).color(col));
+        ui.add_space(2.0);
+    }
+
+    /// Keep where the user dragged the overlay and how big they made it.
+    fn finish_overlay_adjust(&mut self) {
+        #[cfg(windows)]
+        {
+            let (pos, scale) = self.tray.overlay_geometry();
+            self.s.mute_overlay_pos = pos;
+            self.s.mute_overlay_scale = scale;
+        }
+        self.adjusting_overlay = false;
     }
 
     /// Point Voice Follow at the chosen downloaded model, or Windows speech when none is
@@ -796,20 +877,33 @@ impl VoiceApp {
                         ui.label(RichText::new("RED MUTED OVERLAY ON SCREEN").monospace().size(9.5).color(pal.muted));
                         ui.horizontal(|ui| {
                             let mut changed = false;
-                            for (on, bottom, lbl) in [(false, false, "OFF"), (true, false, "TOP"), (true, true, "BOTTOM")] {
-                                let sel = self.s.mute_overlay == on && (!on || self.s.mute_overlay_bottom == bottom);
-                                if ink_button_w(ui, pal, lbl, sel, true, (w - 28.0) / 3.0, 24.0) {
+                            for (on, lbl) in [(false, "OFF"), (true, "ON")] {
+                                if ink_button_w(ui, pal, lbl, self.s.mute_overlay == on, true, 56.0, 24.0) {
                                     self.s.mute_overlay = on;
-                                    if on {
-                                        self.s.mute_overlay_bottom = bottom;
-                                    }
                                     changed = true;
                                 }
+                            }
+                            let lbl = if self.adjusting_overlay { "DONE" } else { "MOVE / RESIZE" };
+                            if ink_button_w(ui, pal, lbl, self.adjusting_overlay, true, w - 20.0 - 120.0, 24.0) {
+                                if self.adjusting_overlay {
+                                    self.finish_overlay_adjust();
+                                } else {
+                                    self.adjusting_overlay = true;
+                                }
+                                changed = true;
                             }
                             if changed {
                                 self.apply_mute_key();
                             }
                         });
+                        if self.adjusting_overlay {
+                            ui.label(RichText::new("Drag the red bar anywhere. Scroll on it to resize. Then press DONE.").monospace().size(9.5).color(pal.muted));
+                            if ink_button_w(ui, pal, "RESET POSITION & SIZE", false, true, w - 20.0, 22.0) {
+                                self.s.mute_overlay_pos = None;
+                                self.s.mute_overlay_scale = 100;
+                                self.apply_mute_key();
+                            }
+                        }
                         ui.add_space(2.0);
                         if ink_button_w(ui, pal, "WORKSPACES...", false, true, w - 20.0, 26.0) {
                             self.page = AppPage::Workspaces;
@@ -825,6 +919,10 @@ impl VoiceApp {
         if clicked_outside || (!self.capturing_mute_key && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.menu_open = false;
             self.capturing_mute_key = false;
+            if self.adjusting_overlay {
+                self.finish_overlay_adjust();
+                self.apply_mute_key();
+            }
         }
     }
 
@@ -1064,10 +1162,15 @@ impl VoiceApp {
                 self.s.output_device = n;
             }
         }
-        if !preserve_missing && !self.s.monitor_device.is_empty() && !self.outputs.contains(&self.s.monitor_device) {
-            self.s.monitor_device.clear();
+        // The chosen monitor and its backups are kept even while unplugged; `active_monitor`
+        // picks the first one that is present. A failed device stops being skipped once it
+        // has left the device list (it was unplugged and can come back).
+        if let Some((name, _, gone)) = &mut self.monitor_skip {
+            if !self.outputs.contains(name) {
+                *gone = true;
+            }
         }
-        if self.s.monitor_device.is_empty() {
+        if self.s.monitor_device.is_empty() && self.s.monitor_backups.is_empty() {
             if let Some(n) = devices::guess(&self.outputs, devices::SCARLETT_HINT)
                 .or_else(|| {
                     self.outputs
@@ -1140,9 +1243,26 @@ impl VoiceApp {
             self.mic_name(),
             self.s.asio_buffer,
             self.s.output_device.clone(),
-            self.s.monitor_device.clone(),
+            self.active_monitor(),
             self.s.input_mode,
         )
+    }
+
+    /// The monitor to use: the chosen one, else the first backup that is plugged in.
+    /// Empty when none is available (the mic keeps working; the app shows NO MONITOR).
+    fn active_monitor(&self) -> String {
+        let skip = self.monitor_skip.as_ref().and_then(|(n, t, gone)| {
+            if *gone && self.outputs.contains(n) || t.elapsed() >= Duration::from_secs(30) {
+                None
+            } else {
+                Some(n.as_str())
+            }
+        });
+        std::iter::once(&self.s.monitor_device)
+            .chain(self.s.monitor_backups.iter())
+            .find(|d| !d.is_empty() && **d != self.s.output_device && self.outputs.contains(d) && Some(d.as_str()) != skip)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn start(&mut self) {
@@ -1155,11 +1275,7 @@ impl VoiceApp {
             input: self.mic_name(),
             input_channel: self.s.input_channel,
             cable: self.s.output_device.clone(),
-            monitor: if self.s.monitor_device.is_empty() {
-                None
-            } else {
-                Some(self.s.monitor_device.clone())
-            },
+            monitor: Some(self.active_monitor()).filter(|m| !m.is_empty()),
             buffer: if self.s.input_mode == InputMode::Asio && self.s.asio_buffer > 0 {
                 Some(self.s.asio_buffer)
             } else {
@@ -1280,6 +1396,14 @@ impl VoiceApp {
                     }
                     Err(e) => EngineState::Failed(e),
                 };
+            }
+        }
+
+        // The monitor failed while running: skip that device so a backup takes over (the
+        // live-restart check sees the new choice). With no backup the mic just keeps going.
+        if let EngineState::Running { stats, devices, .. } = &self.state {
+            if stats.monitor_lost.swap(false, Ordering::Relaxed) && !devices.3.is_empty() {
+                self.monitor_skip = Some((devices.3.clone(), std::time::Instant::now(), false));
             }
         }
 
@@ -2731,10 +2855,10 @@ impl eframe::App for VoiceApp {
                     ink_toggle_w(ui, pal, "MUTE", &mut self.s.muted, 60.0, 24.0);
                     if ink_toggle_w(ui, pal, "HEAR", &mut self.s.monitor_on, 60.0, 24.0)
                         && self.s.monitor_on
-                        && self.s.monitor_device.is_empty()
+                        && self.active_monitor().is_empty()
                     {
                         self.refresh_devices();
-                        if !self.s.monitor_device.is_empty() && matches!(self.state, EngineState::Running { .. }) {
+                        if !self.active_monitor().is_empty() && matches!(self.state, EngineState::Running { .. }) {
                             self.start();
                         }
                     }
@@ -2756,7 +2880,18 @@ impl eframe::App for VoiceApp {
                                 let tip = format!(
                                     "IN: {in_ms:.1}ms + NS: {ns_ms:.0}ms + BUF: {fill_ms:.1}ms + OUT: {cable_ms:.1}ms = {delay:.0}ms\nTip: Use DENOISE FAST (20ms) + ASIO 64-buf for lowest latency"
                                 );
-                                (format!("CH{} · {:>2.0}ms · {}gl", self.s.input_channel, delay, glitches), pal.muted, false, Some(tip))
+                                let no_mon = self.s.monitor_on
+                                    && matches!(&self.state, EngineState::Running { devices, .. } if devices.3.is_empty());
+                                if no_mon {
+                                    (
+                                        "NO MONITOR".to_string(),
+                                        pal.amber,
+                                        false,
+                                        Some("No monitor device is connected, so you can't hear yourself. Your mic and virtual mic keep working.\nPlug one in, or add backups under OUTPUT → MONITOR.".to_string()),
+                                    )
+                                } else {
+                                    (format!("CH{} · {:>2.0}ms · {}gl", self.s.input_channel, delay, glitches), pal.muted, false, Some(tip))
+                                }
                             }
                         }
                         EngineState::Starting { .. } => ("LOADING…".to_string(), pal.amber, false, None),
@@ -4650,8 +4785,9 @@ impl VoiceApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
-                    combo(ui, "p_mon", "PHONES", &mut self.s.monitor_device, &outputs, true);
+                    combo(ui, "p_mon", "MONITOR", &mut self.s.monitor_device, &outputs, true);
                 });
+                self.monitor_backups_ui(ui, pal, &outputs);
                 ui.add_space(4.0);
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 ui.horizontal(|ui| {
@@ -4671,7 +4807,7 @@ impl VoiceApp {
                     );
                     ink_toggle(ui, pal, "AUTO-LIVE", &mut self.s.start_on_launch);
                     if cfg!(windows) {
-                        if ink_toggle(ui, pal, "EXCL OUT", &mut self.s.cable_exclusive)
+                        if ink_toggle(ui, pal, "EXCLUSIVE OUT", &mut self.s.cable_exclusive)
                             && matches!(self.state, EngineState::Running { .. })
                         {
                             self.start();
@@ -4679,13 +4815,13 @@ impl VoiceApp {
                     }
                     if cfg!(windows) {
                         let before = self.start_with_windows;
-                        if ink_toggle(ui, pal, "WIN START", &mut self.start_with_windows)
+                        if ink_toggle(ui, pal, "START WITH WINDOWS", &mut self.start_with_windows)
                             && crate::startup::set_enabled(self.start_with_windows).is_err()
                         {
                             self.start_with_windows = before;
                         }
                     }
-                    ink_toggle(ui, pal, "AUTO-UPD", &mut self.s.auto_check_updates);
+                    ink_toggle(ui, pal, "AUTO-UPDATE", &mut self.s.auto_check_updates);
                     if let EngineState::Running { info, .. } = &self.state {
                         let out_mode = if info.cable_config.starts_with("exclusive") { "EXCLUSIVE" } else { "SHARED" };
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));

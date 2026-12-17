@@ -88,6 +88,9 @@ pub struct Stats {
     pub spec_pre: [AtomicF32; SPECTRUM_BINS],
     pub spec_post: [AtomicF32; SPECTRUM_BINS],
     pub stream_error: std::sync::Mutex<Option<String>>,
+    /// The headphone monitor could not be opened or its device went away. The mic chain
+    /// and virtual mic keep running; the app shows NO MONITOR and switches to a backup.
+    pub monitor_lost: AtomicBool,
 }
 
 impl Default for Stats {
@@ -123,6 +126,7 @@ impl Default for Stats {
             spec_pre: std::array::from_fn(|_| AtomicF32::zero()),
             spec_post: std::array::from_fn(|_| AtomicF32::zero()),
             stream_error: std::sync::Mutex::new(None),
+            monitor_lost: AtomicBool::new(false),
         }
     }
 }
@@ -235,12 +239,23 @@ impl Engine {
         let cable_sup = devices::pick_config(&cable_dev, false)?;
         let cable_cfg = devices::stream_config(&cable_sup, None);
 
+        // A monitor that cannot be opened must not stop the mic: carry on without it.
+        let mut monitor_open_failed = false;
         let mon = match &cfg.monitor {
             Some(name) => {
-                let d = devices::find(&out_host, name, false)?;
-                let s = devices::pick_config(&d, false)?;
-                let c = devices::stream_config(&s, None);
-                Some((d, s, c))
+                let opened = devices::find(&out_host, name, false).and_then(|d| {
+                    let s = devices::pick_config(&d, false)?;
+                    let c = devices::stream_config(&s, None);
+                    Ok((d, s, c))
+                });
+                match opened {
+                    Ok(m) => Some(m),
+                    Err(e) => {
+                        eprintln!("[monitor] {name}: {e}; running without a monitor");
+                        monitor_open_failed = true;
+                        None
+                    }
+                }
             }
             None => None,
         };
@@ -339,13 +354,25 @@ impl Engine {
             streams.push(cable_stream);
         }
 
+        if monitor_open_failed {
+            stats.monitor_lost.store(true, Ordering::Relaxed);
+        }
         let mon_tx = if let Some((d, s, c)) = &mon {
             let target = (cfg.monitor_target_ms.max(0.0) * sr / 1000.0) as usize;
-            let st = with_sample_type!(s.sample_format(), T => build_monitor_output::<T>(
+            let built = with_sample_type!(s.sample_format(), T => build_monitor_output::<T>(
                 d, c, mon_direct_rx, mon_proc_rx, target, params.clone(), stats.clone(),
-            )?);
-            streams.push(st);
-            Some(mon_direct_tx)
+            ));
+            match built {
+                Ok(st) => {
+                    streams.push(st);
+                    Some(mon_direct_tx)
+                }
+                Err(e) => {
+                    eprintln!("[monitor] could not start: {e}; running without a monitor");
+                    stats.monitor_lost.store(true, Ordering::Relaxed);
+                    None
+                }
+            }
         } else {
             None
         };
@@ -661,10 +688,9 @@ where
             }
         },
         move |e| {
+            // Only the monitor is affected: keep the mic and virtual mic running.
             eprintln!("[monitor] stream error: {e}");
-            if let Ok(mut guard) = err_stats.stream_error.lock() {
-                *guard = Some(format!("monitor stream error: {e}"));
-            }
+            err_stats.monitor_lost.store(true, Ordering::Relaxed);
         },
         None,
     )?;

@@ -5,7 +5,7 @@ use crate::params::Params;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -27,14 +27,34 @@ pub struct SystemTray {
 
 /// Global mute shortcut and the on-screen MUTED overlay, shared with the tray thread.
 /// `vk == 0` means no shortcut.
-#[derive(Default)]
 pub struct MuteKeyConfig {
     pub mods: AtomicU32,
     pub vk: AtomicU32,
     pub overlay: AtomicBool,
-    pub overlay_bottom: AtomicBool,
+    /// Overlay top-left in screen pixels; `i32::MIN` = default (top centre of the main screen).
+    pub overlay_x: AtomicI32,
+    pub overlay_y: AtomicI32,
+    /// Overlay size in percent of the default (40..=300).
+    pub overlay_scale: AtomicU32,
+    /// While true the overlay is shown, can be dragged, and the mouse wheel resizes it.
+    pub adjusting: AtomicBool,
     /// False when Windows refused the shortcut (another app already uses it).
     pub registered: AtomicBool,
+}
+
+impl Default for MuteKeyConfig {
+    fn default() -> Self {
+        MuteKeyConfig {
+            mods: AtomicU32::new(0),
+            vk: AtomicU32::new(0),
+            overlay: AtomicBool::new(true),
+            overlay_x: AtomicI32::new(i32::MIN),
+            overlay_y: AtomicI32::new(i32::MIN),
+            overlay_scale: AtomicU32::new(100),
+            adjusting: AtomicBool::new(false),
+            registered: AtomicBool::new(true),
+        }
+    }
 }
 
 /// RegisterHotKey modifier bits.
@@ -63,12 +83,16 @@ impl SystemTray {
     }
 
     /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
-    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, overlay_bottom: bool) {
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool) {
         let c = &self.mute_cfg;
         c.mods.store(mods, Ordering::Relaxed);
         c.vk.store(vk, Ordering::Relaxed);
         c.overlay.store(overlay, Ordering::Relaxed);
-        c.overlay_bottom.store(overlay_bottom, Ordering::Relaxed);
+        let [x, y] = pos.unwrap_or([i32::MIN, i32::MIN]);
+        c.overlay_x.store(x, Ordering::Relaxed);
+        c.overlay_y.store(y, Ordering::Relaxed);
+        c.overlay_scale.store(scale.clamp(40, 300), Ordering::Relaxed);
+        c.adjusting.store(adjusting, Ordering::Relaxed);
         let hwnd = self.tray_hwnd.load(Ordering::Relaxed);
         if hwnd != 0 {
             unsafe {
@@ -77,6 +101,14 @@ impl SystemTray {
         } else {
             c.registered.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Where the user dragged the overlay and how big they made it.
+    pub fn overlay_geometry(&self) -> (Option<[i32; 2]>, u32) {
+        let c = &self.mute_cfg;
+        let (x, y) = (c.overlay_x.load(Ordering::Relaxed), c.overlay_y.load(Ordering::Relaxed));
+        let pos = if x == i32::MIN { None } else { Some([x, y]) };
+        (pos, c.overlay_scale.load(Ordering::Relaxed))
     }
 
     /// False when Windows would not give us the chosen shortcut.
@@ -277,6 +309,9 @@ extern "system" {
     fn FillRect(hdc: isize, rc: *const Rect, brush: isize) -> i32;
     fn DrawTextW(hdc: isize, text: *const u16, len: i32, rc: *mut Rect, format: u32) -> i32;
     fn GetClientRect(h_wnd: isize, rc: *mut Rect) -> i32;
+    fn GetWindowRect(h_wnd: isize, rc: *mut Rect) -> i32;
+    fn InvalidateRect(h_wnd: isize, rc: *const Rect, erase: i32) -> i32;
+    fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
 }
 
 #[repr(C)]
@@ -334,7 +369,8 @@ struct TrayState {
     hicon: isize,
     mute_cfg: Arc<MuteKeyConfig>,
     overlay_hwnd: isize,
-    overlay_shown: Option<bool>, // Some(bottom) while visible
+    /// Last applied (x, y, w, h, adjusting) while visible.
+    overlay_shown: Option<(i32, i32, i32, i32, bool)>,
 }
 
 /// Register (or clear) the global mute shortcut on the tray window's thread.
@@ -345,37 +381,64 @@ unsafe fn apply_mute_key(hwnd: isize, cfg: &MuteKeyConfig) {
     cfg.registered.store(ok, Ordering::Relaxed);
 }
 
-/// Show the MUTED overlay while the mic is muted and the overlay is enabled; hide it otherwise.
-/// Click-through, never takes focus, small, centred at the top (or bottom) of the main screen.
+/// Show the MUTED overlay while the mic is muted and the overlay is enabled (or while the
+/// user is placing it); hide it otherwise. Normally click-through and never takes focus.
 unsafe fn sync_overlay(st: &mut TrayState) {
     if st.overlay_hwnd == 0 {
         return;
     }
-    let want = st.mute_cfg.overlay.load(Ordering::Relaxed) && st.params.muted.load(Ordering::Relaxed);
-    let bottom = st.mute_cfg.overlay_bottom.load(Ordering::Relaxed);
-    match (want, st.overlay_shown) {
-        (false, None) => {}
-        (false, Some(_)) => {
+    let c = &st.mute_cfg;
+    let adjusting = c.adjusting.load(Ordering::Relaxed);
+    let want = adjusting || (c.overlay.load(Ordering::Relaxed) && st.params.muted.load(Ordering::Relaxed));
+    if !want {
+        if st.overlay_shown.take().is_some() {
             ShowWindow(st.overlay_hwnd, SW_HIDE);
-            st.overlay_shown = None;
         }
-        (true, shown) => {
-            let mut wa = Rect::default();
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut Rect as *mut c_void, 0);
-            let scale = GetDpiForSystem().max(96) as f32 / 96.0;
-            let (w, h, gap) = ((178.0 * scale) as i32, (34.0 * scale) as i32, (10.0 * scale) as i32);
-            let x = wa.left + (wa.right - wa.left - w) / 2;
-            let y = if bottom { wa.bottom - h - gap } else { wa.top + gap };
-            SetWindowPos(st.overlay_hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            if shown.is_none() {
-                ShowWindow(st.overlay_hwnd, SW_SHOWNOACTIVATE);
-            }
-            st.overlay_shown = Some(bottom);
-        }
+        return;
     }
+    let mut wa = Rect::default();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut Rect as *mut c_void, 0);
+    let scale = GetDpiForSystem().max(96) as f32 / 96.0 * c.overlay_scale.load(Ordering::Relaxed) as f32 / 100.0;
+    let (w, h) = ((178.0 * scale) as i32, (34.0 * scale) as i32);
+    let (mut x, mut y) = (c.overlay_x.load(Ordering::Relaxed), c.overlay_y.load(Ordering::Relaxed));
+    // Default spot, or the saved one is no longer on any screen.
+    if x == i32::MIN || MonitorFromPoint(Point { x: x + w / 2, y: y + h / 2 }, 0) == 0 {
+        x = wa.left + (wa.right - wa.left - w) / 2;
+        y = wa.top + (10.0 * scale) as i32;
+    }
+    let now = (x, y, w, h, adjusting);
+    if st.overlay_shown == Some(now) {
+        return;
+    }
+    let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if adjusting { 0 } else { WS_EX_TRANSPARENT };
+    SetWindowLongPtrW(st.overlay_hwnd, GWL_EXSTYLE, ex as isize);
+    SetWindowPos(st.overlay_hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    InvalidateRect(st.overlay_hwnd, std::ptr::null(), 1);
+    if st.overlay_shown.is_none() {
+        ShowWindow(st.overlay_hwnd, SW_SHOWNOACTIVATE);
+    }
+    st.overlay_shown = Some(now);
 }
 
 unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    let cfg = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const MuteKeyConfig;
+    if msg == WM_NCHITTEST {
+        return HTCAPTION; // only reached while adjusting (otherwise the window is click-through)
+    }
+    if msg == WM_MOVE && !cfg.is_null() && (*cfg).adjusting.load(Ordering::Relaxed) {
+        let mut r = Rect::default();
+        GetWindowRect(hwnd, &mut r);
+        (*cfg).overlay_x.store(r.left, Ordering::Relaxed);
+        (*cfg).overlay_y.store(r.top, Ordering::Relaxed);
+        return 0;
+    }
+    if msg == WM_MOUSEWHEEL && !cfg.is_null() {
+        let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+        let cur = (*cfg).overlay_scale.load(Ordering::Relaxed) as i32;
+        let next = (cur + if delta > 0 { 10 } else { -10 }).clamp(40, 300);
+        (*cfg).overlay_scale.store(next as u32, Ordering::Relaxed);
+        return 0; // the tray timer resizes it within 150 ms
+    }
     if msg == WM_PAINT {
         let mut ps: PaintStruct = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -389,7 +452,8 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, 1);
         SetTextColor(hdc, 0x00FF_FFFF);
-        let text = wide_z("\u{25CF}  MIC MUTED");
+        let adjusting = !cfg.is_null() && (*cfg).adjusting.load(Ordering::Relaxed);
+        let text = wide_z(if adjusting { "DRAG · SCROLL TO RESIZE" } else { "\u{25CF}  MIC MUTED" });
         DrawTextW(hdc, text.as_ptr(), -1, &mut rc, 0x1 | 0x4 | 0x20); // centre, vcentre, single line
         SelectObject(hdc, old);
         DeleteObject(font);
@@ -399,7 +463,7 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-unsafe fn create_overlay(hinst: isize) -> isize {
+unsafe fn create_overlay(hinst: isize, cfg: *const MuteKeyConfig) -> isize {
     let cls = wide_z("AtomicVoiceMuteOverlay");
     let wc = WndClassW {
         style: 0,
@@ -431,6 +495,7 @@ unsafe fn create_overlay(hinst: isize) -> isize {
     );
     if hwnd != 0 {
         SetLayeredWindowAttributes(hwnd, 0, 235, LWA_ALPHA);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cfg as isize);
     }
     hwnd
 }
@@ -448,6 +513,12 @@ const SWP_SHOWWINDOW: u32 = 0x0040;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SPI_GETWORKAREA: u32 = 0x0030;
+const GWL_EXSTYLE: i32 = -20;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const WM_NCHITTEST: u32 = 0x0084;
+const WM_MOVE: u32 = 0x0003;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const HTCAPTION: isize = 2;
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -720,8 +791,8 @@ fn run_tray(
             quitting,
             cmd_tx,
             hicon,
+            overlay_hwnd: create_overlay(hinst, Arc::as_ptr(&mute_cfg)),
             mute_cfg,
-            overlay_hwnd: create_overlay(hinst),
             overlay_shown: None,
         });
         apply_mute_key(hwnd, &state.mute_cfg);
