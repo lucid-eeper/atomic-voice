@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.11 — Responsive Inspector & Presets Layout
+- Enforced hard pane width bounds and clipping on both sides of the inspector/presets vertical splitter so widgets never bleed across.
+- Switched the EQ header toolbar and Presets action row (`SAVE`, `REN`, `DEL`, `DEFAULTS`) to wrap cleanly at any splitter width.
+- Widened HPF and LPF scrub bars so values like `16.0k` never clip inside the bar.
+
 ## v0.2.10 — Single-Instance Guard
 - Added Windows named mutex (`Local\AtomicVoiceSingleInstanceMutex`) so only one instance of Atomic Voice runs at a time.
 - Launching Atomic Voice while it is already running (or hidden in the system tray) automatically restores and focuses the existing window instead of opening a duplicate.

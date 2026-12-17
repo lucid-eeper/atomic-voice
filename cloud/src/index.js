@@ -2,8 +2,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname === "/latest.json") {
-      const assetReq = new Request(new URL("/latest.json", url.origin), request);
+    if (url.pathname === "/latest.json" || url.pathname === "/changelog.json") {
+      const assetReq = new Request(new URL(url.pathname, url.origin), request);
       const res = await env.ASSETS.fetch(assetReq);
       const headers = new Headers(res.headers);
       headers.set("Content-Type", "application/json; charset=utf-8");

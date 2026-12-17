@@ -154,119 +154,7 @@
 
   <section class="card" aria-label="Changelog">
     <h2>CHANGELOG</h2>
-    <div class="changelog-list">
-      <article class="release latest">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.10</span>
-          <span class="rel-badge">LATEST</span>
-          <span class="rel-title">Single-Instance Guard</span>
-        </div>
-        <ul>
-          <li>Added a Windows single-instance mutex so two copies of Atomic Voice cannot open at the same time.</li>
-          <li>Launching the app while already running (or hidden in the tray) restores and focuses the existing window.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.9</span>
-          <span class="rel-title">Major Memory &amp; CPU Optimization</span>
-        </div>
-        <ul>
-          <li><strong>Lazy single-model noise suppression:</strong> loads only the active model instead of all 5 neural engines at once, dropping unused models on switch or after ~5s when Denoise is Off.</li>
-          <li><strong>Lazy Speech-to-Text:</strong> Windows speech recognizer &amp; 16 kHz decimation only run when the Studio tab is open and visible.</li>
-          <li><strong>Zero-idle tray &amp; minimized mode:</strong> skips UI layout, graph rendering, and duplicate visualization DSP when hidden, and trims Windows working-set RAM.</li>
-          <li><strong>Faster FFT &amp; stripped binary:</strong> 50 Hz spectrum hop and symbol-stripped release executable.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.8</span>
-          <span class="rel-title">Pro EQ Axes &amp; Live Frequency Scale</span>
-        </div>
-        <ul>
-          <li>Added full logarithmic decade grid lines (20..20k) and a left dB axis (&plusmn;18 dB / &plusmn;12 dB) to the parametric EQ graph.</li>
-          <li>Added a live 48-band <strong>Frequency Activity Strip</strong> with decade scale &amp; peak Hz readout under Gate, Compressor, and De-Esser graphs.</li>
-          <li>Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.6</span>
-          <span class="rel-title">Reliability &amp; Peak Hold Meter</span>
-        </div>
-        <ul>
-          <li>Fixed preset migration and VB-Cable fallback when starting the microphone.</li>
-          <li>Silenced audio output when a Blueprint wire is cut so raw audio cannot leak through.</li>
-          <li>Added <strong>MAX dB</strong> peak hold readout for setting Gate and Compressor thresholds.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.5</span>
-          <span class="rel-title">Gate Scope, Integrated Filters &amp; Safer Presets</span>
-        </div>
-        <ul>
-          <li>Added live Gate waveform scope with Range control and integrated HPF + LPF inside the EQ graph.</li>
-          <li>Added 2-step delete confirmation for presets and fixed WASAPI VB-Cable period/quality for Discord.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.4</span>
-          <span class="rel-title">Generic I/O &amp; Custom Presets</span>
-        </div>
-        <ul>
-          <li>Renamed device nodes to generic <strong>INPUT</strong> / <strong>OUTPUT</strong> (Standard mode default).</li>
-          <li>Added user-creatable, renameable, and deletable custom presets plus themed tooltips.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.3</span>
-          <span class="rel-title">Precision Sliders &amp; Versioned Updates</span>
-        </div>
-        <ul>
-          <li>Click-to-type exact values on sliders, fixed double-click reset, and versioned update chunks.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.2 / v0.2.1</span>
-          <span class="rel-title">Updater UX</span>
-        </div>
-        <ul>
-          <li>Moved <strong>CHECK UPDATES</strong> to the topbar version pill and system tray menu.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.2.0</span>
-          <span class="rel-title">Installer, Cloud Auto-Updater &amp; Persistent Tray</span>
-        </div>
-        <ul>
-          <li>Added Inno Setup Windows installer, Cloudflare Workers chunked auto-updater with SHA-256 verification, and Discord-style persistent system tray.</li>
-        </ul>
-      </article>
-
-      <article class="release">
-        <div class="rel-head">
-          <span class="rel-ver">v0.1.x</span>
-          <span class="rel-title">Core Audio, Blueprint &amp; Studio Foundation</span>
-        </div>
-        <ul>
-          <li>Adaptive PI clock-drift resampler (fixes long-running mic crackling), local RTX AI Voice (RVC CUDA), and Voice Changer character presets.</li>
-          <li>UE5 Blueprint-style zoomable node graph with corridor wires &amp; shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader.</li>
-        </ul>
-      </article>
-    </div>
+    <div class="changelog-list" id="changelog">Loading changelog...</div>
   </section>
 
   <script>
@@ -282,6 +170,58 @@
       })
       .catch(() => {
         document.getElementById('meta').textContent = 'Ready to download.';
+      });
+
+    fetch('/changelog.json', { cache: 'no-store' })
+      .then(r => r.json())
+      .then(list => {
+        const container = document.getElementById('changelog');
+        container.textContent = '';
+        if (!Array.isArray(list) || list.length === 0) {
+          container.textContent = 'No changelog entries yet.';
+          return;
+        }
+        list.forEach((rel, idx) => {
+          const art = document.createElement('article');
+          art.className = idx === 0 ? 'release latest' : 'release';
+
+          const head = document.createElement('div');
+          head.className = 'rel-head';
+
+          const ver = document.createElement('span');
+          ver.className = 'rel-ver';
+          ver.textContent = rel.version || '';
+          head.appendChild(ver);
+
+          if (idx === 0) {
+            const badge = document.createElement('span');
+            badge.className = 'rel-badge';
+            badge.textContent = 'LATEST';
+            head.appendChild(badge);
+          }
+
+          if (rel.title) {
+            const title = document.createElement('span');
+            title.className = 'rel-title';
+            title.textContent = rel.title;
+            head.appendChild(title);
+          }
+          art.appendChild(head);
+
+          if (Array.isArray(rel.items) && rel.items.length > 0) {
+            const ul = document.createElement('ul');
+            rel.items.forEach(item => {
+              const li = document.createElement('li');
+              li.textContent = item;
+              ul.appendChild(li);
+            });
+            art.appendChild(ul);
+          }
+          container.appendChild(art);
+        });
+      })
+      .catch(() => {
+        document.getElementById('changelog').textContent = 'Could not load changelog.';
       });
   </script>
 </body>

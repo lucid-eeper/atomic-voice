@@ -1,5 +1,6 @@
 param(
     [string]$Version = "",
+    [string]$Title = "Release Update",
     [string]$Notes = "Latest Atomic Voice release",
     [switch]$SkipBuild
 )
@@ -108,6 +109,27 @@ $manifest = [ordered]@{
 $manifestJson = $manifest | ConvertTo-Json -Depth 4
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $Root "cloud\public\latest.json"), $manifestJson, $utf8NoBom)
+
+$changelogPath = Join-Path $Root "cloud\public\changelog.json"
+$changelogList = New-Object System.Collections.Generic.List[object]
+if (Test-Path $changelogPath) {
+    $existing = Get-Content $changelogPath -Raw | ConvertFrom-Json
+    foreach ($entry in $existing) {
+        if ($entry.version -ne "v$Version") {
+            $changelogList.Add($entry)
+        }
+    }
+}
+$items = @($Notes -split '\s*;\s*' | Where-Object { $_.Trim() -ne '' })
+if ($items.Count -eq 0) { $items = @($Notes) }
+$newEntry = [ordered]@{
+    version = "v$Version"
+    title = $Title
+    items = $items
+}
+$changelogList.Insert(0, $newEntry)
+$changelogJson = ConvertTo-Json -InputObject @($changelogList) -Depth 4
+[System.IO.File]::WriteAllText($changelogPath, $changelogJson, $utf8NoBom)
 
 Write-Host "[5/5] Deploying to Cloudflare Workers..." -ForegroundColor Yellow
 Push-Location (Join-Path $Root "cloud")
