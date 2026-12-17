@@ -20,7 +20,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=AtomicVoiceSetup
 SetupIconFile=..\assets\atomic_voice.ico
-UninstallDisplayIcon={app}\voice.exe
+UninstallDisplayIcon={app}\AtomicVoice.exe
 Compression=lzma2
 SolidCompression=no
 VersionInfoVersion={#MyAppVersion}.0
@@ -31,7 +31,7 @@ VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCopyright=Copyright (C) 2026 Lucid
 WizardStyle=modern
 CloseApplications=force
-CloseApplicationsFilter=voice.exe
+CloseApplicationsFilter=AtomicVoice.exe,voice.exe
 RestartApplications=no
 DisableProgramGroupPage=yes
 
@@ -41,18 +41,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+Type: files; Name: "{app}\voice.exe"
+
 [Files]
-Source: "..\target\release\voice.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ai_voice\rvc_infer.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
 Source: "..\ai_voice\rvc_worker.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
 Source: "..\ai_voice\setup_rvc.ps1"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
 Source: "..\voices\README.txt"; DestDir: "{app}\voices"; Flags: onlyifdoesntexist
 
 [Icons]
-Name: "{group}\Atomic Voice"; Filename: "{app}\voice.exe"
+Name: "{group}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"
 Name: "{group}\Uninstall Atomic Voice"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Atomic Voice"; Filename: "{app}\voice.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\voice.exe"; Description: "Launch Atomic Voice"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\voice.exe"; Flags: nowait postinstall skipifnotsilent
+Filename: "{app}\AtomicVoice.exe"; Description: "Launch Atomic Voice"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AtomicVoice.exe"; Flags: nowait postinstall skipifnotsilent

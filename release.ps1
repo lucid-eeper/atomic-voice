@@ -32,10 +32,10 @@ if (-not $SkipBuild) {
     cargo build --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
     try {
-        Copy-Item -Force (Join-Path $Root "target\release\voice.exe") (Join-Path $Root "voice.exe") -ErrorAction Stop
-        Write-Host "Copied voice.exe -> COPIED_OK" -ForegroundColor Green
+        Copy-Item -Force (Join-Path $Root "target\release\AtomicVoice.exe") (Join-Path $Root "AtomicVoice.exe") -ErrorAction Stop
+        Write-Host "Copied AtomicVoice.exe -> COPIED_OK" -ForegroundColor Green
     } catch {
-        Write-Host "voice.exe is currently running (COPY_LOCKED); installer will use target\release\voice.exe." -ForegroundColor DarkYellow
+        Write-Host "AtomicVoice.exe is currently running (COPY_LOCKED); installer will use target\release\AtomicVoice.exe." -ForegroundColor DarkYellow
     }
 }
 

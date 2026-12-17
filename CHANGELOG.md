@@ -1,5 +1,9 @@
 # Atomic Voice — Changelog
 
+## v0.2.13 — Renamed Executable to AtomicVoice.exe
+- Renamed the app executable from `voice.exe` to `AtomicVoice.exe`.
+- Updated the installer to cleanly close and remove legacy `voice.exe` during upgrades.
+
 ## v0.2.12 — Build Hygiene & Open-Source Release
 - Added dynamic Windows `VersionInfo` metadata (`FileVersion`, `ProductVersion`, `LegalCopyright`, `FileDescription`) to `voice.exe` and `AtomicVoiceSetup.exe`.
 - Switched installer compression to non-solid `lzma2` and preserved standard PE metadata in release builds to reduce antivirus ML false positives.

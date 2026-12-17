@@ -1,5 +1,13 @@
 [
     {
+        "version":  "v0.2.13",
+        "title":  "Renamed Executable to AtomicVoice.exe",
+        "items":  [
+                      "Renamed app executable from voice.exe to AtomicVoice.exe",
+                      "Installer cleanly closes and removes legacy voice.exe on upgrade"
+                  ]
+    },
+    {
         "version":  "v0.2.12",
         "title":  "Build Hygiene \u0026 Open-Source Release",
         "items":  [
@@ -39,7 +47,7 @@
         "version":  "v0.2.8",
         "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
         "items":  [
-                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (Â±18 dB / Â±12 dB) to the parametric EQ graph.",
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (Ã‚Â±18 dB / Ã‚Â±12 dB) to the parametric EQ graph.",
                       "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
                       "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
                   ]

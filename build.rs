@@ -73,5 +73,5 @@ fn main() {
         .expect("run rc.exe");
     assert!(status.success(), "rc.exe failed with {status}");
 
-    println!("cargo:rustc-link-arg-bin=voice={}", res_out.display());
+    println!("cargo:rustc-link-arg-bin=AtomicVoice={}", res_out.display());
 }

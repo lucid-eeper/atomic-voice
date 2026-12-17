@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.12",
-    "sha256":  "3c704770875d1065a99c6aba3b5f623184feb79e33b9271d2504113f47d810e0",
-    "size":  53206519,
+    "version":  "0.2.13",
+    "sha256":  "3777a17568b6c6f99724b018a6e8a77cc1a4ccb153f322535fbe88695da14165",
+    "size":  53203644,
     "chunks":  [
-                   "v0.2.12-part00",
-                   "v0.2.12-part01",
-                   "v0.2.12-part02",
-                   "v0.2.12-part03"
+                   "v0.2.13-part00",
+                   "v0.2.13-part01",
+                   "v0.2.13-part02",
+                   "v0.2.13-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Dynamic Windows VersionInfo metadata on voice.exe and installer; Non-solid LZMA2 installer compression and intact PE metadata to reduce AV false positives; Open-source README and MIT license",
-    "released_at":  "2026-12-17T04:46:19.2287973Z"
+    "notes":  "Renamed app executable from voice.exe to AtomicVoice.exe; Installer cleanly closes and removes legacy voice.exe on upgrade",
+    "released_at":  "2026-12-17T05:13:19.9733117Z"
 }

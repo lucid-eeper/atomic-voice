@@ -18,7 +18,7 @@ BEGIN
             VALUE "FileVersion", "__VER_DOT__\0"
             VALUE "InternalName", "Atomic Voice\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Lucid\0"
-            VALUE "OriginalFilename", "voice.exe\0"
+            VALUE "OriginalFilename", "AtomicVoice.exe\0"
             VALUE "ProductName", "Atomic Voice\0"
             VALUE "ProductVersion", "__VER_DOT__\0"
         END
