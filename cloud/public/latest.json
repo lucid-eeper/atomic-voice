@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.10",
-    "sha256":  "831f410916f58c85807e458acfde8c27b14063b1a28faf17627d18a64dd34028",
-    "size":  53203888,
+    "version":  "0.2.11",
+    "sha256":  "3bf0d39ff7790bc265198212212b0216291363373cbfa95be0f229701cf7cc59",
+    "size":  53207129,
     "chunks":  [
-                   "v0.2.10-part00",
-                   "v0.2.10-part01",
-                   "v0.2.10-part02",
-                   "v0.2.10-part03"
+                   "v0.2.11-part00",
+                   "v0.2.11-part01",
+                   "v0.2.11-part02",
+                   "v0.2.11-part03"
                ],
     "url":  "https://atomic-voice.quietpost-7k2.workers.dev/download/AtomicVoiceSetup.exe",
-    "notes":  "Single-instance guard: prevents duplicate app windows and focuses existing instance",
-    "released_at":  "2026-12-16T14:56:40.5714929Z"
+    "notes":  "Fix overlapping inspector/presets buttons when resizing splitter and wrap EQ/presets toolbars cleanly",
+    "released_at":  "2026-12-17T03:22:44.7515601Z"
 }

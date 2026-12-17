@@ -3141,8 +3141,10 @@ impl VoiceApp {
             ui.set_width(ui.available_width());
             ui.set_min_height((insp_h - 16.0).max(120.0));
             let total_w = ui.available_width();
-            let right_w = self.s.patch_presets_w.clamp(176.0, (total_w * 0.45).max(190.0));
-            let left_w = (total_w - right_w - 14.0).max(320.0);
+            let max_right = (total_w - 380.0).max(196.0);
+            let right_clamp_max = max_right.min((total_w * 0.45).max(196.0));
+            let right_w = self.s.patch_presets_w.clamp(196.0, right_clamp_max);
+            let left_w = (total_w - right_w - 14.0).max(240.0);
 
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -3151,18 +3153,24 @@ impl VoiceApp {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(left_w);
+                        ui.set_min_width(left_w);
+                        ui.set_max_width(left_w);
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         self.patch_inspector_ui(ui, pal, insp_h - 92.0);
                     },
                 );
                 let dx = splitter_v(ui, pal, insp_h - 22.0);
                 if dx.abs() > 0.01 {
-                    self.s.patch_presets_w = (right_w - dx).clamp(176.0, (total_w * 0.45).max(190.0));
+                    self.s.patch_presets_w = (right_w - dx).clamp(196.0, right_clamp_max);
                 }
                 ui.allocate_ui_with_layout(
                     egui::vec2(right_w, insp_h - 20.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(right_w);
+                        ui.set_min_width(right_w);
+                        ui.set_max_width(right_w);
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         self.quick_presets_ui(ui, pal);
                     },
                 );
@@ -3398,14 +3406,15 @@ impl VoiceApp {
                     self.s.eq_bands = default_eq_bands();
                 }
                 self.selected_eq_band = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                     ui.label(RichText::new(format!("EQ // PARAMETRIC ({}/{MAX_EQ_BANDS})", self.s.eq_bands.len())).monospace().strong());
                     ui.add_space(4.0);
                     ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 70.0, 22.0);
                     ink_toggle_w(ui, pal, "HPF", &mut self.s.lowcut_on, 52.0, 22.0);
-                    ink_scrub_bar(ui, pal, "HPF", &mut self.s.lowcut_hz, 20.0..=200.0, 80.0, " Hz", self.s.lowcut_on, 106.0);
+                    ink_scrub_bar(ui, pal, "HPF", &mut self.s.lowcut_hz, 20.0..=200.0, 80.0, " Hz", self.s.lowcut_on, 112.0);
                     ink_toggle_w(ui, pal, "LPF", &mut self.s.highcut_on, 52.0, 22.0);
-                    ink_scrub_bar_fmt(ui, pal, "LPF", &mut self.s.highcut_hz, 2_000.0..=20_000.0, 16_000.0, self.s.highcut_on, 106.0, |v| {
+                    ink_scrub_bar_fmt(ui, pal, "LPF", &mut self.s.highcut_hz, 2_000.0..=20_000.0, 16_000.0, self.s.highcut_on, 118.0, |v| {
                         format!("{:.1}k", v / 1000.0)
                     });
                     ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 82.0, 22.0);
@@ -4136,9 +4145,11 @@ impl VoiceApp {
     }
 
     fn quick_presets_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let half_w = ((ui.available_width() - 6.0) * 0.5).clamp(68.0, 110.0);
         ui.horizontal(|ui| {
-            ink_toggle_w(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, &mut self.s.muted, 84.0, 24.0);
-            ink_toggle_w(ui, pal, "BYPASS", &mut self.s.bypass, 84.0, 24.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ink_toggle_w(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, &mut self.s.muted, half_w, 24.0);
+            ink_toggle_w(ui, pal, "BYPASS", &mut self.s.bypass, half_w, 24.0);
         });
         ui.add_space(6.0);
         let active_name = self.s.preset.strip_prefix("custom:").map(|s| s.to_string());
@@ -4147,38 +4158,38 @@ impl VoiceApp {
                 self.confirm_delete_preset = None;
             }
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ink_button(ui, pal, "DEFAULTS", false, true, 18.0) {
+        ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            if let Some(ref cur) = active_name {
+                if ink_button(ui, pal, "SAVE", true, true, 18.0) {
                     self.confirm_delete_preset = None;
-                    self.s.restore_default_presets();
+                    self.s.save_custom_preset(cur);
                 }
-                if let Some(ref cur) = active_name {
-                    if self.s.custom_presets.len() > 1 {
-                        let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
-                        let lbl = if armed { "DEL?" } else { "DEL" };
-                        if ink_button(ui, pal, lbl, armed, true, 18.0) {
-                            if armed {
-                                self.s.delete_custom_preset(cur);
-                                self.confirm_delete_preset = None;
-                            } else {
-                                self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
-                            }
+                if ink_button(ui, pal, "REN", false, true, 18.0) {
+                    self.confirm_delete_preset = None;
+                    self.renaming_preset = Some((cur.clone(), cur.clone()));
+                }
+                if self.s.custom_presets.len() > 1 {
+                    let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
+                    let lbl = if armed { "DEL?" } else { "DEL" };
+                    if ink_button(ui, pal, lbl, armed, true, 18.0) {
+                        if armed {
+                            self.s.delete_custom_preset(cur);
+                            self.confirm_delete_preset = None;
+                        } else {
+                            self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
                         }
                     }
-                    if ink_button(ui, pal, "REN", false, true, 18.0) {
-                        self.confirm_delete_preset = None;
-                        self.renaming_preset = Some((cur.clone(), cur.clone()));
-                    }
-                    if ink_button(ui, pal, "SAVE", true, true, 18.0) {
-                        self.confirm_delete_preset = None;
-                        self.s.save_custom_preset(cur);
-                    }
                 }
-            });
+            }
+            if ink_button(ui, pal, "DEFAULTS", false, true, 18.0) {
+                self.confirm_delete_preset = None;
+                self.s.restore_default_presets();
+            }
         });
-        ui.add_space(3.0);
+        ui.add_space(4.0);
 
         if let Some((old_name, mut draft)) = self.renaming_preset.take() {
             let mut keep_editing = true;
