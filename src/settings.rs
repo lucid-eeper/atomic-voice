@@ -165,6 +165,9 @@ pub struct Settings {
     pub mute_overlay: bool,
     pub mute_overlay_pos: Option<[i32; 2]>,
     pub mute_overlay_scale: u32,
+    /// Icon-only overlay instead of the MIC MUTED box, and whether it flashes.
+    pub mute_overlay_icon: bool,
+    pub mute_overlay_flash: bool,
     pub preset: String,
 
     pub bypass: bool,
@@ -292,6 +295,8 @@ impl Settings {
             mute_overlay: true,
             mute_overlay_pos: None,
             mute_overlay_scale: 100,
+            mute_overlay_icon: false,
+            mute_overlay_flash: true,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),

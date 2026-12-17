@@ -38,6 +38,12 @@ pub struct MuteKeyConfig {
     pub overlay_scale: AtomicU32,
     /// While true the overlay is shown, can be dragged, and the mouse wheel resizes it.
     pub adjusting: AtomicBool,
+    /// Icon-only style instead of the MIC MUTED box.
+    pub overlay_icon: AtomicBool,
+    /// Flash the dot (box style) or the icon while muted.
+    pub overlay_flash: AtomicBool,
+    /// The "off" half of the flash (internal).
+    pub blink_dim: AtomicBool,
     /// False when Windows refused the shortcut (another app already uses it).
     pub registered: AtomicBool,
 }
@@ -52,6 +58,9 @@ impl Default for MuteKeyConfig {
             overlay_y: AtomicI32::new(i32::MIN),
             overlay_scale: AtomicU32::new(100),
             adjusting: AtomicBool::new(false),
+            overlay_icon: AtomicBool::new(false),
+            overlay_flash: AtomicBool::new(true),
+            blink_dim: AtomicBool::new(false),
             registered: AtomicBool::new(true),
         }
     }
@@ -83,8 +92,11 @@ impl SystemTray {
     }
 
     /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
-    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool) {
         let c = &self.mute_cfg;
+        c.overlay_icon.store(icon, Ordering::Relaxed);
+        c.overlay_flash.store(flash, Ordering::Relaxed);
         c.mods.store(mods, Ordering::Relaxed);
         c.vk.store(vk, Ordering::Relaxed);
         c.overlay.store(overlay, Ordering::Relaxed);
@@ -349,6 +361,15 @@ extern "system" {
     fn SetTextColor(hdc: isize, color: u32) -> u32;
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SelectObject(hdc: isize, h: isize) -> isize;
+    fn GetStockObject(i: i32) -> isize;
+    fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+    fn Ellipse(hdc: isize, l: i32, t: i32, r: i32, b: i32) -> i32;
+    fn RoundRect(hdc: isize, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+    fn Arc(hdc: isize, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> i32;
+    fn MoveToEx(hdc: isize, x: i32, y: i32, pt: *mut Point) -> i32;
+    fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
+    fn TextOutW(hdc: isize, x: i32, y: i32, s: *const u16, n: i32) -> i32;
+    fn GetTextExtentPoint32W(hdc: isize, s: *const u16, n: i32, size: *mut Size) -> i32;
     fn CreateFontW(h: i32, w: i32, esc: i32, orient: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out_prec: u32, clip_prec: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
 }
 
@@ -371,6 +392,7 @@ struct TrayState {
     overlay_hwnd: isize,
     /// Last applied (x, y, w, h, adjusting) while visible.
     overlay_shown: Option<(i32, i32, i32, i32, bool)>,
+    blink_ticks: u32,
 }
 
 /// Register (or clear) the global mute shortcut on the tray window's thread.
@@ -399,7 +421,24 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     let mut wa = Rect::default();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut Rect as *mut c_void, 0);
     let scale = GetDpiForSystem().max(96) as f32 / 96.0 * c.overlay_scale.load(Ordering::Relaxed) as f32 / 100.0;
-    let (w, h) = ((178.0 * scale) as i32, (34.0 * scale) as i32);
+    let icon = c.overlay_icon.load(Ordering::Relaxed) && !adjusting;
+    let (w, h) = if adjusting && !c.overlay_icon.load(Ordering::Relaxed) {
+        ((240.0 * scale) as i32, (34.0 * scale) as i32)
+    } else if icon || adjusting {
+        if adjusting {
+            ((240.0 * scale) as i32, (44.0 * scale) as i32)
+        } else {
+            ((44.0 * scale) as i32, (44.0 * scale) as i32)
+        }
+    } else {
+        ((178.0 * scale) as i32, (34.0 * scale) as i32)
+    };
+    // Flash about once a second (the timer ticks every 150 ms).
+    st.blink_ticks = st.blink_ticks.wrapping_add(1);
+    let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / 4) % 2 == 1;
+    if c.blink_dim.swap(dim, Ordering::Relaxed) != dim {
+        InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
+    }
     let (mut x, mut y) = (c.overlay_x.load(Ordering::Relaxed), c.overlay_y.load(Ordering::Relaxed));
     // Default spot, or the saved one is no longer on any screen.
     if x == i32::MIN || MonitorFromPoint(Point { x: x + w / 2, y: y + h / 2 }, 0) == 0 {
@@ -444,24 +483,115 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let hdc = BeginPaint(hwnd, &mut ps);
         let mut rc = Rect::default();
         GetClientRect(hwnd, &mut rc);
-        let red = CreateSolidBrush(0x0000_1CE6); // RGB(230, 28, 0) as 0x00BBGGRR
-        FillRect(hdc, &rc, red);
-        DeleteObject(red);
-        let face = wide_z("Segoe UI");
-        let font = CreateFontW(-(rc.bottom - rc.top) * 5 / 10, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        let old = SelectObject(hdc, font);
-        SetBkMode(hdc, 1);
-        SetTextColor(hdc, 0x00FF_FFFF);
-        let adjusting = !cfg.is_null() && (*cfg).adjusting.load(Ordering::Relaxed);
-        let text = wide_z(if adjusting { "DRAG · SCROLL TO RESIZE" } else { "\u{25CF}  MIC MUTED" });
-        DrawTextW(hdc, text.as_ptr(), -1, &mut rc, 0x1 | 0x4 | 0x20); // centre, vcentre, single line
-        SelectObject(hdc, old);
-        DeleteObject(font);
+        let (adjusting, icon, dim) = if cfg.is_null() {
+            (false, false, false)
+        } else {
+            let c = &*cfg;
+            (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed))
+        };
+        paint_overlay(hdc, rc, adjusting, icon, dim);
         EndPaint(hwnd, &ps);
         return 0;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
+
+const WHITE: u32 = 0x00FF_FFFF;
+const RED: u32 = 0x0000_1CE6; // RGB(230, 28, 0) as 0x00BBGGRR
+
+/// Red box with a white dot and MIC MUTED, centred as one group; or a crossed-out mic icon.
+/// `dim` is the "off" half of the flash: the dot (text style) or the icon goes faint.
+unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: bool) {
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    let red = CreateSolidBrush(RED);
+    FillRect(hdc, &rc, red);
+    DeleteObject(red);
+    let null_pen = GetStockObject(NULL_PEN);
+    if icon {
+        let ink = if dim { 0x0090_90F0 } else { WHITE }; // faint pink-white while dimmed
+        let u = h as f32 / 44.0;
+        let px = |v: f32| (v * u).round() as i32;
+        let cx = w / 2;
+        // Capsule (mic head).
+        let brush = CreateSolidBrush(ink);
+        let ob = SelectObject(hdc, brush);
+        let op = SelectObject(hdc, null_pen);
+        RoundRect(hdc, cx - px(6.0), px(8.0), cx + px(6.0), px(27.0), px(12.0), px(12.0));
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(brush);
+        // Holder arc, stem and base.
+        let pen = CreatePen(0, px(2.6).max(2), ink);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Arc(hdc, cx - px(10.5), px(10.0), cx + px(10.5), px(31.0), cx + px(10.5), px(20.0), cx - px(10.5), px(20.0));
+        MoveToEx(hdc, cx, px(31.0), std::ptr::null_mut());
+        LineTo(hdc, cx, px(36.0));
+        MoveToEx(hdc, cx - px(6.0), px(36.0), std::ptr::null_mut());
+        LineTo(hdc, cx + px(6.0), px(36.0));
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+        // Slash: a red gap under a white bar so it reads on top of the mic.
+        for (width, col) in [(px(7.0).max(4), RED), (px(3.0).max(2), ink)] {
+            let pen = CreatePen(0, width, col);
+            let op = SelectObject(hdc, pen);
+            MoveToEx(hdc, cx - px(13.0), px(7.0), std::ptr::null_mut());
+            LineTo(hdc, cx + px(13.0), px(37.0));
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+        }
+        return;
+    }
+    let text = wide_z(if adjusting { "DRAG · SCROLL TO RESIZE" } else { "MIC MUTED" });
+    let n = text.len() as i32 - 1;
+    let face = wide_z("Segoe UI");
+    let dot = if adjusting { 0 } else { h * 34 / 100 };
+    let gap = if adjusting { 0 } else { dot * 7 / 10 };
+    // Largest font (up to half the height) whose text fits with side padding.
+    let mut fh = h / 2;
+    let (mut font, mut size) = (0isize, Size { cx: 0, cy: 0 });
+    while fh >= 6 {
+        font = CreateFontW(-fh, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let old = SelectObject(hdc, font);
+        GetTextExtentPoint32W(hdc, text.as_ptr(), n, &mut size);
+        SelectObject(hdc, old);
+        if dot + gap + size.cx <= w - h / 2 {
+            break;
+        }
+        DeleteObject(font);
+        font = 0;
+        fh -= 1;
+    }
+    let x0 = (w - (dot + gap + size.cx)) / 2;
+    if dot > 0 && !dim {
+        let brush = CreateSolidBrush(WHITE);
+        let ob = SelectObject(hdc, brush);
+        let op = SelectObject(hdc, null_pen);
+        let top = (h - dot) / 2;
+        Ellipse(hdc, x0, top, x0 + dot, top + dot);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(brush);
+    }
+    if font != 0 {
+        let old = SelectObject(hdc, font);
+        SetBkMode(hdc, 1);
+        SetTextColor(hdc, WHITE);
+        TextOutW(hdc, x0 + dot + gap, (h - size.cy) / 2, text.as_ptr(), n);
+        SelectObject(hdc, old);
+        DeleteObject(font);
+    }
+}
+
+#[repr(C)]
+struct Size {
+    cx: i32,
+    cy: i32,
+}
+
+const NULL_PEN: i32 = 8;
+const NULL_BRUSH: i32 = 5;
 
 unsafe fn create_overlay(hinst: isize, cfg: *const MuteKeyConfig) -> isize {
     let cls = wide_z("AtomicVoiceMuteOverlay");
@@ -794,6 +924,7 @@ fn run_tray(
             overlay_hwnd: create_overlay(hinst, Arc::as_ptr(&mute_cfg)),
             mute_cfg,
             overlay_shown: None,
+            blink_ticks: 0,
         });
         apply_mute_key(hwnd, &state.mute_cfg);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
