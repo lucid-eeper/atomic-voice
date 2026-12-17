@@ -158,6 +158,7 @@ const WM_MUTE_KEY_CHANGED: u32 = WM_APP + 3;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_TIMER: u32 = 0x0113;
 const WM_PAINT: u32 = 0x000F;
+const WM_ERASEBKGND: u32 = 0x0014;
 const HOTKEY_MUTE: i32 = 1;
 const MOD_NOREPEAT: u32 = 0x4000;
 const OVERLAY_TIMER: usize = 7;
@@ -362,6 +363,12 @@ extern "system" {
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SelectObject(hdc: isize, h: isize) -> isize;
     fn GetStockObject(i: i32) -> isize;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn SetStretchBltMode(hdc: isize, mode: i32) -> i32;
+    fn SetBrushOrgEx(hdc: isize, x: i32, y: i32, pt: *mut Point) -> i32;
+    fn StretchBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32) -> i32;
     fn CreatePen(style: i32, width: i32, color: u32) -> isize;
     fn Ellipse(hdc: isize, l: i32, t: i32, r: i32, b: i32) -> i32;
     fn RoundRect(hdc: isize, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
@@ -478,6 +485,9 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         (*cfg).overlay_scale.store(next as u32, Ordering::Relaxed);
         return 0; // the tray timer resizes it within 150 ms
     }
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
     if msg == WM_PAINT {
         let mut ps: PaintStruct = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -489,7 +499,20 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
             let c = &*cfg;
             (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed))
         };
-        paint_overlay(hdc, rc, adjusting, icon, dim);
+        // Draw at 4x into memory and scale down with averaging: smooth edges and crisp text
+        // at every size (plain GDI shapes have no anti-aliasing).
+        const SS: i32 = 4;
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w * SS, h * SS);
+        let old_bmp = SelectObject(mem, bmp);
+        paint_overlay(mem, Rect { left: 0, top: 0, right: w * SS, bottom: h * SS }, adjusting, icon, dim);
+        SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
+        StretchBlt(hdc, 0, 0, w, h, mem, 0, 0, w * SS, h * SS, SRCCOPY);
+        SelectObject(mem, old_bmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -552,7 +575,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     let mut fh = h / 2;
     let (mut font, mut size) = (0isize, Size { cx: 0, cy: 0 });
     while fh >= 6 {
-        font = CreateFontW(-fh, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        font = CreateFontW(-fh, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 4, 0, face.as_ptr());
         let old = SelectObject(hdc, font);
         GetTextExtentPoint32W(hdc, text.as_ptr(), n, &mut size);
         SelectObject(hdc, old);
@@ -591,6 +614,8 @@ struct Size {
 }
 
 const NULL_PEN: i32 = 8;
+const HALFTONE: i32 = 4;
+const SRCCOPY: u32 = 0x00CC_0020;
 const NULL_BRUSH: i32 = 5;
 
 unsafe fn create_overlay(hinst: isize, cfg: *const MuteKeyConfig) -> isize {
