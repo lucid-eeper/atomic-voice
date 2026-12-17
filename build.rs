@@ -29,6 +29,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/logo.rs");
     println!("cargo:rerun-if-changed=assets/atomic_voice.rc");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if env::var("CARGO_CFG_WINDOWS").is_err() {
         return;
@@ -43,7 +44,17 @@ fn main() {
     std::fs::write(&ico_out, &ico_bytes).expect("write OUT_DIR atomic_voice.ico");
     let _ = std::fs::write(assets_dir.join("atomic_voice.ico"), &ico_bytes);
 
-    let rc_src = std::fs::read_to_string("assets/atomic_voice.rc").expect("read atomic_voice.rc");
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let mut parts: Vec<&str> = pkg_ver.split('.').collect();
+    while parts.len() < 4 {
+        parts.push("0");
+    }
+    let ver_comma = parts[..4].join(",");
+    let ver_dot = parts[..4].join(".");
+    let rc_src = std::fs::read_to_string("assets/atomic_voice.rc")
+        .expect("read atomic_voice.rc")
+        .replace("__VER_COMMA__", &ver_comma)
+        .replace("__VER_DOT__", &ver_dot);
     let rc_out = out_dir.join("atomic_voice.rc");
     std::fs::write(&rc_out, rc_src).expect("write OUT_DIR atomic_voice.rc");
 

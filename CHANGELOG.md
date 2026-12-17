@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## v0.2.12 — Build Hygiene & Open-Source Release
+- Added dynamic Windows `VersionInfo` metadata (`FileVersion`, `ProductVersion`, `LegalCopyright`, `FileDescription`) to `voice.exe` and `AtomicVoiceSetup.exe`.
+- Switched installer compression to non-solid `lzma2` and preserved standard PE metadata in release builds to reduce antivirus ML false positives.
+- Added `LICENSE` (MIT) and updated `README.md` for open-source release.
+
 ## v0.2.11 — Responsive Inspector & Presets Layout
 - Enforced hard pane width bounds and clipping on both sides of the inspector/presets vertical splitter so widgets never bleed across.
 - Switched the EQ header toolbar and Presets action row (`SAVE`, `REN`, `DEL`, `DEFAULTS`) to wrap cleanly at any splitter width.

@@ -122,13 +122,13 @@ if (Test-Path $changelogPath) {
 }
 $items = @($Notes -split '\s*;\s*' | Where-Object { $_.Trim() -ne '' })
 if ($items.Count -eq 0) { $items = @($Notes) }
-$newEntry = [ordered]@{
+$newEntry = [PSCustomObject]@{
     version = "v$Version"
     title = $Title
     items = $items
 }
 $changelogList.Insert(0, $newEntry)
-$changelogJson = ConvertTo-Json -InputObject @($changelogList) -Depth 4
+$changelogJson = ConvertTo-Json -InputObject $changelogList.ToArray() -Depth 4
 [System.IO.File]::WriteAllText($changelogPath, $changelogJson, $utf8NoBom)
 
 Write-Host "[5/5] Deploying to Cloudflare Workers..." -ForegroundColor Yellow

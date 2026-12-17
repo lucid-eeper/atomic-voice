@@ -1,8 +1,8 @@
 1 ICON "atomic_voice.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION __VER_COMMA__
+PRODUCTVERSION __VER_COMMA__
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -14,12 +14,13 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Atomic Voice\0"
-            VALUE "FileDescription", "Atomic Voice\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileDescription", "Atomic Voice — Real-time Mic Processor\0"
+            VALUE "FileVersion", "__VER_DOT__\0"
             VALUE "InternalName", "Atomic Voice\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Lucid\0"
             VALUE "OriginalFilename", "voice.exe\0"
             VALUE "ProductName", "Atomic Voice\0"
-            VALUE "ProductVersion", "1.0.0.0\0"
+            VALUE "ProductVersion", "__VER_DOT__\0"
         END
     END
     BLOCK "VarFileInfo"
