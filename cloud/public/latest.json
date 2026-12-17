@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.21",
-    "sha256":  "6e9ab497b81fe2846a1a607101901843ebad8bdf71c9b70866f8bc70ad8f0a56",
-    "size":  53222697,
+    "version":  "0.2.22",
+    "sha256":  "0b7cc37091d2360b1e0c657d36cd632b78358519f19c0c2e6ee046c8d7332e51",
+    "size":  57869662,
     "chunks":  [
-                   "v0.2.21-part00",
-                   "v0.2.21-part01",
-                   "v0.2.21-part02",
-                   "v0.2.21-part03"
+                   "v0.2.22-part00",
+                   "v0.2.22-part01",
+                   "v0.2.22-part02",
+                   "v0.2.22-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Voice Follow recognizer only runs while in use and frees memory when you leave; faster Audiobook page on long books; chapter progress bars; window no longer reopens tiny in a corner; whole title bar drags; page bar no longer cut off.",
-    "released_at":  "2026-12-17T19:18:00.2285708Z"
+    "notes":  "Close Audiobook or Booth tabs to free memory and reopen them from the + tab; New installs start with just Chain; New top-bar menu with theme, version and Check for updates; Voice Follow can use a downloadable speech model: Standard (about 70 MB) or High accuracy NVIDIA Nemotron (about 630 MB), with Windows speech as fallback; Fixed the window shrinking to a tiny size when restored from maximized; Spelled out shortened labels such as RENAME, EXCLUSIVE and THRESHOLD",
+    "released_at":  "2026-12-17T20:43:46.6950195Z"
 }

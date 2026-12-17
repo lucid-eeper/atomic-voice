@@ -1,180 +1,192 @@
 [
     {
-        "version": "v0.2.21",
-        "title": "Lighter Voice Follow & Window Fixes",
-        "items": [
-            "Voice Follow recognizer only runs while in use and frees memory when you leave",
-            "faster Audiobook page on long books",
-            "chapter progress bars",
-            "window no longer reopens tiny in a corner",
-            "whole title bar drags",
-            "page bar no longer cut off."
-        ]
+        "version":  "v0.2.22",
+        "title":  "Workspaces, Speech Models \u0026 Clearer Labels",
+        "items":  [
+                      "Close Audiobook or Booth tabs to free memory and reopen them from the + tab",
+                      "New installs start with just Chain",
+                      "New top-bar menu with theme, version and Check for updates",
+                      "Voice Follow can use a downloadable speech model: Standard (about 70 MB) or High accuracy NVIDIA Nemotron (about 630 MB), with Windows speech as fallback",
+                      "Fixed the window shrinking to a tiny size when restored from maximized",
+                      "Spelled out shortened labels such as RENAME, EXCLUSIVE and THRESHOLD"
+                  ]
     },
     {
-        "version": "v0.2.20",
-        "title": "Fix Auto-Updater Installer Launch & Tray Exit",
-        "items": [
-            "Fixed Windows cannot find '\\\\' error when launching the silent updater by switching from cmd.exe to PowerShell Start-Process",
-            "Guaranteed clean app exit before install even when hidden in the system tray"
-        ]
+        "version":  "v0.2.21",
+        "title":  "Lighter Voice Follow \u0026 Window Fixes",
+        "items":  [
+                      "Voice Follow recognizer only runs while in use and frees memory when you leave",
+                      "faster Audiobook page on long books",
+                      "chapter progress bars",
+                      "window no longer reopens tiny in a corner",
+                      "whole title bar drags",
+                      "page bar no longer cut off."
+                  ]
     },
     {
-        "version": "v0.2.19",
-        "title": "Responsive Split-Pane & Rack Layout Fix",
-        "items": [
-            "Fixed right-side rack clipping and overflow when dragging the vertical splitter in 02 AUDIOBOOK and 03 BOOTH",
-            "Added strict split-pane width clamping, column clipping, compact 22px format segmented controls, and responsive transport/meter/gain bar sizing"
-        ]
+        "version":  "v0.2.20",
+        "title":  "Fix Auto-Updater Installer Launch \u0026 Tray Exit",
+        "items":  [
+                      "Fixed Windows cannot find \u0027\\\\\u0027 error when launching the silent updater by switching from cmd.exe to PowerShell Start-Process",
+                      "Guaranteed clean app exit before install even when hidden in the system tray"
+                  ]
     },
     {
-        "version": "v0.2.18",
-        "title": "UI Overflow Auto-Fit & Reliable Auto-Updater",
-        "items": [
-            "Fixed topbar update button and text overflowing boxes across the entire UI with automatic font-fitting and clipping",
-            "Fixed auto-updater reliability by eliminating CDN cache mismatches, surfacing update errors, stopping audio cleanly before exit, and delaying silent installer launch until the app exits"
-        ]
+        "version":  "v0.2.19",
+        "title":  "Responsive Split-Pane \u0026 Rack Layout Fix",
+        "items":  [
+                      "Fixed right-side rack clipping and overflow when dragging the vertical splitter in 02 AUDIOBOOK and 03 BOOTH",
+                      "Added strict split-pane width clamping, column clipping, compact 22px format segmented controls, and responsive transport/meter/gain bar sizing"
+                  ]
     },
     {
-        "version": "v0.2.17",
-        "title": "01 CHAIN, 02 AUDIOBOOK & 03 BOOTH Redesign",
-        "items": [
-            "Renamed tabs to 01 CHAIN, 02 AUDIOBOOK, and 03 BOOTH (removed Zen)",
-            "Added Chapter Bookbar, sentence timeline, and 3s DROP-IN countdown recording in 02 AUDIOBOOK",
-            "Added dedicated 03 BOOTH singing/vocal workspace with live frequency strip and Lyrics Pad"
-        ]
+        "version":  "v0.2.18",
+        "title":  "UI Overflow Auto-Fit \u0026 Reliable Auto-Updater",
+        "items":  [
+                      "Fixed topbar update button and text overflowing boxes across the entire UI with automatic font-fitting and clipping",
+                      "Fixed auto-updater reliability by eliminating CDN cache mismatches, surfacing update errors, stopping audio cleanly before exit, and delaying silent installer launch until the app exits"
+                  ]
     },
     {
-        "version": "v0.2.16",
-        "title": "Custom Domain: voice.lucideeper.com",
-        "items": [
-            "Migrated download page and auto-updater to https://voice.lucideeper.com",
-            "Seamless upgrade from previous workers.dev installs"
-        ]
+        "version":  "v0.2.17",
+        "title":  "01 CHAIN, 02 AUDIOBOOK \u0026 03 BOOTH Redesign",
+        "items":  [
+                      "Renamed tabs to 01 CHAIN, 02 AUDIOBOOK, and 03 BOOTH (removed Zen)",
+                      "Added Chapter Bookbar, sentence timeline, and 3s DROP-IN countdown recording in 02 AUDIOBOOK",
+                      "Added dedicated 03 BOOTH singing/vocal workspace with live frequency strip and Lyrics Pad"
+                  ]
     },
     {
-        "version": "v0.2.15",
-        "title": "Auto Device Hot-Plug & Reconnect",
-        "items": [
-            "Automatic background audio device hot-plug detection every 2s without UI stutter",
-            "Preserves selected mic/output when temporarily unplugged",
-            "Automatic disconnect watchdog and auto-reconnect when device returns"
-        ]
+        "version":  "v0.2.16",
+        "title":  "Custom Domain: voice.lucideeper.com",
+        "items":  [
+                      "Migrated download page and auto-updater to https://voice.lucideeper.com",
+                      "Seamless upgrade from previous workers.dev installs"
+                  ]
     },
     {
-        "version": "v0.2.14",
-        "title": "Task Manager Name Fix & SignPath CI Readiness",
-        "items": [
-            "Fixed Task Manager display name encoding to clean Atomic Voice",
-            "Added AUTO-UPD toggle to opt out of startup update checks",
-            "Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow"
-        ]
+        "version":  "v0.2.15",
+        "title":  "Auto Device Hot-Plug \u0026 Reconnect",
+        "items":  [
+                      "Automatic background audio device hot-plug detection every 2s without UI stutter",
+                      "Preserves selected mic/output when temporarily unplugged",
+                      "Automatic disconnect watchdog and auto-reconnect when device returns"
+                  ]
     },
     {
-        "version": "v0.2.13",
-        "title": "Renamed Executable to AtomicVoice.exe",
-        "items": [
-            "Renamed app executable from voice.exe to AtomicVoice.exe",
-            "Installer cleanly closes and removes legacy voice.exe on upgrade"
-        ]
+        "version":  "v0.2.14",
+        "title":  "Task Manager Name Fix \u0026 SignPath CI Readiness",
+        "items":  [
+                      "Fixed Task Manager display name encoding to clean Atomic Voice",
+                      "Added AUTO-UPD toggle to opt out of startup update checks",
+                      "Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow"
+                  ]
     },
     {
-        "version": "v0.2.12",
-        "title": "Build Hygiene & Open-Source Release",
-        "items": [
-            "Dynamic Windows VersionInfo metadata on voice.exe and installer",
-            "Non-solid LZMA2 installer compression and intact PE metadata to reduce AV false positives",
-            "Open-source README and MIT license"
-        ]
+        "version":  "v0.2.13",
+        "title":  "Renamed Executable to AtomicVoice.exe",
+        "items":  [
+                      "Renamed app executable from voice.exe to AtomicVoice.exe",
+                      "Installer cleanly closes and removes legacy voice.exe on upgrade"
+                  ]
     },
     {
-        "version": "v0.2.11",
-        "title": "Responsive Inspector & Presets Layout",
-        "items": [
-            "Enforced hard pane width bounds and clipping on both sides of the inspector/presets vertical splitter so widgets never bleed across.",
-            "Switched the EQ header toolbar and Presets action row (SAVE, REN, DEL, DEFAULTS) to wrap cleanly at any splitter width.",
-            "Widened HPF and LPF scrub bars so values like 16.0k never clip inside the bar."
-        ]
+        "version":  "v0.2.12",
+        "title":  "Build Hygiene \u0026 Open-Source Release",
+        "items":  [
+                      "Dynamic Windows VersionInfo metadata on voice.exe and installer",
+                      "Non-solid LZMA2 installer compression and intact PE metadata to reduce AV false positives",
+                      "Open-source README and MIT license"
+                  ]
     },
     {
-        "version": "v0.2.10",
-        "title": "Single-Instance Guard",
-        "items": [
-            "Added a Windows single-instance mutex so two copies of Atomic Voice cannot open at the same time.",
-            "Launching the app while already running (or hidden in the tray) restores and focuses the existing window."
-        ]
+        "version":  "v0.2.11",
+        "title":  "Responsive Inspector \u0026 Presets Layout",
+        "items":  [
+                      "Enforced hard pane width bounds and clipping on both sides of the inspector/presets vertical splitter so widgets never bleed across.",
+                      "Switched the EQ header toolbar and Presets action row (SAVE, REN, DEL, DEFAULTS) to wrap cleanly at any splitter width.",
+                      "Widened HPF and LPF scrub bars so values like 16.0k never clip inside the bar."
+                  ]
     },
     {
-        "version": "v0.2.9",
-        "title": "Major Memory & CPU Optimization",
-        "items": [
-            "Lazy single-model noise suppression: loads only the active model instead of all 5 neural engines at once, dropping unused models on switch or after ~5s when Denoise is Off.",
-            "Lazy Speech-to-Text: Windows speech recognizer & 16 kHz decimation only run when the Studio tab is open and visible.",
-            "Zero-idle tray & minimized mode: skips UI layout, graph rendering, and duplicate visualization DSP when hidden, and trims Windows working-set RAM.",
-            "Faster FFT & stripped binary: 50 Hz spectrum hop and symbol-stripped release executable."
-        ]
+        "version":  "v0.2.10",
+        "title":  "Single-Instance Guard",
+        "items":  [
+                      "Added a Windows single-instance mutex so two copies of Atomic Voice cannot open at the same time.",
+                      "Launching the app while already running (or hidden in the tray) restores and focuses the existing window."
+                  ]
     },
     {
-        "version": "v0.2.8",
-        "title": "Pro EQ Axes & Live Frequency Scale",
-        "items": [
-            "Added full logarithmic decade grid lines (20..20k) and a left dB axis (±18 dB / ±12 dB) to the parametric EQ graph.",
-            "Added a live 48-band Frequency Activity Strip with decade scale & peak Hz readout under Gate, Compressor, and De-Esser graphs.",
-            "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
-        ]
+        "version":  "v0.2.9",
+        "title":  "Major Memory \u0026 CPU Optimization",
+        "items":  [
+                      "Lazy single-model noise suppression: loads only the active model instead of all 5 neural engines at once, dropping unused models on switch or after ~5s when Denoise is Off.",
+                      "Lazy Speech-to-Text: Windows speech recognizer \u0026 16 kHz decimation only run when the Studio tab is open and visible.",
+                      "Zero-idle tray \u0026 minimized mode: skips UI layout, graph rendering, and duplicate visualization DSP when hidden, and trims Windows working-set RAM.",
+                      "Faster FFT \u0026 stripped binary: 50 Hz spectrum hop and symbol-stripped release executable."
+                  ]
     },
     {
-        "version": "v0.2.6",
-        "title": "Reliability & Peak Hold Meter",
-        "items": [
-            "Fixed preset migration and VB-Cable fallback when starting the microphone.",
-            "Silenced audio output when a Blueprint wire is cut so raw audio cannot leak through.",
-            "Added MAX dB peak hold readout for setting Gate and Compressor thresholds."
-        ]
+        "version":  "v0.2.8",
+        "title":  "Pro EQ Axes \u0026 Live Frequency Scale",
+        "items":  [
+                      "Added full logarithmic decade grid lines (20..20k) and a left dB axis (±18 dB / ±12 dB) to the parametric EQ graph.",
+                      "Added a live 48-band Frequency Activity Strip with decade scale \u0026 peak Hz readout under Gate, Compressor, and De-Esser graphs.",
+                      "Enlarged default bottom inspector height with dynamic Gate, Compressor, and EQ graph scaling."
+                  ]
     },
     {
-        "version": "v0.2.5",
-        "title": "Gate Scope, Integrated Filters & Safer Presets",
-        "items": [
-            "Added live Gate waveform scope with Range control and integrated HPF + LPF inside the EQ graph.",
-            "Added 2-step delete confirmation for presets and fixed WASAPI VB-Cable period/quality for Discord."
-        ]
+        "version":  "v0.2.6",
+        "title":  "Reliability \u0026 Peak Hold Meter",
+        "items":  [
+                      "Fixed preset migration and VB-Cable fallback when starting the microphone.",
+                      "Silenced audio output when a Blueprint wire is cut so raw audio cannot leak through.",
+                      "Added MAX dB peak hold readout for setting Gate and Compressor thresholds."
+                  ]
     },
     {
-        "version": "v0.2.4",
-        "title": "Generic I/O & Custom Presets",
-        "items": [
-            "Renamed device nodes to generic INPUT / OUTPUT (Standard mode default).",
-            "Added user-creatable, renameable, and deletable custom presets plus themed tooltips."
-        ]
+        "version":  "v0.2.5",
+        "title":  "Gate Scope, Integrated Filters \u0026 Safer Presets",
+        "items":  [
+                      "Added live Gate waveform scope with Range control and integrated HPF + LPF inside the EQ graph.",
+                      "Added 2-step delete confirmation for presets and fixed WASAPI VB-Cable period/quality for Discord."
+                  ]
     },
     {
-        "version": "v0.2.3",
-        "title": "Precision Sliders & Versioned Updates",
-        "items": [
-            "Click-to-type exact values on sliders, fixed double-click reset, and versioned update chunks."
-        ]
+        "version":  "v0.2.4",
+        "title":  "Generic I/O \u0026 Custom Presets",
+        "items":  [
+                      "Renamed device nodes to generic INPUT / OUTPUT (Standard mode default).",
+                      "Added user-creatable, renameable, and deletable custom presets plus themed tooltips."
+                  ]
     },
     {
-        "version": "v0.2.2 / v0.2.1",
-        "title": "Updater UX",
-        "items": [
-            "Moved CHECK UPDATES to the topbar version pill and system tray menu."
-        ]
+        "version":  "v0.2.3",
+        "title":  "Precision Sliders \u0026 Versioned Updates",
+        "items":  [
+                      "Click-to-type exact values on sliders, fixed double-click reset, and versioned update chunks."
+                  ]
     },
     {
-        "version": "v0.2.0",
-        "title": "Installer, Cloud Auto-Updater & Persistent Tray",
-        "items": [
-            "Added Inno Setup Windows installer, Cloudflare Workers chunked auto-updater with SHA-256 verification, and Discord-style persistent system tray."
-        ]
+        "version":  "v0.2.2 / v0.2.1",
+        "title":  "Updater UX",
+        "items":  [
+                      "Moved CHECK UPDATES to the topbar version pill and system tray menu."
+                  ]
     },
     {
-        "version": "v0.1.x",
-        "title": "Core Audio, Blueprint & Studio Foundation",
-        "items": [
-            "Adaptive PI clock-drift resampler (fixes long-running mic crackling), local RTX AI Voice (RVC CUDA), and Voice Changer character presets.",
-            "UE5 Blueprint-style zoomable node graph with corridor wires & shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader."
-        ]
+        "version":  "v0.2.0",
+        "title":  "Installer, Cloud Auto-Updater \u0026 Persistent Tray",
+        "items":  [
+                      "Added Inno Setup Windows installer, Cloudflare Workers chunked auto-updater with SHA-256 verification, and Discord-style persistent system tray."
+                  ]
+    },
+    {
+        "version":  "v0.1.x",
+        "title":  "Core Audio, Blueprint \u0026 Studio Foundation",
+        "items":  [
+                      "Adaptive PI clock-drift resampler (fixes long-running mic crackling), local RTX AI Voice (RVC CUDA), and Voice Changer character presets.",
+                      "UE5 Blueprint-style zoomable node graph with corridor wires \u0026 shortcuts, Atomic Hex branding, NVIDIA RTX + DeepFilterNet3 + neural Keyboard Shield, 12-band EQ with live spectrogram, WASAPI Exclusive VB-Cable, native ASIO, and Studio spoken-word audiobook reader."
+                  ]
     }
 ]
