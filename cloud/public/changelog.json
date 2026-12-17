@@ -1,5 +1,18 @@
 [
     {
+        "version":  "v0.2.23",
+        "title":  "Settings Page, Mute Shortcut \u0026 Monitor Backups",
+        "items":  [
+                      "New Settings page with full-name switches for every option",
+                      "Themes renamed DARK and LIGHT, with a much softer Light mode",
+                      "Mute shortcut that works in any app, or none",
+                      "Optional red muted indicator (text box or icon, flashing or steady) you can move and resize",
+                      "PHONES is now MONITOR with backup monitors, and the mic keeps working with no monitor",
+                      "STUDIO REC node opens Audiobook or Booth properly",
+                      "Clearer presets panel"
+                  ]
+    },
+    {
         "version":  "v0.2.22",
         "title":  "Workspaces, Speech Models \u0026 Clearer Labels",
         "items":  [
