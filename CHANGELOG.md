@@ -1,6 +1,6 @@
 # Atomic Voice — Changelog
 
-## [Unreleased] — Realistic Visual Style
+## v0.2.26 — Audio Editor, PDF Books & Studio Displays
 - New Visual style setting (Settings > Appearance): BLUEPRINT keeps the app's print look, REALISTIC shows standard studio displays. Hover any meter or graph and click its small BP / REAL chip to change just that one; right-click it to follow the setting again.
 - Realistic waveform in Audiobook and Booth: peak envelope with an inner RMS band, a dB ruler, clipped spots in red, the ACX -3 dB peak line and the -18 to -23 dB RMS band.
 - Realistic meters: peak meters with a 1.5 s hold and 20 dB/s fall-back, plus EBU R128 loudness of what apps hear: momentary, short-term, integrated (resets when you start recording, or click it), loudness range and true peak.
