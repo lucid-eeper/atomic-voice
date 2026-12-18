@@ -68,6 +68,10 @@ impl NsMode {
             _ => NsMode::Off,
         }
     }
+    /// Runs on the NVIDIA GPU (RTX, RTX+ECHO, DE-ECHO).
+    pub fn is_nvidia(self) -> bool {
+        matches!(self, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb)
+    }
     pub fn parse(s: &str) -> Option<NsMode> {
         match s.to_ascii_lowercase().as_str() {
             "off" | "none" | "0" => Some(NsMode::Off),

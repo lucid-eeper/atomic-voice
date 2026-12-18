@@ -1,5 +1,8 @@
 # Atomic Voice — Changelog
 
+## [Unreleased]
+- Fewer dropouts with RTX noise removal on laptops: while an RTX mode is chosen, Atomic Voice asks the NVIDIA driver to keep the GPU at full speed for this app only (the "Prefer maximum performance" setting). Before, the GPU could stay at its idle speed and some 10 ms audio frames finished late. Takes effect the next time the app starts; switching to another mode turns it off at the next start, and uninstalling removes it.
+
 ## v0.2.26 — Audio Editor, PDF Books & Studio Displays
 - New Visual style setting (Settings > Appearance): BLUEPRINT keeps the app's print look, REALISTIC shows standard studio displays. Hover any meter or graph and click its small BP / REAL chip to change just that one; right-click it to follow the setting again.
 - Realistic waveform in Audiobook and Booth: peak envelope with an inner RMS band, a dB ruler, clipped spots in red, the ACX -3 dB peak line and the -18 to -23 dB RMS band.

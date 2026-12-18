@@ -4964,7 +4964,15 @@ impl VoiceApp {
                     modes.push((NsMode::NvidiaRtx, "RTX (N/A)"));
                 }
                 if ink_segmented(ui, pal, &mut m, &modes, !recording)
-                    && (!matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) || rtx_ready) {
+                    && (!m.is_nvidia() || rtx_ready) {
+                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() {
+                            // The driver reads the GPU power profile at startup, so this
+                            // helps from the next start (nvprofile.rs).
+                            #[cfg(windows)]
+                            std::thread::spawn(|| {
+                                let _ = crate::nvprofile::ensure();
+                            });
+                        }
                         self.s.ns_mode = m as u32;
                     }
                 ui.add_space(6.0);
@@ -7214,6 +7222,16 @@ fn draw_logo_vector(p: &egui::Painter, rect: Rect) {
 }
 
 pub fn run() -> eframe::Result {
+    let storage_file = std::env::var_os("AV_TEST_PROFILE")
+        .map(|d| PathBuf::from(d).join("app.ron"))
+        .or_else(|| eframe::storage_dir("Atomic Voice").map(|d| d.join("app.ron")));
+    #[cfg(windows)]
+    {
+        // RTX noise removal needs the GPU at full clock; see nvprofile.rs.
+        let saved = storage_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        let mode = saved.as_deref().and_then(crate::nvprofile::saved_ns_mode).unwrap_or(0);
+        crate::nvprofile::sync_at_startup(NsMode::from_u32(mode).is_nvidia());
+    }
     let icon = egui::IconData {
         rgba: crate::logo::render_rgba(64),
         width: 64,
@@ -7229,7 +7247,7 @@ pub fn run() -> eframe::Result {
         // Window geometry is saved by the app (`track_window_geometry`), not by eframe.
         persist_window: false,
         // Testing aid: AV_TEST_PROFILE=<folder> keeps settings away from the user's own.
-        persistence_path: std::env::var_os("AV_TEST_PROFILE").map(|d| PathBuf::from(d).join("app.ron")),
+        persistence_path: storage_file,
         ..Default::default()
     };
     eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))

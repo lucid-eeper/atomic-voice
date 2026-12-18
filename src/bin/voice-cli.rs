@@ -29,6 +29,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// NVIDIA driver profile for this exe: check, set or remove "Prefer maximum performance".
+    #[command(hide = true)]
+    NvProfile { action: String },
     /// List audio devices.
     Devices {
         #[arg(long, value_enum, default_value = "wasapi")]
@@ -101,6 +104,18 @@ enum Cmd {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
+        #[cfg(windows)]
+        Cmd::NvProfile { action } => {
+            let r = match action.as_str() {
+                "set" => voice::nvprofile::ensure().map(|s| format!("{s:?}")),
+                "remove" => voice::nvprofile::remove().map(|_| "removed".to_string()),
+                _ => voice::nvprofile::state().map(|s| format!("{s:?}")),
+            };
+            println!("{r:?}");
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        Cmd::NvProfile { .. } => Ok(()),
         Cmd::Devices { backend } => devices::list(&devices::host(backend)?),
         Cmd::MeasureCable {
             backend,

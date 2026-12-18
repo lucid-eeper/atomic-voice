@@ -62,3 +62,7 @@ Name: "{autodesktop}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"; Tasks: de
 [Run]
 Filename: "{app}\AtomicVoice.exe"; Description: "Launch Atomic Voice"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\AtomicVoice.exe"; Flags: nowait postinstall skipifnotsilent
+
+[UninstallRun]
+; Removes the app's NVIDIA power profile (set while an RTX noise mode is chosen).
+Filename: "{app}\AtomicVoice.exe"; Parameters: "--remove-nv-profile"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNvProfile"

@@ -16,6 +16,8 @@ pub mod models;
 pub mod ns;
 #[cfg(windows)]
 pub mod nvafx;
+#[cfg(windows)]
+pub mod nvprofile;
 pub mod ocr;
 pub mod params;
 pub mod pdf;

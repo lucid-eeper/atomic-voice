@@ -9,6 +9,11 @@ fn main() -> eframe::Result {
             voice::tray::request_quit_existing();
             return Ok(());
         }
+        // `--remove-nv-profile`: run by the uninstaller (see nvprofile.rs).
+        if std::env::args().any(|a| a == "--remove-nv-profile") {
+            let _ = voice::nvprofile::remove();
+            return Ok(());
+        }
         let notify_existing = !std::env::args().any(|a| a == "--minimized");
         match voice::tray::acquire_single_instance(notify_existing) {
             Some(g) => g,
