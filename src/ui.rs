@@ -88,7 +88,7 @@ impl Palette {
             recessed: Color32::from_rgb(210, 207, 200),
             border: Color32::from_rgb(160, 156, 148),
             ink: Color32::from_rgb(38, 38, 42),
-            muted: Color32::from_rgb(98, 96, 92),
+            muted: Color32::from_rgb(78, 76, 72),
             accent: Color32::from_rgb(220, 66, 18),
             ok: Color32::from_rgb(14, 112, 104),
             amber: Color32::from_rgb(168, 92, 10),
@@ -762,7 +762,7 @@ impl VoiceApp {
                 ("BUILT IN", "Windows speech (fallback)", "0 MB".to_string(), "Part of Windows", None)
             };
             let in_use = if i < PACKS.len() { self.s.speech_model == PACKS[i].id } else { self.s.speech_model.is_empty() };
-            p.text(Pos2::new(col_x[0], cy), egui::Align2::LEFT_CENTER, tier, egui::FontId::monospace(11.0), if i == 1 { pal.accent } else { pal.ink });
+            p.text(Pos2::new(col_x[0], cy), egui::Align2::LEFT_CENTER, tier, egui::FontId::monospace(11.0), pal.ink);
             p.text(Pos2::new(col_x[1], cy), egui::Align2::LEFT_CENTER, name, egui::FontId::monospace(11.0), pal.ink);
             p.text(Pos2::new(col_x[2], cy), egui::Align2::LEFT_CENTER, &size, egui::FontId::monospace(11.0), pal.muted);
             let lic_r = Rect::from_min_size(Pos2::new(col_x[3], r.top() + 8.0), egui::vec2(220.0, row_h - 16.0));
@@ -946,7 +946,7 @@ impl VoiceApp {
         let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
         egui::Modal::new(egui::Id::unique("setup_guide"))
             .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(150))
+            .backdrop_color(Color32::from_black_alpha(215))
             .show(ctx, |ui| {
                 let w = 560.0;
                 ui.set_width(w);
@@ -1056,7 +1056,15 @@ impl VoiceApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if ink_button_w(ui, pal, "SKIP", false, true, 80.0, 28.0) {
+                    // SKIP is a quiet text link, so NEXT is the only button that pulls the eye.
+                    let skip = ui.add(
+                        egui::Label::new(RichText::new("Skip setup").monospace().size(11.0).underline().color(pal.muted))
+                            .sense(egui::Sense::click()),
+                    );
+                    if skip.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if skip.clicked() {
                         next = Some(None);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1318,7 +1326,7 @@ impl VoiceApp {
             (AppPage::Chain, crate::updater::CURRENT_VERSION, "Live mic chain: Blueprint routing, denoise, EQ, gate, compressor, de-esser and limiter."),
             (AppPage::Audiobook, "1.0", "Script reader with chapters, Voice Follow, DROP-IN recording and ACX checks."),
             (AppPage::Booth, "1.0", "Singing and vocal takes with a lyrics pad, live waveform and vocal transport."),
-            (AppPage::Edit, "1.0", "Open any audio file (WAV, FLAC, MP3, M4A, OGG): cut, copy, paste, fades, level, undo, export WAV or FLAC."),
+            (AppPage::Edit, "1.0", "Open any audio file to cut, fade, level and export as WAV or FLAC."),
         ];
         // Fixed-size cards laid out by rect, each with its own top-down layout.
         let gap = 12.0;
@@ -2245,6 +2253,15 @@ fn ink_scrub_bar_fmt(
         Pos2::new((rect.right() - val_box_w - 8.0).max(rect.left() + 12.0), rect.bottom()),
     );
     paint_fitted_text(p, lbl_rect, egui::Align2::LEFT_CENTER, label, 10.5, 7.5, text_col);
+    // When the handle sits under the value, give the value a small plate so the line never cuts it.
+    let edge_x = rect.left() + 1.0 + fill_w;
+    let plate = Rect::from_min_max(
+        Pos2::new(rect.right() - val_w - 8.0, rect.top() + 4.0),
+        Pos2::new(rect.right() - 2.0, rect.bottom() - 4.0),
+    );
+    if fill_w > 1.0 && edge_x > plate.left() - 1.0 && edge_x < plate.right() + 1.0 {
+        p.rect_filled(plate, 0.0, pal.recessed);
+    }
     paint_fitted_text(p, val_rect, egui::Align2::RIGHT_CENTER, &val_str, 11.0, 8.0, text_col);
 }
 
@@ -2335,7 +2352,9 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
         Pos2::new(rect.left() + 19.0, rect.top() + press_y),
         Pos2::new(rect.right() - 2.0, rect.bottom() + press_y),
     );
-    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, label, 10.0, 7.5, txt_col);
+    // A node's on/off switch says what it is now, not the same word in both states.
+    let shown = if label == "ACTIVE" { if *value { "ON" } else { "OFF" } } else { label };
+    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, shown, 10.0, 7.5, txt_col);
     if resp.clicked() {
         *value = !*value;
         true
@@ -2347,6 +2366,20 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
 fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) -> bool {
     let w = (measure_mono_text_w(ui, label, 10.0) + 32.0).max(74.0);
     ink_toggle_w(ui, pal, label, value, w, 26.0)
+}
+
+/// A place you go to (like a workspace tab): ink fill while it is the open page.
+fn nav_button(ui: &mut egui::Ui, pal: Palette, label: &str, active: bool, width: f32, height: f32) -> bool {
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
+    let rect = snap_rect(raw_rect);
+    let p = ui.painter();
+    let fill = if active { pal.ink } else if resp.hovered() { pal.surface } else { pal.recessed };
+    p.rect_filled(rect, 0.0, fill);
+    let border = if resp.hovered() && !active { pal.accent } else if active { pal.ink } else { pal.border };
+    p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
+    let txt = if active { pal.bg } else { pal.ink };
+    paint_fitted_text(p, rect.shrink2(egui::vec2(4.0, 0.0)), egui::Align2::CENTER_CENTER, label, 10.5, 7.5, txt);
+    resp.clicked()
 }
 
 fn ink_button_w(
@@ -2682,7 +2715,9 @@ fn draw_bayer_wave(
 
 fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String], allow_none: bool) {
     ui.horizontal(|ui| {
-        ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new(label).monospace().size(10.5)));
+        if !label.is_empty() {
+            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new(label).monospace().size(10.5)));
+        }
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
@@ -3539,7 +3574,8 @@ impl VoiceApp {
                         self.menu_open = !self.menu_open;
                     }
                     self.menu_anchor = mr;
-                    if ink_button_w(ui, pal, "SETTINGS", self.page == AppPage::Workspaces, true, 76.0, 24.0) {
+                    // Open SETTINGS uses the workspace tabs' ink fill, so START stays the only orange.
+                    if nav_button(ui, pal, "SETTINGS", self.page == AppPage::Workspaces, 76.0, 24.0) {
                         self.page = AppPage::Workspaces;
                     }
 
@@ -4323,10 +4359,13 @@ impl VoiceApp {
             draw_arrowhead(p, end_pt, end_dir, 5.0, wire_col);
 
             if running && on_active_path && !self.s.muted {
-                for bead in 0..3 {
+                // Signal beads: full orange only on the hovered or selected wire; elsewhere one small bead in the wire's colour.
+                let focus = is_hovered || is_sel_in || is_sel_out;
+                let (beads, r, col) = if focus { (3, pulse_r, pal.accent) } else { (1, pulse_r * 0.6, wire_col) };
+                for bead in 0..beads {
                     let t = (self.anim_t * 0.42 + w_idx as f32 * 0.17 + bead as f32 * 0.333) % 1.0;
                     let (pt, _) = sample_polyline(&poly, t);
-                    p.circle_filled(pt, pulse_r, pal.accent);
+                    p.circle_filled(pt, r, col);
                 }
             }
         }
@@ -4404,7 +4443,7 @@ impl VoiceApp {
                 pal.accent
             } else if pointer_inside && can_drop_here {
                 pal.ok
-            } else if sel || n.kind == BlueprintKind::Studio {
+            } else if sel {
                 pal.accent
             } else if on_path {
                 pal.ink
@@ -4435,7 +4474,8 @@ impl VoiceApp {
                 Pos2::new(hdr_rect.left() + 5.0 * z, hdr_rect.top()),
                 Pos2::new(hdr_rect.right() - 18.0 * z, hdr_rect.bottom()),
             );
-            paint_fitted_text(p, title_rect, egui::Align2::LEFT_CENTER, &title_lbl, title_fs, 6.5, Color32::WHITE);
+            let title_col = if hdr_col == pal.ink { pal.bg } else { Color32::WHITE };
+            paint_fitted_text(p, title_rect, egui::Align2::LEFT_CENTER, &title_lbl, title_fs, 6.5, title_col);
 
             // Pin labels inside card body + main parameter value
             if has_in {
@@ -4777,7 +4817,7 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 730.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - 788.0, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -4809,6 +4849,8 @@ impl VoiceApp {
                             self.spawn_node(BlueprintKind::VoiceFx, 0.62, 0.88, splice_wire);
                         }
                     }
+                    // Groups: add · view · history · layout · reset, with clear gaps between.
+                    ui.add_space(10.0);
                     if ink_button_w(ui, pal, "-", false, self.graph_zoom > 0.46, 22.0, 22.0) {
                         self.graph_zoom = (self.graph_zoom / 1.06).clamp(0.45, 1.85);
                     }
@@ -4819,12 +4861,14 @@ impl VoiceApp {
                     if ink_button_w(ui, pal, "+", false, self.graph_zoom < 1.84, 22.0, 22.0) {
                         self.graph_zoom = (self.graph_zoom * 1.06).clamp(0.45, 1.85);
                     }
+                    ui.add_space(10.0);
                     if ink_button_w(ui, pal, "UNDO", false, !self.undo_stack.is_empty(), 52.0, 22.0) {
                         self.undo_graph();
                     }
                     if ink_button_w(ui, pal, "REDO", false, !self.redo_stack.is_empty(), 52.0, 22.0) {
                         self.redo_graph();
                     }
+                    ui.add_space(10.0);
                     ink_toggle_w(ui, pal, "GRID", &mut self.snap_grid, 58.0, 22.0);
                     if ink_button_w(ui, pal, "AUTO-ALIGN", false, true, 88.0, 22.0) {
                         self.push_undo();
@@ -4838,6 +4882,7 @@ impl VoiceApp {
                         let fy = canvas_rect.top() + canvas_rect.height() * (0.30 + (k % 3) as f32 * 0.14);
                         self.spawn_menu_pos = Some(Pos2::new(fx, fy));
                     }
+                    ui.add_space(24.0);
                     if ink_button_w(ui, pal, "RESET", false, true, 60.0, 22.0) {
                         self.push_undo();
                         let (n, w) = Settings::default_graph();
@@ -4960,16 +5005,6 @@ impl VoiceApp {
 
         let sel_id = self.selected_node_id;
         let can_del_sel = !matches!(sel_kind, BlueprintKind::Input | BlueprintKind::Output);
-
-        if can_del_sel {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ink_button_w(ui, pal, "DELETE NODE", false, true, 96.0, 20.0) {
-                        self.delete_node(sel_id, false);
-                    }
-                });
-            });
-        }
 
         match sel_kind {
             BlueprintKind::Input => {
@@ -5508,13 +5543,24 @@ impl VoiceApp {
                     if let Some(pg) = go {
                         self.open_workspace(pg);
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    // One line instead of a second copy of the OUTPUT controls.
+                    let dest = if self.s.output_device.is_empty() { "NONE".to_string() } else { self.s.output_device.clone() };
+                    ui.label(
+                        RichText::new(format!("RECORDS THE CHAIN AS IT SOUNDS ON OUTPUT · SENDS TO {dest} · ROUTING IS ON THE OUTPUT NODE"))
+                            .monospace()
+                            .size(10.5)
+                            .color(pal.muted),
+                    );
                 }
+                if sel_kind == BlueprintKind::Output {
                 ui.label(RichText::new("OUTPUT // ROUTING & MONITOR").monospace().strong());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
-                    combo(ui, "p_mon", "MONITOR", &mut self.s.monitor_device, &outputs, true);
+                    ui.add_space(12.0);
+                    ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 22.0);
+                    combo(ui, "p_mon", "", &mut self.s.monitor_device, &outputs, true);
                 });
                 self.monitor_backups_ui(ui, pal, &outputs);
                 ui.add_space(4.0);
@@ -5526,7 +5572,7 @@ impl VoiceApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ink_toggle(ui, pal, "MONITOR", &mut self.s.monitor_on);
+                    ui.label(RichText::new("MONITOR HEARS").monospace().size(10.5).color(pal.muted));
                     ink_segmented(
                         ui,
                         pal,
@@ -5539,7 +5585,38 @@ impl VoiceApp {
                         ui.label(RichText::new(format!("{} -> {} [{out_mode}] (AI DENOISE MODEL: {})", info.input_name, info.cable_name, if info.dfn_loaded { "LOADED" } else { "NOT LOADED" })).monospace().size(11.0).color(pal.muted));
                     }
                 });
+                }
             }
+        }
+
+        // DELETE NODE lives at the bottom, away from MUTE / BYPASS, and asks once before it deletes.
+        if can_del_sel {
+            let confirm_id = egui::Id::unique("confirm_delete_node");
+            let armed: Option<u32> = ui.ctx().data(|d| d.get_temp(confirm_id));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if armed == Some(sel_id) {
+                    ui.label(RichText::new("DELETE THIS NODE?").monospace().size(10.5).color(pal.accent));
+                    if ink_button_w(ui, pal, "DELETE", false, true, 70.0, 20.0) {
+                        self.delete_node(sel_id, false);
+                        ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
+                    }
+                    if ink_button_w(ui, pal, "KEEP", false, true, 60.0, 20.0) {
+                        ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
+                    }
+                } else {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new("DELETE NODE").monospace().size(10.5).color(pal.muted))
+                            .sense(egui::Sense::click()),
+                    );
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
+                    }
+                }
+            });
         }
     }
 
@@ -5945,7 +6022,7 @@ impl VoiceApp {
                 self.confirm_delete_preset = None;
             }
         }
-        ui.label(RichText::new("PRESETS").monospace().strong().size(10.5).color(pal.muted));
+        ui.label(RichText::new("CHAIN PRESETS").monospace().strong().size(10.5).color(pal.muted));
         ui.add_space(3.0);
 
         if let Some((old_name, mut draft)) = self.renaming_preset.take() {
@@ -7200,7 +7277,9 @@ fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32
         return pal.border;
     }
     match kind {
-        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio | BlueprintKind::VoiceFx | BlueprintKind::AiVoice => pal.accent,
+        // Endpoints get a plain ink header: orange now means "selected".
+        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => pal.ink,
+        BlueprintKind::VoiceFx | BlueprintKind::AiVoice => pal.accent,
         BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
         BlueprintKind::Denoise => pal.amber,
         BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter => {
@@ -7351,19 +7430,7 @@ fn draw_thresh_scope(
             [Pos2::new(rect.left(), pk_y), Pos2::new(rect.right(), pk_y)],
             Stroke::new(1.2, pk_col),
         );
-        let lbl_y = (pk_y - 2.0).max(rect.top() + 12.0);
-        let pill = Rect::from_min_max(
-            Pos2::new(rect.left() + 42.0, lbl_y - 13.0),
-            Pos2::new(rect.left() + 128.0, lbl_y),
-        );
-        p.rect_filled(pill, 0.0, pal.bg.linear_multiply(0.85));
-        p.text(
-            Pos2::new(rect.left() + 46.0, lbl_y - 1.0),
-            egui::Align2::LEFT_BOTTOM,
-            format!("MAX {:.1} dB", peak_hold_db),
-            egui::FontId::monospace(10.5),
-            pk_col,
-        );
+        // The MAX value is shown once, on the MAX button above the graph.
     }
 
     // Draggable Threshold line
@@ -7603,17 +7670,23 @@ fn settings_heading(ui: &mut egui::Ui, pal: Palette, title: &str) {
 
 /// One setting: full name and a one-line explanation on the left, its control on the right.
 fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
-    let row_h = 56.0;
+    let ctl_w = 340.0_f32.min(w * 0.45);
+    // The row grows with its wrapped description, so long help text never runs into the next row.
+    let desc_h = ui
+        .painter()
+        .layout(desc.to_string(), egui::FontId::monospace(11.0), pal.muted, (w - ctl_w - 12.0).max(80.0))
+        .size()
+        .y;
+    let row_h = (desc_h + 34.0).max(56.0);
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::hover());
     let r = snap_rect(r);
     ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
-    let ctl_w = 340.0_f32.min(w * 0.45);
     let text_r = Rect::from_min_max(r.min + egui::vec2(0.0, 6.0), Pos2::new(r.right() - ctl_w - 12.0, r.bottom() - 4.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(text_r).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(RichText::new(title).monospace().strong().size(12.0).color(pal.ink));
-        ui.add(egui::Label::new(RichText::new(desc).monospace().size(11.0).color(pal.muted)).truncate())
-            .on_hover_text(desc);
+        // Wrap onto a second line instead of cutting the sentence off.
+        ui.add(egui::Label::new(RichText::new(desc).monospace().size(11.0).color(pal.muted)).wrap());
     });
     let ctl_r = Rect::from_min_max(Pos2::new(r.right() - ctl_w, r.top() + 6.0), Pos2::new(r.right(), r.bottom() - 6.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(ctl_r).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {

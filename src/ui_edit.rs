@@ -449,17 +449,30 @@ impl VoiceApp {
         ui.add_space(4.0);
 
         let Some(src) = self.ed.src.clone() else {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(w, WAVE_H + OVERVIEW_H), egui::Sense::hover());
+            // Empty state: the drop zone fills the page, with a dashed edge and one clear line.
+            let h = (ui.available_height() - 8.0).max(WAVE_H + OVERVIEW_H);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
             let p = ui.painter();
             p.rect_filled(r, 0.0, pal.recessed);
-            p.rect_stroke(r, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-            p.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "OPEN OR DROP AN AUDIO FILE · WAV, FLAC, MP3, M4A / M4B, OGG, AIFF",
-                egui::FontId::monospace(12.0),
-                pal.muted,
-            );
+            let dash = Stroke::new(1.5, pal.border);
+            let r2 = r.shrink(10.0);
+            for (a, b) in [
+                (r2.left_top(), r2.right_top()),
+                (r2.right_top(), r2.right_bottom()),
+                (r2.right_bottom(), r2.left_bottom()),
+                (r2.left_bottom(), r2.left_top()),
+            ] {
+                p.extend(egui::Shape::dashed_line(&[a, b], dash, 10.0, 6.0));
+            }
+            // Down arrow into a tray.
+            let c = r.center() - egui::vec2(0.0, 34.0);
+            let s = Stroke::new(2.0, pal.muted);
+            p.line_segment([c + egui::vec2(0.0, -18.0), c + egui::vec2(0.0, 8.0)], s);
+            p.line_segment([c + egui::vec2(-9.0, -1.0), c + egui::vec2(0.0, 8.0)], s);
+            p.line_segment([c + egui::vec2(9.0, -1.0), c + egui::vec2(0.0, 8.0)], s);
+            p.line_segment([c + egui::vec2(-18.0, 14.0), c + egui::vec2(18.0, 14.0)], s);
+            p.text(r.center() + egui::vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, "DROP AN AUDIO FILE HERE, OR PRESS OPEN…", egui::FontId::monospace(13.0), pal.ink);
+            p.text(r.center() + egui::vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, "WAV · FLAC · MP3 · M4A / M4B · OGG · AIFF", egui::FontId::monospace(11.0), pal.muted);
             return;
         };
         let total = self.ed.tl.len();
