@@ -27,7 +27,7 @@ pub const EXAMPLES: &[(&str, &str, &str)] = &[
         Outside the hull, the thrusters fired a micro-correction burst, nudging the dish three degrees toward the dark. If the signal held steady for ninety more seconds, Meridian would be the first human outpost to answer.",
     ),
     (
-        "NON-FIC",
+        "NON-FICTION",
         "The Architecture of Human Voice",
         "Every spoken sentence begins long before a single sound wave leaves your lips. A quiet column of air rises from the diaphragm, presses gently against twin folds of muscle inside the larynx, and bursts into a bright spectrum of harmonic overtones.\n\n\
         From there, the throat, tongue, and soft palate act like a living acoustic studio. Raising the tongue by two millimeters shifts a vowel from warm chest resonance into crisp forward presence; relaxing the jaw opens space for low frequencies that carry authority without forcing volume.\n\n\

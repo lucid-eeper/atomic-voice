@@ -111,6 +111,16 @@ enum AppPage {
 }
 
 impl AppPage {
+    /// Fixed number shown on each workspace tab, whichever others are open.
+    fn tab_number(self) -> u32 {
+        match self {
+            AppPage::Chain => 1,
+            AppPage::Audiobook => 2,
+            AppPage::Booth => 3,
+            AppPage::Workspaces => 0,
+        }
+    }
+
     fn tab_name(self) -> &'static str {
         match self {
             AppPage::Chain => "CHAIN",
@@ -223,6 +233,8 @@ pub struct VoiceApp {
     menu_open: bool,
     /// The + tab's list of closed workspaces.
     add_menu_open: bool,
+    /// First-launch setup guide: the step shown, or None when closed.
+    setup_step: Option<u8>,
     add_anchor: Rect,
     menu_anchor: Rect,
     /// Speech model downloads (Workspaces page) and a model to switch to once its download ends.
@@ -409,6 +421,7 @@ impl VoiceApp {
             window_restored: false,
             menu_open: false,
             add_menu_open: false,
+            setup_step: if first_run { Some(0) } else { None },
             add_anchor: Rect::NOTHING,
             menu_anchor: Rect::NOTHING,
             models: crate::models::ModelManager::default(),
@@ -695,10 +708,10 @@ impl VoiceApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(lic_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 match url {
                     Some(u) => {
-                        ui.hyperlink_to(RichText::new(licence).monospace().size(10.5).color(pal.muted), u);
+                        ui.hyperlink_to(RichText::new(licence).monospace().size(11.0).color(pal.muted), u);
                     }
                     None => {
-                        ui.label(RichText::new(licence).monospace().size(10.5).color(pal.muted));
+                        ui.label(RichText::new(licence).monospace().size(11.0).color(pal.muted));
                     }
                 }
             });
@@ -758,7 +771,7 @@ impl VoiceApp {
         }
         if let Some(n) = PACKS.iter().find_map(|p| p.notice.filter(|_| crate::models::is_installed(p) || self.models.busy(p.id))) {
             ui.add_space(6.0);
-            ui.label(RichText::new(n).monospace().size(10.0).color(pal.muted));
+            ui.label(RichText::new(n).monospace().size(11.0).color(pal.muted));
         }
         if let Some((m, err)) = &self.model_msg {
             ui.add_space(6.0);
@@ -834,6 +847,143 @@ impl VoiceApp {
         }
     }
 
+    /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
+    fn setup_guide_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let step = self.setup_step.unwrap_or(0).min(2);
+        let mut next: Option<Option<u8>> = None;
+        let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::new("setup_guide"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(150))
+            .show(ctx, |ui| {
+                let w = 560.0;
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("SETUP GUIDE").monospace().strong().size(14.0).color(pal.ink));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("STEP {} OF 3", step + 1)).monospace().size(11.0).color(pal.muted));
+                    });
+                });
+                // Step bar
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 4.0), egui::Sense::hover());
+                for k in 0..3 {
+                    let seg = Rect::from_min_size(
+                        Pos2::new(bar.left() + k as f32 * (w / 3.0), bar.top()),
+                        egui::vec2(w / 3.0 - 4.0, 4.0),
+                    );
+                    ui.painter().rect_filled(seg, 0.0, if k as u8 <= step { pal.accent } else { pal.recessed });
+                }
+                ui.add_space(6.0);
+                let body = |ui: &mut egui::Ui, t: &str| {
+                    ui.add(egui::Label::new(RichText::new(t).monospace().size(11.5).color(pal.muted)).wrap());
+                };
+                match step {
+                    0 => {
+                        ui.label(RichText::new("1. PICK YOUR MICROPHONE").monospace().strong().size(13.0).color(pal.ink));
+                        body(ui, "Choose the device your microphone is plugged into. For an audio interface with several inputs, pick the channel your mic is on.");
+                        if self.s.input_mode == InputMode::Asio {
+                            body(ui, &format!("Right now you are using the ASIO driver \"{}\". Pick a device below to switch to standard Windows audio instead.", self.s.asio_device));
+                        }
+                        let mut mic = if self.s.input_mode == InputMode::Asio { String::new() } else { self.s.input_device.clone() };
+                        egui::ComboBox::from_id_salt("guide_mic")
+                            .selected_text(if mic.is_empty() { "Choose a microphone...".to_string() } else { mic.clone() })
+                            .width(w - 10.0)
+                            .show_ui(ui, |ui| {
+                                for o in self.inputs.clone() {
+                                    ui.selectable_value(&mut mic, o.clone(), o);
+                                }
+                            });
+                        if !mic.is_empty() && (mic != self.s.input_device || self.s.input_mode == InputMode::Asio) {
+                            self.s.input_device = mic;
+                            if self.s.input_mode == InputMode::Asio {
+                                self.s.input_mode = InputMode::Standard;
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            self.channel_pills_ui(ui, pal);
+                        });
+                        body(ui, "The green line under each channel shows its level once audio is running.");
+                    }
+                    1 => {
+                        ui.label(RichText::new("2. PICK YOUR VIRTUAL MIC").monospace().strong().size(13.0).color(pal.ink));
+                        body(ui, "Other apps (Discord, Zoom, OBS, games) hear Atomic Voice through a virtual audio cable. Pick its playback side here, usually named like \"CABLE Input\".");
+                        body(ui, "Then, in those apps, choose the cable's recording side (usually \"CABLE Output\") as your microphone.");
+                        let mut out = self.s.output_device.clone();
+                        egui::ComboBox::from_id_salt("guide_cable")
+                            .selected_text(if out.is_empty() { "Choose the virtual mic output...".to_string() } else { out.clone() })
+                            .width(w - 10.0)
+                            .show_ui(ui, |ui| {
+                                for o in self.outputs.clone() {
+                                    ui.selectable_value(&mut out, o.clone(), o);
+                                }
+                            });
+                        if out != self.s.output_device {
+                            self.s.output_device = out;
+                        }
+                        if !self.outputs.iter().any(|o| o.to_ascii_lowercase().contains("cable")) {
+                            ui.label(RichText::new("No virtual cable found. Install a free virtual audio cable, then press REFRESH.").monospace().size(11.0).color(pal.amber));
+                            if ink_button_w(ui, pal, "REFRESH DEVICES", false, true, 160.0, 24.0) {
+                                self.refresh_devices();
+                            }
+                        }
+                    }
+                    _ => {
+                        ui.label(RichText::new("3. TEST IT").monospace().strong().size(13.0).color(pal.ink));
+                        let running = matches!(self.state, EngineState::Running { .. });
+                        if !running {
+                            body(ui, "Press START to turn the audio on.");
+                            if ink_button_w(ui, pal, "START", true, self.devices_ready(), 120.0, 28.0) {
+                                self.start();
+                            }
+                            if !self.devices_ready() {
+                                ui.label(RichText::new("Go back and pick both a microphone and a virtual mic first.").monospace().size(11.0).color(pal.amber));
+                            }
+                        } else {
+                            body(ui, "Say a few words. The bar below should jump as you talk. If it stays still, try the other channel, or go back and pick another microphone.");
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
+                            let r = snap_rect(r);
+                            let n = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
+                            let p = ui.painter();
+                            p.rect_filled(r, 0.0, pal.recessed);
+                            p.rect_filled(Rect::from_min_size(r.min, egui::vec2(r.width() * n, r.height())), 0.0, if self.meter_in > -3.0 { pal.accent } else { pal.ok });
+                            p.rect_stroke(r, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                            p.text(r.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, if self.meter_in < -90.0 { "YOUR MIC  SILENT".to_string() } else { format!("YOUR MIC  {:.0} dB", self.meter_in) }, egui::FontId::monospace(11.0), pal.ink);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                self.channel_pills_ui(ui, pal);
+                            });
+                            if self.s.muted {
+                                ui.label(RichText::new("Your mic is muted. Press MUTE in the top bar to unmute.").monospace().size(11.0).color(pal.amber));
+                            }
+                            body(ui, "To hear yourself, wear headphones and turn on HEAR in the top bar.");
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ink_button_w(ui, pal, "SKIP", false, true, 80.0, 28.0) {
+                        next = Some(None);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let last = step == 2;
+                        if ink_button_w(ui, pal, if last { "FINISH" } else { "NEXT" }, true, true, 110.0, 28.0) {
+                            next = Some(if last { None } else { Some(step + 1) });
+                        }
+                        if step > 0 && ink_button_w(ui, pal, "BACK", false, true, 80.0, 28.0) {
+                            next = Some(Some(step - 1));
+                        }
+                    });
+                });
+                ui.label(RichText::new("You can run this again any time from SETTINGS.").monospace().size(10.5).color(pal.muted));
+            });
+        if let Some(n) = next {
+            self.setup_step = n;
+        }
+    }
+
     /// The + tab's dropdown: one row per closed workspace.
     fn add_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         let w = 300.0;
@@ -861,7 +1011,7 @@ impl VoiceApp {
                             if ink_button_w(ui, pal, name, false, true, w - 20.0, 26.0) {
                                 pick = Some(pg);
                             }
-                            ui.label(RichText::new(desc).monospace().size(10.0).color(pal.muted));
+                            ui.label(RichText::new(desc).monospace().size(11.0).color(pal.muted));
                         }
                     });
             });
@@ -1011,6 +1161,13 @@ impl VoiceApp {
         }
 
         settings_heading(ui, pal, "APP");
+        let mut guide = false;
+        settings_row(ui, pal, row_w, "Setup guide", "Walks you through picking your mic and your virtual mic, then testing them. It opens by itself the first time.", |ui| {
+            guide = ink_button_w(ui, pal, "RUN SETUP GUIDE AGAIN", false, true, 190.0, 26.0);
+        });
+        if guide {
+            self.setup_step = Some(0);
+        }
         settings_row(ui, pal, row_w, "Start audio when the app opens", "Starts your mic chain automatically every time Atomic Voice opens, so you never have to press START.", |ui| {
             ink_switch(ui, pal, &mut self.s.start_on_launch);
         });
@@ -2811,10 +2968,10 @@ impl eframe::App for VoiceApp {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     // Workspace tabs: Chain is pinned; others have a close box that frees their memory.
                     let mut close_req = None;
-                    for (i, pg) in self.open_tabs().into_iter().enumerate() {
+                    for pg in self.open_tabs() {
                         let active = self.page == pg;
                         let closable = pg != AppPage::Chain;
-                        let lbl = format!("{:02} // {}", i + 1, pg.tab_name());
+                        let lbl = format!("{:02} // {}", pg.tab_number(), pg.tab_name());
                         let x_w = if closable { 22.0 } else { 0.0 };
                         let tab_w = (measure_mono_text_w(ui, &lbl, 10.5) + 24.0 + x_w).max(96.0);
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 24.0), egui::Sense::click());
@@ -3020,7 +3177,8 @@ impl eframe::App for VoiceApp {
                                 let delay = in_ms + ns_ms + fill_ms + cable_ms;
                                 let glitches = stats.cable_underruns.load(Ordering::Relaxed);
                                 let tip = format!(
-                                    "IN: {in_ms:.1}ms + NS: {ns_ms:.0}ms + BUF: {fill_ms:.1}ms + OUT: {cable_ms:.1}ms = {delay:.0}ms\nTip: Use DENOISE FAST (20ms) + ASIO 64-buf for lowest latency"
+                                    "Mic on input channel {ch}. Total delay {delay:.0} ms:\n  mic {in_ms:.1} ms + denoise {ns_ms:.0} ms + buffer {fill_ms:.1} ms + virtual mic {cable_ms:.1} ms\nDropouts (short gaps in the virtual mic) since START: {glitches}\nTip: DENOISE FAST and an ASIO driver give the lowest delay.",
+                                    ch = self.s.input_channel
                                 );
                                 let no_mon = self.s.monitor_on
                                     && matches!(&self.state, EngineState::Running { devices, .. } if devices.3.is_empty());
@@ -3032,7 +3190,16 @@ impl eframe::App for VoiceApp {
                                         Some("No monitor device is connected, so you can't hear yourself. Your mic and virtual mic keep working.\nPlug one in, or add backups under OUTPUT → MONITOR.".to_string()),
                                     )
                                 } else {
-                                    (format!("CH{} · {:>2.0}ms · {}gl", self.s.input_channel, delay, glitches), pal.muted, false, Some(tip))
+                                    (
+                                        if glitches > 0 {
+                                            format!("CH {} · {:.0} MS · {} DROPOUT{}", self.s.input_channel, delay, glitches, if glitches == 1 { "" } else { "S" })
+                                        } else {
+                                            format!("CH {} · {:.0} MS DELAY", self.s.input_channel, delay)
+                                        },
+                                        if glitches > 0 { pal.amber } else { pal.muted },
+                                        false,
+                                        Some(tip),
+                                    )
                                 }
                             }
                         }
@@ -3041,7 +3208,7 @@ impl eframe::App for VoiceApp {
                         EngineState::Stopped => ("STANDBY".to_string(), pal.muted, false, None),
                     };
                     if show_tel || has_err {
-                        let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(148.0, 24.0), egui::Sense::click());
+                        let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(176.0, 24.0), egui::Sense::click());
                         let tel_r = snap_rect(tel_r);
                         let tp = ui.painter();
                         tp.rect_filled(tel_r, 0.0, pal.recessed);
@@ -3062,8 +3229,8 @@ impl eframe::App for VoiceApp {
                     }
 
                     if show_meter && (show_tel || !has_err) {
-                        // Compact Live I/O + GR Meter Pill (88 x 24)
-                        let (mr, _) = ui.allocate_exact_size(egui::vec2(88.0, 24.0), egui::Sense::hover());
+                        // Labelled level meter: mic in, virtual mic out, and gain reduction.
+                        let (mr, mresp) = ui.allocate_exact_size(egui::vec2(124.0, 24.0), egui::Sense::hover());
                         let mr = snap_rect(mr);
                         let mp = ui.painter();
                         mp.rect_filled(mr, 0.0, pal.recessed);
@@ -3071,24 +3238,29 @@ impl eframe::App for VoiceApp {
                         let in_n = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
                         let out_n = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
                         let gr_n = ((-self.comp_gr_db - self.lim_gr_db) / 16.0).clamp(0.0, 1.0);
-                        let bar_w = mr.width() - 10.0;
-                        mp.rect_filled(
-                            Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 5.0), egui::vec2(bar_w * in_n, 4.0)),
-                            0.0,
-                            pal.ok,
-                        );
-                        mp.rect_filled(
-                            Rect::from_min_size(Pos2::new(mr.left() + 5.0, mr.top() + 11.0), egui::vec2(bar_w * out_n, 4.0)),
-                            0.0,
-                            if self.meter_out > -1.0 { pal.accent } else { pal.ink },
-                        );
+                        let lbl_w = 26.0;
+                        let bx = mr.left() + 4.0 + lbl_w;
+                        let bar_w = mr.right() - 5.0 - bx;
+                        let f = egui::FontId::monospace(8.0);
+                        mp.text(Pos2::new(mr.left() + 5.0, mr.top() + 7.5), egui::Align2::LEFT_CENTER, "IN", f.clone(), pal.muted);
+                        mp.text(Pos2::new(mr.left() + 5.0, mr.top() + 16.5), egui::Align2::LEFT_CENTER, "OUT", f, pal.muted);
+                        for (k, (y, n)) in [(mr.top() + 5.0, in_n), (mr.top() + 14.0, out_n)].into_iter().enumerate() {
+                            mp.rect_filled(Rect::from_min_size(Pos2::new(bx, y), egui::vec2(bar_w, 5.0)), 0.0, pal.border.linear_multiply(0.35));
+                            let col = if k == 0 { pal.ok } else if self.meter_out > -1.0 { pal.accent } else { pal.ink };
+                            mp.rect_filled(Rect::from_min_size(Pos2::new(bx, y), egui::vec2(bar_w * n, 5.0)), 0.0, col);
+                        }
                         if gr_n > 0.02 {
                             mp.rect_filled(
-                                Rect::from_min_size(Pos2::new(mr.right() - 5.0 - bar_w * gr_n, mr.top() + 17.0), egui::vec2(bar_w * gr_n, 2.5)),
+                                Rect::from_min_size(Pos2::new(mr.right() - 5.0 - bar_w * gr_n, mr.top() + 20.5), egui::vec2(bar_w * gr_n, 2.0)),
                                 0.0,
                                 pal.accent,
                             );
                         }
+                        let _ = mresp.on_hover_text(format!(
+                            "IN: your mic ({:.0} dB)\nOUT: what apps hear from the virtual mic ({})\nThin red line: how much the compressor and limiter are turning you down",
+                            self.meter_in,
+                            if self.s.muted { "muted".to_string() } else { format!("{:.0} dB", self.meter_out) }
+                        ));
                     }
                 });
             });
@@ -3098,6 +3270,9 @@ impl eframe::App for VoiceApp {
 
         if self.add_menu_open {
             self.add_menu_ui(&ctx, pal);
+        }
+        if self.setup_step.is_some() {
+            self.setup_guide_ui(&ctx, pal);
         }
         if self.menu_open {
             self.top_menu_ui(&ctx, pal);
@@ -4436,7 +4611,7 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
                 });
                 ui.add_space(3.0);
-                ui.label(RichText::new("USB / 3.5mm mics: use LOW LAT or STD · Multi-channel XLR interfaces: pick Ch 1-4 or ASIO").monospace().size(10.5).color(pal.muted));
+                ui.label(RichText::new("USB / 3.5mm mics: use LOW LAT or STD · Multi-channel XLR interfaces: pick Ch 1-4 or ASIO").monospace().size(11.0).color(pal.muted));
             }
             BlueprintKind::Hpf => {
                 ui.horizontal(|ui| {
@@ -4447,7 +4622,7 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 ink_scrub_bar(ui, pal, "CUTOFF FREQ", &mut self.s.lowcut_hz, 40.0..=200.0, 80.0, " Hz", self.s.lowcut_on, avail_w * 0.78);
                 ui.add_space(6.0);
-                ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in EQ spectrogram).").monospace().size(10.5).color(pal.muted));
+                ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in EQ spectrogram).").monospace().size(11.0).color(pal.muted));
             }
             BlueprintKind::Denoise => {
                 ui.horizontal(|ui| {
@@ -4464,7 +4639,7 @@ impl VoiceApp {
                     } else {
                         ("ACTIVE", pal.ok)
                     };
-                    ui.label(RichText::new(format!("VAD: {vad_lbl}")).monospace().size(10.0).color(vad_col));
+                    ui.label(RichText::new(format!("VOICE DETECTION: {vad_lbl}")).monospace().size(10.0).color(vad_col));
                 });
                 ui.add_space(6.0);
                 let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
@@ -4498,7 +4673,7 @@ impl VoiceApp {
                         ink_scrub_bar_fmt(ui, pal, "RTX INTENSITY", &mut self.s.ns_rtx_intensity, 0.0..=1.0, 0.90, true, w2, |v| {
                             format!("{:.0}%", v * 100.0)
                         });
-                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w2, |v| {
+                        ink_scrub_bar_fmt(ui, pal, "KEYBOARD SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w2, |v| {
                             if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
                         });
                     });
@@ -4524,7 +4699,7 @@ impl VoiceApp {
                         ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w3, |v| {
                             if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
                         });
-                        ink_scrub_bar_fmt(ui, pal, "KB SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w3, |v| {
+                        ink_scrub_bar_fmt(ui, pal, "KEYBOARD SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w3, |v| {
                             if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
                         });
                     });
@@ -4532,12 +4707,12 @@ impl VoiceApp {
                 }
                 ui.add_space(3.0);
                 let note = match m {
-                    NsMode::NvidiaRtx => "NVIDIA RTX Denoiser 48kHz (10ms) · GPU voice isolation + KB SHIELD.",
+                    NsMode::NvidiaRtx => "NVIDIA RTX Denoiser 48kHz (10ms) · GPU voice isolation + keyboard shield.",
                     NsMode::NvidiaRtxDereverb => "NVIDIA RTX + Echo 48kHz (10ms) · Removes room echo AND background noise.",
                     NsMode::NvidiaDereverb => "NVIDIA Room De-Echo 48kHz (10ms) · Removes room reverb only (natural room tone).",
-                    _ => "FAST = 20ms low-latency · RTX / RTX+ECHO = 10ms GPU TensorRT · KB SHIELD blocks clicks.",
+                    _ => "FAST = 20 ms, lowest delay · RTX and RTX+ECHO = 10 ms on an NVIDIA graphics card · KEYBOARD SHIELD hides key clicks.",
                 };
-                ui.label(RichText::new(note).monospace().size(10.0).color(pal.muted));
+                ui.label(RichText::new(note).monospace().size(11.0).color(pal.muted));
             }
             BlueprintKind::Gate => {
                 ui.horizontal(|ui| {
@@ -4954,7 +5129,7 @@ impl VoiceApp {
                     );
                     if let EngineState::Running { info, .. } = &self.state {
                         let out_mode = if info.cable_config.starts_with("exclusive") { "EXCLUSIVE" } else { "SHARED" };
-                        ui.label(RichText::new(format!("{} -> {} [{out_mode}] (DFN3: {})", info.input_name, info.cable_name, if info.dfn_loaded { "ON" } else { "OFF" })).monospace().size(10.0).color(pal.muted));
+                        ui.label(RichText::new(format!("{} -> {} [{out_mode}] (AI DENOISE MODEL: {})", info.input_name, info.cable_name, if info.dfn_loaded { "LOADED" } else { "NOT LOADED" })).monospace().size(11.0).color(pal.muted));
                     }
                 });
             }
@@ -5476,7 +5651,7 @@ impl VoiceApp {
             EngineState::Running { stats, .. } => (stats.input_channels.load(Ordering::Relaxed) as usize).clamp(2, 4),
             _ => 2,
         };
-        ui.label(RichText::new("CH").monospace().size(10.5).color(pal.muted));
+        ui.label(RichText::new("CH").monospace().size(11.0).color(pal.muted));
         for ch in 1..=ch_count {
             let active = self.s.input_channel == ch;
             let cp = ((self.ch_meters[ch - 1] + 60.0) / 60.0).clamp(0.0, 1.0);
@@ -5549,7 +5724,7 @@ impl VoiceApp {
                         ui.set_min_height(total_h - 18.0);
 
                         if self.book_show_chapters {
-                            let chap_w = 172.0;
+                            let chap_w = (ui.available_width() * 0.22).clamp(200.0, 300.0);
                             let reader_w = (ui.available_width() - chap_w - 8.0).max(220.0);
                             let active_word = self.reader_follower.cursor;
                             ui.horizontal_top(|ui| {
@@ -5573,19 +5748,32 @@ impl VoiceApp {
                                                     let done = self.chapter_rec_counts.get(ci).copied().unwrap_or(0);
                                                     let total = ch.sentence_total.max(1);
                                                     let cw = ui.available_width();
-                                                    let top = ui.cursor().min;
-                                                    if ink_button_w(ui, pal, &ch.title, is_cur, true, cw, 26.0) {
+                                                    // Chapter name wraps onto as many lines as it needs.
+                                                    let galley = ui.painter().layout(
+                                                        ch.title.clone(),
+                                                        egui::FontId::monospace(11.0),
+                                                        if is_cur { pal.bg } else { pal.ink },
+                                                        cw - 16.0,
+                                                    );
+                                                    let row_h = galley.size().y + 16.0;
+                                                    let (row, resp) = ui.allocate_exact_size(egui::vec2(cw, row_h), egui::Sense::click());
+                                                    let row = snap_rect(row);
+                                                    let top = row.min;
+                                                    let p = ui.painter();
+                                                    p.rect_filled(row, 0.0, if is_cur { pal.accent } else { pal.recessed });
+                                                    p.rect_stroke(row, 0.0, Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+                                                    p.galley(Pos2::new(row.left() + 8.0, row.top() + 7.0), galley, pal.ink);
+                                                    if resp.clicked() {
                                                         jump = Some(ch.start_word);
                                                     }
                                                     // Thin progress bar along the bottom edge: recorded / total sentences.
-                                                    let bar = Rect::from_min_size(Pos2::new(top.x + 2.0, top.y + 26.0 - 4.0), egui::vec2((cw - 4.0).max(0.0), 2.0));
+                                                    let bar = Rect::from_min_size(Pos2::new(top.x + 2.0, top.y + row_h - 4.0), egui::vec2((cw - 4.0).max(0.0), 2.0));
                                                     let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
                                                     ui.painter().rect_filled(bar, 0.0, pal.border.linear_multiply(0.5));
                                                     if frac > 0.0 {
                                                         ui.painter().rect_filled(Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height())), 0.0, pal.ok);
                                                     }
-                                                    let hover = Rect::from_min_size(top, egui::vec2(cw, 26.0));
-                                                    ui.interact(hover, ui.scope_id().with(("chap_tip", ci)), egui::Sense::hover()).on_hover_text(format!(
+                                                    resp.on_hover_text(format!(
                                                         "Pages {}-{} · {}/{} sentences recorded",
                                                         ch.start_page + 1,
                                                         ch.end_page + 1,
@@ -5648,7 +5836,7 @@ impl VoiceApp {
                         });
                     });
                     ui.add_space(4.0);
-                    if ink_button_w(ui, pal, "APPLY AUDIOBOOK SETUP (BROADCAST + 24B)", false, !recording, inner_w, 24.0) {
+                    if ink_button_w(ui, pal, "APPLY AUDIOBOOK SETUP (BROADCAST PRESET, 24-BIT)", false, !recording, inner_w, 24.0) {
                         self.s.load_preset("broadcast");
                         self.s.ns_mode = NsMode::Best as u32;
                         self.s.rec_format = RecFormat::Int24;
@@ -5756,7 +5944,7 @@ impl VoiceApp {
                         if !recording {
                             ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
                             ink_toggle_w(ui, pal, "PROCESSED", &mut self.s.rec_processed, 92.0, 22.0);
-                            ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
+                            ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24-BIT"), (RecFormat::Float32, "32-BIT FLOAT")], true, 22.0);
                         }
                         if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
                             let d = self.rec_dir();
@@ -5879,10 +6067,10 @@ impl VoiceApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().item_spacing.y = 4.0;
             ink_toggle_w(ui, pal, "CHAPTERS", &mut self.book_show_chapters, 78.0, 22.0);
-            ui.label(RichText::new("READ:").monospace().size(9.5).color(pal.muted));
+            ui.label(RichText::new("SAMPLE SCRIPTS:").monospace().size(11.0).color(pal.muted));
             for &(short_lbl, title, body) in reader::EXAMPLES {
                 let active = self.reader_doc.title == title;
-                if ink_button_w(ui, pal, short_lbl, active, true, 64.0, 22.0) {
+                if ink_button_w(ui, pal, short_lbl, active, true, (short_lbl.chars().count() as f32 * 7.2 + 18.0).max(64.0), 22.0) {
                     self.load_reader_text(title.to_string(), body.to_string(), String::new());
                 }
             }
@@ -6017,7 +6205,7 @@ impl VoiceApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.reader_doc.title.as_str()).monospace().strong().size(11.0).color(pal.ink));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE").monospace().size(9.0).color(pal.muted));
+                    ui.label(RichText::new("CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE").monospace().size(10.5).color(pal.muted));
                 });
             });
             ui.separator();
@@ -6145,6 +6333,7 @@ impl VoiceApp {
                 sp.rect_stroke(strip_r, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
 
                 let n = page_sents.len() as f32;
+                let mut sent_tip: Option<String> = None;
                 let inner = strip_r.shrink(2.0);
                 let seg_w = (inner.width() / n).max(2.0);
                 for (i, &(sid, first_w)) in page_sents.iter().enumerate() {
@@ -6160,6 +6349,36 @@ impl VoiceApp {
                     };
                     sp.rect_filled(sr, 0.0, col);
                     sp.rect_stroke(sr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                    if strip_resp.hover_pos().is_some_and(|hp| sr.contains(hp)) {
+                        let words: Vec<&str> = self.reader_doc.tokens[first_w..]
+                            .iter()
+                            .take_while(|t| t.sentence_id == sid)
+                            .take(10)
+                            .map(|t| t.word.as_str())
+                            .collect();
+                        let chapter = self
+                            .reader_doc
+                            .chapters
+                            .iter()
+                            .find(|c| first_w >= c.start_word && first_w < c.end_word)
+                            .map(|c| c.title.clone())
+                            .unwrap_or_default();
+                        let state = if active_sid == Some(sid) {
+                            "reading now"
+                        } else if self.recorded_sentences.contains(&sid) {
+                            "recorded"
+                        } else {
+                            "not recorded yet"
+                        };
+                        let head = if chapter.is_empty() { String::new() } else { format!("{chapter}\n") };
+                        sent_tip = Some(format!(
+                            "{head}Page {} · sentence {} of {} · {state}\n\"{}...\"\nClick to jump here.",
+                            cur_page + 1,
+                            i + 1,
+                            page_sents.len(),
+                            words.join(" ")
+                        ));
+                    }
                     if strip_resp.clicked() {
                         if let Some(pos) = strip_resp.interact_pointer_pos() {
                             if sr.contains(pos) {
@@ -6168,6 +6387,9 @@ impl VoiceApp {
                             }
                         }
                     }
+                }
+                if let Some(t) = sent_tip {
+                    let _ = strip_resp.on_hover_text(t);
                 }
             }
         }
@@ -6203,6 +6425,24 @@ impl VoiceApp {
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
+    /// A line of guidance in the middle of the Booth waveform while it has nothing to show.
+    fn booth_wave_hint(&self, p: &egui::Painter, r: Rect, pal: Palette, running: bool) {
+        let msg = if !running {
+            "PRESS START TO SEE YOUR VOICE HERE"
+        } else if self.s.muted {
+            "MIC MUTED · UNMUTE TO SEE YOUR VOICE"
+        } else if self.out_is_silent {
+            "SING OR SPEAK · YOUR WAVEFORM SHOWS HERE"
+        } else {
+            return;
+        };
+        let g = p.layout_no_wrap(msg.to_string(), egui::FontId::monospace(12.0), pal.muted);
+        let br = Rect::from_center_size(r.center(), g.size() + egui::vec2(24.0, 14.0));
+        p.rect_filled(br, 0.0, pal.bg);
+        p.rect_stroke(br, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        p.galley(br.center() - g.size() / 2.0, g, pal.muted);
+    }
+
     fn booth_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
@@ -6241,7 +6481,7 @@ impl VoiceApp {
                             ui.label(RichText::new(format!("VOCAL BOOTH // CH {}", self.s.input_channel)).monospace().strong().size(12.0).color(pal.ink));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.booth_show_lyrics, 96.0, 24.0);
-                                if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL + DFN OFF)", false, !recording, 24.0) {
+                                if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL PRESET, DENOISE OFF)", false, !recording, 24.0) {
                                     self.s.load_preset("natural");
                                     self.s.ns_mode = NsMode::Off as u32;
                                 }
@@ -6272,12 +6512,14 @@ impl VoiceApp {
                             let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
                             draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
                             ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                            self.booth_wave_hint(ui.painter(), w_rect, pal, running);
                         } else {
                             let wave_h = (inner_h - strip_h - 8.0).max(140.0);
                             let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), wave_h), egui::Sense::hover());
                             let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
                             draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
                             ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                            self.booth_wave_hint(ui.painter(), w_rect, pal, running);
                         }
                         ui.add_space(6.0);
                         draw_freq_activity_strip(ui, pal, &self.spec_post_db);
@@ -6357,7 +6599,7 @@ impl VoiceApp {
                             if !recording {
                                 ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
                                 ink_toggle_w(ui, pal, "PROCESSED", &mut self.s.rec_processed, 92.0, 22.0);
-                                ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24B"), (RecFormat::Float32, "32F")], true, 22.0);
+                                ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24-BIT"), (RecFormat::Float32, "32-BIT FLOAT")], true, 22.0);
                             }
                             if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
                                 let d = self.rec_dir();
@@ -6986,7 +7228,7 @@ fn settings_heading(ui: &mut egui::Ui, pal: Palette, title: &str) {
 
 /// One setting: full name and a one-line explanation on the left, its control on the right.
 fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
-    let row_h = 50.0;
+    let row_h = 56.0;
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::hover());
     let r = snap_rect(r);
     ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
@@ -6995,7 +7237,7 @@ fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str
     ui.scope_builder(egui::UiBuilder::new().max_rect(text_r).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(RichText::new(title).monospace().strong().size(12.0).color(pal.ink));
-        ui.add(egui::Label::new(RichText::new(desc).monospace().size(10.0).color(pal.muted)).truncate())
+        ui.add(egui::Label::new(RichText::new(desc).monospace().size(11.0).color(pal.muted)).truncate())
             .on_hover_text(desc);
     });
     let ctl_r = Rect::from_min_max(Pos2::new(r.right() - ctl_w, r.top() + 6.0), Pos2::new(r.right(), r.bottom() - 6.0));

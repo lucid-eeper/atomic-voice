@@ -1,6 +1,6 @@
 [package]
 name = "voice"
-version = "0.2.23"
+version = "0.2.24"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Atomic Voice — Low-latency Windows mic processor, Blueprint DSP router, and Studio recorder"

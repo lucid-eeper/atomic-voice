@@ -1,5 +1,14 @@
 # Atomic Voice — Changelog
 
+## v0.2.24 — Setup Guide & Clearer Labels
+- New setup guide on first launch: pick your mic, pick your virtual mic, then test. Run it again any time from Settings.
+- SETTINGS has its own button in the top bar. The + tab now only opens workspaces, and disappears once all three are open.
+- Workspace tabs keep fixed numbers: 01 CHAIN, 02 AUDIOBOOK, 03 BOOTH.
+- Muted indicator stays centred while it flashes, and you resize it by dragging a corner or edge. Its shape never stretches.
+- Clearer labels everywhere: delay and dropouts in the top bar, a labelled IN / OUT level meter, KEYBOARD SHIELD, VOICE DETECTION, 24-BIT / 32-BIT FLOAT, NON-FICTION.
+- Booth shows a hint when there is no waveform yet. The Audiobook chapter list is wider with wrapping names, and hovering the sentence bar shows the page, chapter and first words.
+- Larger explanation text.
+
 ## v0.2.23 — Settings Page, Mute Shortcut & Monitor Backups
 - New Settings page (the + tab): workspaces, theme, mute shortcut, muted indicator and app options, each with its full name, a short explanation and an on/off switch.
 - Themes are now DARK and LIGHT (plus AUTO). Light mode is a soft warm grey that is much easier on the eyes.
