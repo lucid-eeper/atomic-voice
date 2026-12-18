@@ -1,6 +1,10 @@
 """Self-contained PyTorch RVC v1/v2 + ONNX + RMVPE + ContentVec inference engine.
 
 No fairseq, no pyworld, no C++ compiler required on Windows Python 3.12.
+
+The model classes follow the RVC architecture from Retrieval-based-Voice-Conversion-WebUI
+(https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI), MIT License,
+Copyright (c) RVC-Project contributors, so that its .pth checkpoints load unchanged.
 """
 
 from __future__ import annotations
