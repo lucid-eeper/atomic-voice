@@ -1363,13 +1363,13 @@ impl VoiceApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let bw = ((inner.width() - 6.0) / 2.0).max(60.0);
                     if pg == AppPage::Chain || open {
-                        if ink_button_w(ui, pal, "GO TO TAB", true, true, bw, 28.0) {
+                        if ink_button_w(ui, pal, "GO TO TAB", false, true, bw, 28.0) {
                             action = Some((pg, true));
                         }
                         if pg != AppPage::Chain && ink_button_w(ui, pal, "CLOSE TAB", false, !recording, bw, 28.0) {
                             action = Some((pg, false));
                         }
-                    } else if ink_button_w(ui, pal, "OPEN", true, true, bw, 28.0) {
+                    } else if ink_button_w(ui, pal, "OPEN", false, true, bw, 28.0) {
                         action = Some((pg, true));
                     }
                 });
@@ -1765,6 +1765,80 @@ impl VoiceApp {
                 }
             }
         }
+    }
+
+    /// Transport for AUDIOBOOK and BOOTH: a small status line, then one big
+    /// main button (RECORD, STOP while recording, START AUDIO while the audio
+    /// is off) and the CLIP light. `drop_in` shows the DROP-IN countdown.
+    fn transport_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32, record_label: &str, drop_in: bool) {
+        let rec = match &self.state {
+            EngineState::Running { rec, .. } => Some(rec.clone()),
+            _ => None,
+        };
+        let recording = rec.as_ref().is_some_and(|r| r.is_recording());
+        let starting = matches!(self.state, EngineState::Starting { .. });
+        let drop_in_rem = if drop_in {
+            self.punch_roll_until
+                .map(|u| u.saturating_duration_since(std::time::Instant::now()).as_secs_f32())
+        } else {
+            None
+        };
+
+        let (status, col) = if let Some(rem) = drop_in_rem {
+            (format!("DROP-IN · RECORDING IN {:.1}s", rem), pal.amber)
+        } else if let Some(r) = &rec {
+            if recording {
+                let t = r.seconds();
+                (format!("RECORDING · {:02}:{:04.1}", (t / 60.0) as u32, t % 60.0), pal.accent)
+            } else if self.s.muted {
+                ("READY · MIC MUTED".to_string(), pal.amber)
+            } else if self.out_is_silent {
+                ("READY · NO SIGNAL".to_string(), pal.muted)
+            } else {
+                (format!("READY · OUT {:+.0} dB", self.shown_out_db), pal.ok)
+            }
+        } else if starting {
+            ("STARTING AUDIO…".to_string(), pal.muted)
+        } else {
+            ("STANDBY · AUDIO IS OFF".to_string(), pal.muted)
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (sq, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+            ui.painter().rect_filled(Rect::from_center_size(sq.center(), egui::vec2(8.0, 8.0)), 0.0, col);
+            ui.label(RichText::new(status).monospace().size(10.5).color(if col == pal.ok { pal.ink } else { col }));
+        });
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let big_w = (w - 54.0).max(80.0);
+            let (label, enabled) = if recording {
+                ("STOP", true)
+            } else if rec.is_some() {
+                (record_label, true)
+            } else {
+                ("START AUDIO", self.devices_ready() && !starting)
+            };
+            if transport_button(ui, pal, label, recording, rec.is_some(), enabled, big_w, 36.0) {
+                if rec.is_some() {
+                    self.toggle_recording();
+                } else {
+                    self.start();
+                }
+            }
+
+            let clipping = self.anim_t < self.clip_hold_until;
+            let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 36.0), egui::Sense::click());
+            let clip_r = snap_rect(clip_r);
+            let cp = ui.painter();
+            cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
+            cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+            paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
+            if clip_resp.clicked() {
+                self.clip_hold_until = -10.0;
+            }
+        });
     }
 
     fn stop(&mut self) {
@@ -2320,6 +2394,57 @@ fn ink_button_w(
     enabled && resp.clicked()
 }
 
+/// The big main button of the AUDIOBOOK and BOOTH transport. Always solid
+/// accent when it can be pressed; a dot before RECORD, a square before STOP.
+#[allow(clippy::too_many_arguments)]
+fn transport_button(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    label: &str,
+    recording: bool,
+    armed: bool,
+    enabled: bool,
+    width: f32,
+    height: f32,
+) -> bool {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), sense);
+    let rect = snap_rect(raw_rect);
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    let fill = if !enabled {
+        pal.recessed
+    } else if resp.hovered() {
+        pal.accent.gamma_multiply(0.88)
+    } else {
+        pal.accent
+    };
+    p.rect_filled(rect, 0.0, fill);
+    p.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.5, if enabled { pal.accent } else { pal.border.linear_multiply(0.5) }),
+        egui::StrokeKind::Inside,
+    );
+    let fg = if enabled { Color32::WHITE } else { pal.muted };
+    let press_y = if pressed { 1.0 } else { 0.0 };
+    let font = egui::FontId::monospace(13.0);
+    let text_w = measure_mono_text_w(ui, label, 13.0);
+    let icon_w = if armed { 16.0 } else { 0.0 };
+    let start_x = rect.center().x - (text_w + icon_w) * 0.5;
+    let cy = rect.center().y + press_y;
+    if armed {
+        let c = Pos2::new(start_x + 5.0, cy);
+        if recording {
+            p.rect_filled(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, fg);
+        } else {
+            p.circle_filled(c, 5.0, fg);
+        }
+    }
+    p.text(Pos2::new(start_x + icon_w, cy), egui::Align2::LEFT_CENTER, label, font, fg);
+    enabled && resp.clicked()
+}
+
 fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabled: bool, height: f32) -> bool {
     let avail = ui.available_width().max(40.0);
     let w = (measure_mono_text_w(ui, label, 10.5) + 20.0).max(56.0).min(avail);
@@ -2436,8 +2561,9 @@ fn ink_segmented_h<T: PartialEq + Copy>(
             let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w.round(), height.round()), sense);
             let rect = snap_rect(raw_rect);
             let p = ui.painter();
+            // Selected = solid accent, the same as every other selected toggle.
             let fill = if active {
-                if enabled { pal.ink } else { pal.border }
+                if enabled { pal.accent } else { pal.border }
             } else {
                 pal.recessed
             };
@@ -2449,7 +2575,7 @@ fn ink_segmented_h<T: PartialEq + Copy>(
                 egui::StrokeKind::Inside,
             );
             let txt_col = if active {
-                pal.bg
+                if enabled { Color32::WHITE } else { pal.bg }
             } else if enabled {
                 pal.ink
             } else {
@@ -4706,7 +4832,7 @@ impl VoiceApp {
                         self.graph_zoom = 1.0;
                         self.graph_pan = egui::Vec2::ZERO;
                     }
-                    if ink_button_w(ui, pal, "+ ADD NODE", true, true, 90.0, 22.0) {
+                    if ink_button_w(ui, pal, "+ ADD NODE", false, true, 90.0, 22.0) {
                         let k = self.s.graph_nodes.len();
                         let fx = canvas_rect.left() + canvas_rect.width() * (0.22 + (k % 5) as f32 * 0.12);
                         let fy = canvas_rect.top() + canvas_rect.height() * (0.30 + (k % 3) as f32 * 0.14);
@@ -5374,7 +5500,7 @@ impl VoiceApp {
                             (AppPage::Booth, "OPEN BOOTH", "GO TO BOOTH"),
                         ] {
                             let lbl = if self.workspace_is_open(pg) { go_lbl } else { open_lbl };
-                            if ink_button_w(ui, pal, lbl, true, true, 200.0, 30.0) {
+                            if ink_button_w(ui, pal, lbl, false, true, 200.0, 30.0) {
                                 go = Some(pg);
                             }
                         }
@@ -5858,11 +5984,11 @@ impl VoiceApp {
                 );
                 let r = snap_rect(btn_rect);
                 let p = ui.painter();
-                p.rect_filled(r, 0.0, if active { pal.ink } else { pal.recessed });
+                p.rect_filled(r, 0.0, if active { pal.accent } else { pal.recessed });
                 p.rect_stroke(
                     r,
                     0.0,
-                    Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
+                    Stroke::new(1.5, if resp.hovered() || active { pal.accent } else { pal.border }),
                     egui::StrokeKind::Inside,
                 );
                 paint_fitted_text(
@@ -5872,7 +5998,7 @@ impl VoiceApp {
                     &name,
                     10.5,
                     7.5,
-                    if active { pal.bg } else { pal.ink },
+                    if active { Color32::WHITE } else { pal.ink },
                 );
                 let resp = resp.on_hover_text("Click to load · Right-click to rename");
                 if resp.clicked() {
@@ -5952,7 +6078,7 @@ impl VoiceApp {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0, 26.0), egui::Sense::click());
             let rect = snap_rect(rect);
             let p = ui.painter();
-            p.rect_filled(rect, 0.0, if active { pal.ink } else { pal.recessed });
+            p.rect_filled(rect, 0.0, if active { pal.accent } else { pal.recessed });
             p.rect_stroke(rect, 0.0, Stroke::new(1.5, if active { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
             if cp > 0.02 {
                 p.rect_filled(
@@ -5961,7 +6087,7 @@ impl VoiceApp {
                     pal.ok,
                 );
             }
-            p.text(Pos2::new(rect.center().x, rect.top() + 10.0), egui::Align2::CENTER_CENTER, format!("{ch}"), egui::FontId::monospace(10.5), if active { pal.bg } else { pal.muted });
+            p.text(Pos2::new(rect.center().x, rect.top() + 10.0), egui::Align2::CENTER_CENTER, format!("{ch}"), egui::FontId::monospace(10.5), if active { Color32::WHITE } else { pal.muted });
             if resp.clicked() {
                 self.s.input_channel = ch;
             }
@@ -6149,68 +6275,7 @@ impl VoiceApp {
                     self.live_wave(ui, w_rect, pal, running, "ab_wave");
 
                     ui.add_space(6.0);
-                    let disp_w = (w - 152.0).clamp(72.0, 136.0);
-                    let rec_w = (w - disp_w - 60.0).clamp(64.0, 92.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
-                        let disp_r = snap_rect(disp_r);
-                        let dp = ui.painter();
-                        let drop_in_rem = self.punch_roll_until.map(|u| {
-                            u.saturating_duration_since(std::time::Instant::now()).as_secs_f32()
-                        });
-                        dp.rect_filled(disp_r, 0.0, pal.recessed);
-                        dp.rect_stroke(
-                            disp_r,
-                            0.0,
-                            Stroke::new(1.5, if recording { pal.accent } else if drop_in_rem.is_some() { pal.amber } else { pal.border }),
-                            egui::StrokeKind::Inside,
-                        );
-                        let big_txt = if let Some(rem) = drop_in_rem {
-                            format!("DROP-IN {:.1}s", rem)
-                        } else if let Some(r) = &rec {
-                            if recording {
-                                let t = r.seconds();
-                                format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
-                            } else if self.s.muted {
-                                "MUTED".to_string()
-                            } else if self.out_is_silent {
-                                "00:00.0".to_string()
-                            } else {
-                                format!("{:+.0} dB", self.shown_out_db)
-                            }
-                        } else {
-                            "STANDBY".to_string()
-                        };
-                        paint_fitted_text(
-                            dp,
-                            disp_r,
-                            egui::Align2::CENTER_CENTER,
-                            &big_txt,
-                            if drop_in_rem.is_some() { 14.5 } else { 17.5 },
-                            10.0,
-                            if recording { pal.accent } else if drop_in_rem.is_some() { pal.amber } else { pal.ink },
-                        );
-
-                        if recording {
-                            if ink_button_w(ui, pal, "STOP", true, true, rec_w, 32.0) {
-                                self.toggle_recording();
-                            }
-                        } else if ink_button_w(ui, pal, "RECORD", rec.is_some(), rec.is_some(), rec_w, 32.0) {
-                            self.toggle_recording();
-                        }
-
-                        let clipping = self.anim_t < self.clip_hold_until;
-                        let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 32.0), egui::Sense::click());
-                        let clip_r = snap_rect(clip_r);
-                        let cp = ui.painter();
-                        cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
-                        cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                        paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
-                        if clip_resp.clicked() {
-                            self.clip_hold_until = -10.0;
-                        }
-                    });
+                    self.transport_ui(ui, pal, w, "RECORD", true);
 
                     ui.add_space(5.0);
                     let half_w = ((w - 4.0) * 0.5).floor();
@@ -6366,7 +6431,7 @@ impl VoiceApp {
                 }
             }
             ui.add_space(4.0);
-            if ink_button_w(ui, pal, "OPEN…", true, self.file_pick_rx.is_none(), 60.0, 22.0) {
+            if ink_button_w(ui, pal, "OPEN…", false, self.file_pick_rx.is_none(), 60.0, 22.0) {
                 self.file_pick_rx = Some(reader::spawn_open_dialog());
             }
             if ink_button_w(ui, pal, "PASTE", false, true, 54.0, 22.0) {
@@ -6928,50 +6993,7 @@ impl VoiceApp {
                         ui.label(RichText::new("VOCAL TRANSPORT").monospace().strong().size(10.5).color(pal.muted));
                         ui.add_space(6.0);
 
-                        let disp_w = (w - 160.0).clamp(76.0, 134.0);
-                        let rec_w = (w - disp_w - 60.0).clamp(76.0, 132.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let (disp_r, _) = ui.allocate_exact_size(egui::vec2(disp_w, 32.0), egui::Sense::hover());
-                            let disp_r = snap_rect(disp_r);
-                            let dp = ui.painter();
-                            dp.rect_filled(disp_r, 0.0, pal.recessed);
-                            dp.rect_stroke(disp_r, 0.0, Stroke::new(1.5, if recording { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                            let big_txt = if let Some(r) = &rec {
-                                if recording {
-                                    let t = r.seconds();
-                                    format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
-                                } else if self.s.muted {
-                                    "MUTED".to_string()
-                                } else if self.out_is_silent {
-                                    "00:00.0".to_string()
-                                } else {
-                                    format!("{:+.0} dB", self.shown_out_db)
-                                }
-                            } else {
-                                "STANDBY".to_string()
-                            };
-                            paint_fitted_text(dp, disp_r, egui::Align2::CENTER_CENTER, &big_txt, 17.5, 10.0, if recording { pal.accent } else { pal.ink });
-
-                            if recording {
-                                if ink_button_w(ui, pal, "STOP", true, true, rec_w, 32.0) {
-                                    self.toggle_recording();
-                                }
-                            } else if ink_button_w(ui, pal, "RECORD TAKE", rec.is_some(), rec.is_some(), rec_w, 32.0) {
-                                self.toggle_recording();
-                            }
-
-                            let clipping = self.anim_t < self.clip_hold_until;
-                            let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 32.0), egui::Sense::click());
-                            let clip_r = snap_rect(clip_r);
-                            let cp = ui.painter();
-                            cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
-                            cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-                            paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
-                            if clip_resp.clicked() {
-                                self.clip_hold_until = -10.0;
-                            }
-                        });
+                        self.transport_ui(ui, pal, w, "RECORD TAKE", false);
 
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
