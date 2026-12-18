@@ -1,5 +1,17 @@
 [
     {
+        "version":  "v0.2.24",
+        "title":  "Setup Guide \u0026 Clearer Labels",
+        "items":  [
+                      "New setup guide on first launch (mic, virtual mic, test), and you can run it again from Settings",
+                      "SETTINGS has its own button, and + only opens workspaces and hides when all are open",
+                      "Tabs keep fixed numbers: 01 CHAIN, 02 AUDIOBOOK, 03 BOOTH",
+                      "Muted indicator stays centred while flashing, and you resize it by dragging a corner or edge without stretching",
+                      "Clearer labels: delay and dropouts, labelled IN / OUT meter, KEYBOARD SHIELD, VOICE DETECTION, 24-BIT / 32-BIT FLOAT",
+                      "Booth waveform hint, wider Audiobook chapter list, sentence hover details, larger help text"
+                  ]
+    },
+    {
         "version":  "v0.2.23",
         "title":  "Settings Page, Mute Shortcut \u0026 Monitor Backups",
         "items":  [

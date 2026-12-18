@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.23",
-    "sha256":  "45387b24d5a92c7151a0d7b952d400c6baa7b2eeb30b4e496410ccec27b3fbe6",
-    "size":  57889835,
+    "version":  "0.2.24",
+    "sha256":  "ab0b9ac87f103373b6fb6887f5b7be12fd1a138de73a3370d16b96db243ff63e",
+    "size":  57906184,
     "chunks":  [
-                   "v0.2.23-part00",
-                   "v0.2.23-part01",
-                   "v0.2.23-part02",
-                   "v0.2.23-part03"
+                   "v0.2.24-part00",
+                   "v0.2.24-part01",
+                   "v0.2.24-part02",
+                   "v0.2.24-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "New Settings page with full-name switches for every option; Themes renamed DARK and LIGHT, with a much softer Light mode; Mute shortcut that works in any app, or none; Optional red muted indicator (text box or icon, flashing or steady) you can move and resize; PHONES is now MONITOR with backup monitors, and the mic keeps working with no monitor; STUDIO REC node opens Audiobook or Booth properly; Clearer presets panel",
-    "released_at":  "2026-12-17T21:40:57.3513801Z"
+    "notes":  "New setup guide on first launch (mic, virtual mic, test), and you can run it again from Settings; SETTINGS has its own button, and + only opens workspaces and hides when all are open; Tabs keep fixed numbers: 01 CHAIN, 02 AUDIOBOOK, 03 BOOTH; Muted indicator stays centred while flashing, and you resize it by dragging a corner or edge without stretching; Clearer labels: delay and dropouts, labelled IN / OUT meter, KEYBOARD SHIELD, VOICE DETECTION, 24-BIT / 32-BIT FLOAT; Booth waveform hint, wider Audiobook chapter list, sentence hover details, larger help text",
+    "released_at":  "2026-12-18T08:17:12.7583833Z"
 }
