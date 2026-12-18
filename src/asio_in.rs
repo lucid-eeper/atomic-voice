@@ -131,8 +131,8 @@ extern "system" {
     ) -> isize;
     fn DestroyWindow(hwnd: isize) -> i32;
     fn PeekMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
-    fn TranslateMessage(lp_msg: *const Msg) -> i32;
-    fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+    fn TranslateMessage(lp_msg: *const c_void) -> i32;
+    fn DispatchMessageW(lp_msg: *const c_void) -> isize;
 }
 
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -172,7 +172,7 @@ fn enumerate_entries() -> Vec<AsioDriverEntry> {
             out.push(AsioDriverEntry { name: desc, clsid });
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -187,11 +187,13 @@ struct ActiveContext {
     sample_types: Vec<i32>,
     active_in: usize,
     buf_size: usize,
-    reset_requested: AtomicBool,
 }
 
 static ACTIVE_CTX: AtomicPtr<ActiveContext> = AtomicPtr::new(std::ptr::null_mut());
 static OPEN_PANEL_REQ: AtomicBool = AtomicBool::new(false);
+/// Set by the driver's reset request. Kept outside `ActiveContext` so the driver thread
+/// (which holds the context mutably in `buffer_switch`) and the control thread never alias it.
+static RESET_REQ: AtomicBool = AtomicBool::new(false);
 static ASIO_LOCK: Mutex<()> = Mutex::new(());
 
 #[inline]
@@ -277,12 +279,11 @@ unsafe extern "C" fn cb_asio_message(
         2 => 2,
         // kAsioResetRequest = 3
         3 => {
-            let ptr = ACTIVE_CTX.load(Ordering::Acquire);
-            if !ptr.is_null() {
-                (*ptr).reset_requested.store(true, Ordering::Relaxed);
-            }
+            RESET_REQ.store(true, Ordering::Release);
             1
         }
+        // kAsioLatenciesChanged = 6 (we said we support it, so acknowledge it)
+        6 => 1,
         // kAsioSupportsTimeInfo = 7
         7 => 1,
         _ => 0,
@@ -314,8 +315,8 @@ fn pump_win32_messages() {
     unsafe {
         let mut msg = std::mem::zeroed::<Msg>();
         while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            TranslateMessage(&msg as *const Msg as *const c_void);
+            DispatchMessageW(&msg as *const Msg as *const c_void);
         }
     }
 }
@@ -559,13 +560,15 @@ pub(crate) fn spawn(
                     "[asio] {}: {num_in} in / {num_out} out, buffer {buf_size} (min {min_b}, max {max_b}, preferred {pref_b}, step {gran}), sample types {:?}",
                     entry.name, sample_types
                 );
+                // The control loop below only touches this, never `ctx`, while the driver runs.
+                let stats = st.stats.clone();
+                RESET_REQ.store(false, Ordering::Relaxed);
                 let mut ctx = Box::new(ActiveContext {
                     state: st,
                     buf_infos,
                     sample_types,
                     active_in,
                     buf_size: buf_size as usize,
-                    reset_requested: AtomicBool::new(false),
                 });
                 ACTIVE_CTX.store(&mut *ctx as *mut ActiveContext, Ordering::Release);
 
@@ -590,10 +593,10 @@ pub(crate) fn spawn(
                     if OPEN_PANEL_REQ.swap(false, Ordering::AcqRel) {
                         let _ = (vtbl.control_panel)(asio as *mut c_void);
                     }
-                    if ctx.reset_requested.swap(false, Ordering::Relaxed) {
+                    if RESET_REQ.swap(false, Ordering::AcqRel) {
                         // Settings changed in the driver (buffer, sample rate, FlexASIO.toml):
                         // the app restarts the mic so they take effect.
-                        ctx.state.stats.driver_reset.store(true, Ordering::Relaxed);
+                        stats.driver_reset.store(true, Ordering::Relaxed);
                     }
                     thread::sleep(std::time::Duration::from_millis(15));
                 }

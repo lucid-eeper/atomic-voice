@@ -102,6 +102,7 @@ pub(crate) fn spawn(
             let sample_bytes = fmt.bytes();
             let mut buf = vec![0u8; buf_frames * frame_bytes];
             let mut resampler = DriftResampler::new();
+            let mut write_errs: u32 = 0;
 
             while !stop.load(Ordering::Relaxed) {
                 if event.wait_for_event(50).is_err() {
@@ -126,8 +127,24 @@ pub(crate) fn spawn(
                 stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
                 stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
 
-                if let Err(e) = render.write_to_device(&buf, None) {
-                    eprintln!("[cable-excl] write error: {e}");
+                match render.write_to_device(&buf, None) {
+                    Ok(()) => write_errs = 0,
+                    Err(e) => {
+                        write_errs += 1;
+                        // A removed or reset device fails on every event: report it once
+                        // and stop, instead of logging hundreds of errors a second.
+                        if write_errs == 1 || write_errs >= 200 {
+                            eprintln!("[cable-excl] write error: {e}");
+                        }
+                        if write_errs >= 200 {
+                            if let Ok(mut g) = stats.stream_error.lock() {
+                                if g.is_none() {
+                                    *g = Some(format!("Virtual mic output stopped ({e})"));
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             let _ = client.stop_stream();
