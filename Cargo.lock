@@ -4777,6 +4777,7 @@ dependencies = [
  "quick-xml",
  "rtrb",
  "serde",
+ "serde_json",
  "sherpa-onnx",
  "wasapi",
  "winreg",

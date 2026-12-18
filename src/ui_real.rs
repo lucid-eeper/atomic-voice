@@ -142,6 +142,10 @@ impl VoiceApp {
                 self.load_reader_path(std::path::Path::new(&book));
             }
         }
+        self.seed_demo_takes();
+        if std::env::var_os("AV_WHITE_PAGE").is_some() {
+            self.s.reader_white_pages = true;
+        }
         let kind = match std::env::var("AV_NODE").as_deref() {
             Ok("eq") => Some(BlueprintKind::Eq),
             Ok("gate") => Some(BlueprintKind::Gate),

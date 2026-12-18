@@ -23,6 +23,8 @@ use std::time::Duration;
 
 #[path = "ui_real.rs"]
 mod real;
+#[path = "ui_play.rs"]
+mod play;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -289,6 +291,17 @@ pub struct VoiceApp {
     file_pick_rx: Option<Receiver<Option<PathBuf>>>,
     scroll_to_active_word: bool,
 
+    // Playing recordings back
+    player: crate::playback::Player,
+    take_book: crate::takebook::TakeBook,
+    mark_rec: crate::takebook::MarkRecorder,
+    play_follow: bool,
+    play_last_tag: Option<usize>,
+    play_what: String,
+    play_err_shown: Option<String>,
+    /// File waiting for the EDIT workspace.
+    edit_request: Option<PathBuf>,
+
     // Real-time AI Voice Conversion (RVC on RTX GPU)
     rvc: Arc<crate::rvc::RvcBridge>,
     rvc_models: Vec<crate::rvc::VoiceModelEntry>,
@@ -470,6 +483,14 @@ impl VoiceApp {
             reader_status: None,
             file_pick_rx: None,
             scroll_to_active_word: false,
+            player: crate::playback::Player::new(),
+            take_book: crate::takebook::TakeBook::default(),
+            mark_rec: crate::takebook::MarkRecorder::default(),
+            play_follow: false,
+            play_last_tag: None,
+            play_what: String::new(),
+            play_err_shown: None,
+            edit_request: None,
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
@@ -490,6 +511,9 @@ impl VoiceApp {
             }
         }
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
+        if app.s.ws_audiobook {
+            app.sync_takes_with_doc();
+        }
         app.apply_speech_engine();
         app.apply_mute_key();
         app.refresh_devices();
@@ -1410,6 +1434,7 @@ impl VoiceApp {
             }
         }
         self.chapter_rec_counts = counts;
+        self.sync_takes_with_doc();
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, self.s.reader_word_idx);
     }
@@ -1426,6 +1451,8 @@ impl VoiceApp {
         self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
         self.reader_layout = None;
         self.punch_roll_until = None;
+        self.stop_playback();
+        self.sync_takes_with_doc();
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, 0);
         self.reader_edit_mode = false;
@@ -1645,6 +1672,7 @@ impl VoiceApp {
 
     fn record_take_result(&mut self, res: Result<TakeReport, String>) {
         if let Ok(ref rep) = res {
+            self.attach_take_marks(rep);
             self.session_takes.push(rep.clone());
             self.selected_take = Some(self.session_takes.len() - 1);
         }
@@ -1675,6 +1703,8 @@ impl VoiceApp {
                     processed_delay: mode.delay_samples(),
                 };
                 self.master_result = None;
+                self.stop_playback();
+                self.mark_rec.clear();
                 // Integrated loudness and range then describe this take.
                 self.rv.loud.reset();
                 if let Err(e) = r.start(spec) {
@@ -2827,8 +2857,13 @@ impl VoiceApp {
             }
             if matches!(self.page, AppPage::Audiobook | AppPage::Booth) && !cmd && !mods.alt {
                 if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-                    self.punch_roll_until = None;
-                    self.toggle_recording();
+                    if self.player.is_playing() {
+                        // Space while listening back stops playback instead of starting a take.
+                        self.stop_playback();
+                    } else {
+                        self.punch_roll_until = None;
+                        self.toggle_recording();
+                    }
                 }
             }
             if self.page == AppPage::Audiobook && !cmd && !mods.alt {
@@ -2838,6 +2873,9 @@ impl VoiceApp {
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::P)) {
                     self.start_punch_and_roll();
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.toggle_sentence_playback();
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)) {
                     let prev = self.reader_follower.current_page.saturating_sub(1);
@@ -2862,6 +2900,7 @@ impl VoiceApp {
 
         self.apply_theme(&ctx);
         self.poll_engine();
+        self.tick_playback(&ctx);
         self.poll_mute_key_capture(&ctx);
         let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.1);
         self.last_frame = std::time::Instant::now();
@@ -3023,6 +3062,9 @@ impl VoiceApp {
             {
                 if let Some(tok) = self.reader_doc.tokens.get(self.reader_follower.cursor) {
                     let sid = tok.sentence_id;
+                    if let EngineState::Running { rec, .. } = &self.state {
+                        self.mark_rec.observe(sid, rec.seconds() as f64);
+                    }
                     if self.recorded_sentences.insert(sid) {
                         if let Some(c) = self
                             .reader_doc
@@ -6151,6 +6193,14 @@ impl VoiceApp {
                 });
                 ui.add_space(6.0);
 
+                // Play back: this sentence's takes
+                ink_frame(pal, pal.surface).show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    self.takes_panel_ui(ui, pal, inner_w);
+                });
+                ui.add_space(6.0);
+
                 // Bento 3: ACX Take Compliance
                 let shown_take = self
                     .selected_take
@@ -6213,20 +6263,7 @@ impl VoiceApp {
                     });
                     ui.add_space(6.0);
                     ui.label(RichText::new("SESSION TAKES").monospace().strong().size(10.0).color(pal.muted));
-                    egui::ScrollArea::vertical().max_height(88.0).show(ui, |ui| {
-                        if self.session_takes.is_empty() {
-                            ui.label(RichText::new("No takes recorded yet.").size(11.0).color(pal.muted));
-                        } else {
-                            for (idx, tk) in self.session_takes.iter().enumerate().rev() {
-                                let sel = self.selected_take == Some(idx);
-                                let pass = tk.loudness.acx().all_ok();
-                                let lbl = format!("{} · {:.1}s · {:.1} LUFS [{}]", tk.name, tk.loudness.seconds, tk.loudness.lufs, if pass { "ACX" } else { "RAW" });
-                                if ink_button_w(ui, pal, &lbl, sel, true, inner_w - 8.0, 22.0) {
-                                    self.selected_take = Some(idx);
-                                }
-                            }
-                        }
-                    });
+                    self.session_takes_list_ui(ui, pal, inner_w, 88.0, true);
                 });
             });
         });
@@ -6275,6 +6312,9 @@ impl VoiceApp {
             }
             if ink_button_w(ui, pal, "A+", false, true, 26.0, 22.0) {
                 self.s.reader_font_size = (self.s.reader_font_size + 1.5).clamp(13.0, 28.0);
+            }
+            if ink_toggle_w(ui, pal, "WHITE PAGE", &mut self.s.reader_white_pages, 92.0, 22.0) {
+                self.reader_layout = None;
             }
         });
 
@@ -6367,6 +6407,8 @@ impl VoiceApp {
         let active_sid = self.reader_doc.tokens.get(active_idx).map(|t| t.sentence_id);
 
         // Full-Height Scrollable Editorial Book Sheet (zero truncation at any font size)
+        let ui_pal = pal;
+        let pal = play::paper_palette(pal, self.s.reader_white_pages);
         let sheet_frame = egui::Frame::new()
             .fill(pal.surface)
             .stroke(Stroke::new(1.5, pal.border))
@@ -6455,6 +6497,7 @@ impl VoiceApp {
                     let (area_rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, total_content_h), egui::Sense::hover());
                     let p = ui.painter();
                     let mut jump_target: Option<usize> = None;
+                    let mut play_sentence: Option<usize> = None;
                     let mut active_rect: Option<Rect> = None;
 
                     for (local_i, (tok, &(lx, ly, w_px))) in page_tokens.iter().zip(positions.iter()).enumerate() {
@@ -6466,6 +6509,9 @@ impl VoiceApp {
                         let w_resp = ui.interact(word_rect, ui.scope_id().with(("rdr_w", cur_page, local_i)), egui::Sense::click());
                         if w_resp.clicked() {
                             jump_target = Some(g_idx);
+                        }
+                        if w_resp.double_clicked() && self.take_book.keeper(sid).is_some() {
+                            play_sentence = Some(sid);
                         }
 
                         let is_current = g_idx == active_idx;
@@ -6514,9 +6560,13 @@ impl VoiceApp {
                     if let Some(target) = jump_target {
                         self.reader_follower.jump_to(&self.reader_doc, target);
                     }
+                    if let Some(sid) = play_sentence {
+                        self.play_sentence(sid);
+                    }
                 });
         });
 
+        let pal = ui_pal;
         ui.add_space(4.0);
         // Clickable Sentence Timeline Strip for current page
         {
@@ -6848,19 +6898,7 @@ impl VoiceApp {
                         });
                         ui.add_space(6.0);
                         ui.label(RichText::new("SESSION TAKES").monospace().strong().size(10.0).color(pal.muted));
-                        egui::ScrollArea::vertical().max_height((total_h - 270.0).max(110.0)).show(ui, |ui| {
-                            if self.session_takes.is_empty() {
-                                ui.label(RichText::new("No takes recorded yet.").size(11.0).color(pal.muted));
-                            } else {
-                                for (idx, tk) in self.session_takes.iter().enumerate().rev() {
-                                    let sel = self.selected_take == Some(idx);
-                                    let lbl = format!("{} · {:.1}s · {:.1} LUFS", tk.name, tk.loudness.seconds, tk.loudness.lufs);
-                                    if ink_button_w(ui, pal, &lbl, sel, true, inner_w - 8.0, 22.0) {
-                                        self.selected_take = Some(idx);
-                                    }
-                                }
-                            }
-                        });
+                        self.session_takes_list_ui(ui, pal, inner_w, (total_h - 270.0).max(110.0), false);
                     });
                 },
             );

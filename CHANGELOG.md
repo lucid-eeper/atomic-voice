@@ -7,6 +7,11 @@
 - Realistic Chain displays: smooth analyser and EQ curve on a labelled Hz / dB grid with coloured numbered band handles, a colour spectrogram, input/output transfer curves with a gain-reduction meter for the gate and compressor, and a clean frequency strip.
 - Works in Dark and Light themes. The Blueprint look is unchanged.
 - Audiobook: a long script title no longer runs into the hint above the page. The title ends in … (full name on hover) and the hint shortens or hides when there is no room.
+- Hear your recordings: Audiobook remembers which take holds each sentence. The new PLAY BACK panel lists this sentence's takes (A, B, …) to compare, KEEP picks the one to use, and PLAY SENTENCE / PLAY CHAPTER play your keepers in order while the page follows along. Double-click a recorded (green-underlined) sentence to hear it; ENTER plays or stops the current sentence; SPACE stops playback.
+- Playback goes to your monitor / headphones, never to the virtual mic, and is blocked while recording.
+- Session takes in Audiobook and Booth each have a play button.
+- WHITE PAGE shows the script as black text on white paper, in Dark or Light mode.
+- Recorded sentences are remembered per book between sessions (as long as the take files are still there).
 
 ## v0.2.25 — Input Modes, Fewer Dropouts & Updates In The Menu
 - Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks exclusive use of your mic, the app switches to LOW LATENCY and explains why.

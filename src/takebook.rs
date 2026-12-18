@@ -1,0 +1,245 @@
+//! Which recorded take holds which sentence of a book, so takes can be played back from the
+//! script. Saved per book (keyed by a hash of the script text) as JSON next to the settings.
+//!
+//! Times are approximate: they come from where the voice follower was while recording, nudged
+//! back a little because recognition lags speech. Script alignment can refine them later.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// One sentence inside one take file.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Mark {
+    pub sentence: usize,
+    /// Index into [`TakeBook::files`].
+    pub file: usize,
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TakeFile {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct TakeBook {
+    pub doc_hash: u64,
+    pub files: Vec<TakeFile>,
+    pub marks: Vec<Mark>,
+    /// Sentence -> index into `marks` chosen as the keeper. Missing = the latest take.
+    #[serde(default)]
+    pub keepers: BTreeMap<usize, usize>,
+}
+
+/// Seconds the follower trails the voice; marks start this much earlier.
+pub const FOLLOW_LAG: f64 = 0.8;
+/// Extra room kept at the end of a sentence.
+pub const TAIL: f64 = 0.25;
+
+/// FNV-1a over the script text: stable across builds, unlike `DefaultHasher`.
+pub fn hash_text(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+impl TakeBook {
+    pub fn new(doc_hash: u64) -> Self {
+        TakeBook { doc_hash, ..Default::default() }
+    }
+
+    fn path_in(dir: &Path, doc_hash: u64) -> PathBuf {
+        dir.join("takes").join(format!("{doc_hash:016x}.json"))
+    }
+
+    /// Load the book's take list from `dir`, dropping takes whose files are gone.
+    pub fn load(dir: &Path, doc_hash: u64) -> Self {
+        let p = Self::path_in(dir, doc_hash);
+        let mut tb: TakeBook = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .filter(|t: &TakeBook| t.doc_hash == doc_hash)
+            .unwrap_or_else(|| TakeBook::new(doc_hash));
+        tb.prune_missing();
+        tb
+    }
+
+    /// Write via temp file + rename.
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let p = Self::path_in(dir, self.doc_hash);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = p.with_extension("json.tmp");
+        let s = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(&tmp, s)?;
+        std::fs::rename(&tmp, &p)
+    }
+
+    fn prune_missing(&mut self) {
+        let gone: Vec<bool> = self.files.iter().map(|f| !f.path.exists()).collect();
+        if !gone.iter().any(|g| *g) {
+            return;
+        }
+        let keeper_marks: BTreeMap<usize, Mark> = self
+            .keepers
+            .iter()
+            .filter_map(|(s, &m)| self.marks.get(m).map(|mk| (*s, mk.clone())))
+            .collect();
+        let mut remap = vec![usize::MAX; self.files.len()];
+        let mut files = Vec::new();
+        for (i, f) in self.files.drain(..).enumerate() {
+            if !gone[i] {
+                remap[i] = files.len();
+                files.push(f);
+            }
+        }
+        self.files = files;
+        self.marks.retain(|m| remap[m.file] != usize::MAX);
+        for m in &mut self.marks {
+            m.file = remap[m.file];
+        }
+        self.keepers.clear();
+        for (s, km) in keeper_marks {
+            if remap[km.file] == usize::MAX {
+                continue;
+            }
+            let want = Mark { file: remap[km.file], ..km };
+            if let Some(i) = self.marks.iter().position(|m| *m == want) {
+                self.keepers.insert(s, i);
+            }
+        }
+    }
+
+    /// Add a finished take with its sentence marks `(sentence, start, end)` in seconds.
+    pub fn add_take(&mut self, name: String, path: PathBuf, marks: &[(usize, f64, f64)]) {
+        let file = self.files.len();
+        self.files.push(TakeFile { name, path });
+        for &(sentence, start, end) in marks {
+            self.marks.push(Mark { sentence, file, start, end });
+            // A new take of a sentence becomes its keeper until the user picks another.
+            self.keepers.remove(&sentence);
+        }
+    }
+
+    /// Every mark of a sentence, oldest first.
+    pub fn takes_of(&self, sentence: usize) -> Vec<usize> {
+        (0..self.marks.len()).filter(|&i| self.marks[i].sentence == sentence).collect()
+    }
+
+    /// The mark to play for a sentence: the chosen keeper, else the latest take.
+    pub fn keeper(&self, sentence: usize) -> Option<usize> {
+        if let Some(&k) = self.keepers.get(&sentence) {
+            if self.marks.get(k).is_some_and(|m| m.sentence == sentence) {
+                return Some(k);
+            }
+        }
+        self.marks.iter().rposition(|m| m.sentence == sentence)
+    }
+
+    pub fn set_keeper(&mut self, sentence: usize, mark: usize) {
+        self.keepers.insert(sentence, mark);
+    }
+
+    pub fn recorded_sentences(&self) -> impl Iterator<Item = usize> + '_ {
+        self.marks.iter().map(|m| m.sentence)
+    }
+
+    pub fn segment(&self, mark: usize) -> Option<crate::playback::Segment> {
+        let m = self.marks.get(mark)?;
+        let f = self.files.get(m.file)?;
+        Some(crate::playback::Segment { path: f.path.clone(), start: m.start, end: m.end, tag: m.sentence })
+    }
+}
+
+/// Turns "the follower entered sentence S at take time t" events into sentence marks.
+#[derive(Default, Debug)]
+pub struct MarkRecorder {
+    open: Option<(usize, f64)>,
+    done: Vec<(usize, f64, f64)>,
+}
+
+impl MarkRecorder {
+    /// Call while recording with the follower's sentence and the take's time.
+    pub fn observe(&mut self, sentence: usize, t: f64) {
+        match self.open {
+            Some((s, _)) if s == sentence => {}
+            Some((s, start)) => {
+                let end = (t - FOLLOW_LAG + TAIL).max(start + 0.2);
+                self.done.push((s, start, end));
+                self.open = Some((sentence, (t - FOLLOW_LAG).max(0.0)));
+            }
+            None => {
+                // The first sentence of a take starts at the take's start.
+                self.open = Some((sentence, 0.0));
+            }
+        }
+    }
+
+    /// Close the take at `t` seconds and return the marks.
+    pub fn finish(&mut self, t: f64) -> Vec<(usize, f64, f64)> {
+        if let Some((s, start)) = self.open.take() {
+            self.done.push((s, start, f64::max(t, start + 0.2)));
+        }
+        std::mem::take(&mut self.done)
+    }
+
+    pub fn clear(&mut self) {
+        self.open = None;
+        self.done.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_recorder_splits_sentences_with_lag() {
+        let mut r = MarkRecorder::default();
+        r.observe(4, 0.1);
+        r.observe(4, 2.0);
+        r.observe(5, 3.0);
+        r.observe(6, 6.0);
+        let m = r.finish(8.0);
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[0].0, 4);
+        assert_eq!(m[0].1, 0.0);
+        assert!((m[0].2 - (3.0 - FOLLOW_LAG + TAIL)).abs() < 1e-9);
+        assert!((m[1].1 - (3.0 - FOLLOW_LAG)).abs() < 1e-9);
+        assert_eq!(m[2], (6, 6.0 - FOLLOW_LAG, 8.0));
+    }
+
+    #[test]
+    fn newest_take_is_keeper_until_chosen_and_save_round_trips() {
+        let dir = std::env::temp_dir().join(format!("av_takebook_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let a = dir.join("a.wav");
+        let b = dir.join("b.wav");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"x").unwrap();
+        let mut tb = TakeBook::new(hash_text("hello"));
+        tb.add_take("Take 01".into(), a.clone(), &[(0, 0.0, 1.0), (1, 1.0, 2.0)]);
+        tb.add_take("Take 02".into(), b.clone(), &[(1, 0.0, 1.5)]);
+        assert_eq!(tb.keeper(1), Some(2));
+        tb.set_keeper(1, 1);
+        assert_eq!(tb.keeper(1), Some(1));
+        assert_eq!(tb.takes_of(1), vec![1, 2]);
+        tb.save(&dir).unwrap();
+        let back = TakeBook::load(&dir, tb.doc_hash);
+        assert_eq!(back, tb);
+        // A deleted file drops its marks and keeps the other keeper.
+        std::fs::remove_file(&b).unwrap();
+        let back = TakeBook::load(&dir, tb.doc_hash);
+        assert_eq!(back.files.len(), 1);
+        assert_eq!(back.takes_of(1), vec![1]);
+        assert_eq!(back.keeper(1), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

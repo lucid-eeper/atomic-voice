@@ -285,6 +285,9 @@ pub struct Settings {
     pub reader_word_idx: usize,
     pub reader_wpm: f32,
     pub reader_font_size: f32,
+    /// Reader page drawn as black ink on white paper, in either theme.
+    #[serde(default)]
+    pub reader_white_pages: bool,
     pub reader_follow_voice: bool,
 
     pub patch_inspector_h: f32,
@@ -407,6 +410,7 @@ impl Settings {
             reader_word_idx: 0,
             reader_wpm: 155.0,
             reader_font_size: 18.5,
+            reader_white_pages: false,
             reader_follow_voice: true,
             patch_inspector_h: 286.0,
             patch_presets_w: 250.0,

@@ -14,10 +14,12 @@ pub mod ns;
 #[cfg(windows)]
 pub mod nvafx;
 pub mod params;
+pub mod playback;
 pub mod reader;
 pub mod record;
 pub mod rvc;
 pub mod settings;
+pub mod takebook;
 pub mod speech;
 #[cfg(windows)]
 pub mod tray;
