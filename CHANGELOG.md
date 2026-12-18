@@ -14,6 +14,10 @@
 - Recorded sentences are remembered per book between sessions (as long as the take files are still there).
 - PDF books: with the free PDF add-on (Settings > ADD-ONS, about 4 MB, PDFium from Google), PDFs open with much cleaner text, and a new PAGE view shows the real pages. READER and PAGE share one position. Follow highlights the current word and sentence on the page and scrolls with you; recorded sentences are underlined; click any word to jump there. A- / A+ zoom the page, and PREV / NEXT PAGE (or the arrow keys) step through the PDF's own pages.
 - Without the add-on, PDFs still open as plain text as before.
+- Scanned books: with the free SCANNED PAGES add-on (Settings > ADD-ONS, about 13 MB, PaddleOCR), pages that are only pictures are read with text recognition in the background, one page at a time, and become part of the book. Each page is only ever read once.
+- Read or skip: running headers, page numbers, footnotes, captions, contents, copyright and index pages are found automatically and are not read aloud. They show dimmed on the page and in the reader, Follow passes over them, and they are left out of the sentence strip. The READ ALOUD buttons turn a whole kind back on, and right-clicking any part of a page reads or skips just that part. Choices are saved per book.
+- PDF text splits into paragraphs more cleanly: headings, running headers and footnotes no longer run into the text next to them.
+- FlexASIO: when your ASIO driver is FlexASIO, the INPUT panel shows its mic, audio system and buffer, and changing them restarts the mic. Any ASIO driver asking for a reset now restarts the mic by itself.
 
 ## v0.2.25 — Input Modes, Fewer Dropouts & Updates In The Menu
 - Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks exclusive use of your mic, the app switches to LOW LATENCY and explains why.
