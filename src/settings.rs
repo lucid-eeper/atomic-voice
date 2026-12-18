@@ -122,10 +122,73 @@ impl Default for CustomPreset {
     }
 }
 
+/// How meters, waveforms and analysers are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VisualStyle {
+    /// The app's own dithered print look.
+    #[default]
+    Blueprint,
+    /// Standard studio displays: peak/RMS waveform, PPM meters, R128 loudness, smooth analyser.
+    Realistic,
+}
+
+/// A visual that can use its own style instead of the global one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualPanel {
+    /// Live waveform in Audiobook and Booth.
+    Wave,
+    /// Level meters and the loudness readout.
+    Meters,
+    /// EQ canvas, analyser and spectrogram.
+    Eq,
+    /// Gate / compressor threshold scope.
+    Dynamics,
+    /// Frequency activity strip.
+    Freq,
+}
+
+/// Per-visual style overrides; `None` follows the global style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualOverrides {
+    pub wave: Option<VisualStyle>,
+    pub meters: Option<VisualStyle>,
+    pub eq: Option<VisualStyle>,
+    pub dynamics: Option<VisualStyle>,
+    pub freq: Option<VisualStyle>,
+}
+
+impl VisualOverrides {
+    pub fn get(&self, panel: VisualPanel) -> Option<VisualStyle> {
+        match panel {
+            VisualPanel::Wave => self.wave,
+            VisualPanel::Meters => self.meters,
+            VisualPanel::Eq => self.eq,
+            VisualPanel::Dynamics => self.dynamics,
+            VisualPanel::Freq => self.freq,
+        }
+    }
+
+    pub fn set(&mut self, panel: VisualPanel, v: Option<VisualStyle>) {
+        let slot = match panel {
+            VisualPanel::Wave => &mut self.wave,
+            VisualPanel::Meters => &mut self.meters,
+            VisualPanel::Eq => &mut self.eq,
+            VisualPanel::Dynamics => &mut self.dynamics,
+            VisualPanel::Freq => &mut self.freq,
+        };
+        *slot = v;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// Global look of meters, waveforms and analysers.
+    pub visual_style: VisualStyle,
+    /// Per-visual overrides of `visual_style`.
+    pub visual_overrides: VisualOverrides,
     pub input_device: String,
     pub input_channel: usize,
     pub input_mode: InputMode,
@@ -269,6 +332,8 @@ impl Settings {
         let r = |b: &std::sync::atomic::AtomicBool| b.load(Ordering::Relaxed);
         Settings {
             theme: Theme::Auto,
+            visual_style: VisualStyle::Blueprint,
+            visual_overrides: VisualOverrides::default(),
             input_device: String::new(),
             input_channel: p.input_channel.load(Ordering::Relaxed).max(1) as usize,
             input_mode: InputMode::LowLatency,
@@ -773,6 +838,31 @@ mod tests {
         st.set_string("k", old);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
+
+    #[test]
+    fn older_settings_default_to_blueprint_style() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let mut d = Settings::default();
+        d.visual_style = VisualStyle::Realistic;
+        d.visual_overrides.eq = Some(VisualStyle::Blueprint);
+        eframe::set_value(&mut st, "k", &d);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!(back.visual_style, VisualStyle::Realistic);
+        assert_eq!(back.visual_overrides.get(VisualPanel::Eq), Some(VisualStyle::Blueprint));
+        assert_eq!(back.visual_overrides.get(VisualPanel::Wave), None);
+
+        // Drop both new fields, as an older version would have written the file.
+        let saved = st.get_string("k").unwrap();
+        let old = saved
+            .replacen("visual_style:Realistic,", "", 1)
+            .replacen("visual_overrides:(wave:None,meters:None,eq:Some(Blueprint),dynamics:None,freq:None),", "", 1);
+        assert!(!old.contains("visual_"), "{old}");
+        st.set_string("k", old);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!(back.visual_style, VisualStyle::Blueprint);
+        assert_eq!(back.visual_overrides, VisualOverrides::default());
     }
     use super::*;
 

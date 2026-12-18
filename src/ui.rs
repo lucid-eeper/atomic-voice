@@ -10,7 +10,7 @@ use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
 use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoicePreset, MAX_EQ_BANDS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
-use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme};
+use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme, VisualPanel};
 use crate::speech::{SpeechRecognizer, SttState};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
@@ -20,6 +20,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+#[path = "ui_real.rs"]
+mod real;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -214,6 +217,8 @@ pub struct VoiceApp {
     clip_hold_until: f32,
     wave_history: VecDeque<(f32, f32)>,
     gate_wave: VecDeque<(f32, f32, bool)>,
+    /// Realistic visual style: peak/RMS waveform, peak meters, R128 loudness.
+    rv: real::RealState,
 
     // Live 48-band voice spectrum + scrolling waterfall
     spec_pre_db: [f32; SPECTRUM_BINS],
@@ -413,6 +418,7 @@ impl VoiceApp {
             clip_hold_until: -10.0,
             wave_history: VecDeque::from(vec![(0.0, 0.0); 140]),
             gate_wave: VecDeque::from(vec![(-90.0, -90.0, true); 160]),
+            rv: real::RealState::default(),
             spec_pre_db: [-72.0; SPECTRUM_BINS],
             spec_post_db: [-72.0; SPECTRUM_BINS],
             spectrogram: VecDeque::from(vec![[0.0; SPECTRUM_BINS]; 36]),
@@ -487,7 +493,8 @@ impl VoiceApp {
         app.apply_speech_engine();
         app.apply_mute_key();
         app.refresh_devices();
-        if app.s.start_on_launch && app.devices_ready() {
+        app.apply_test_env();
+        if app.s.start_on_launch && app.devices_ready() && app.rv.demo.is_none() {
             app.start();
         }
         app
@@ -1117,6 +1124,7 @@ impl VoiceApp {
                 }
             }
         });
+        self.visual_style_settings_ui(ui, pal, row_w);
 
         settings_heading(ui, pal, "MUTE SHORTCUT & ON-SCREEN INDICATOR");
         let key_lbl = if self.capturing_mute_key {
@@ -1589,6 +1597,8 @@ impl VoiceApp {
 
     fn start(&mut self) {
         self.stop();
+        self.rv.loud.clear();
+        self.rv.wave.clear();
         self.last_cb_count = 0;
         self.last_cb_advance = std::time::Instant::now();
         let cfg = EngineConfig {
@@ -1665,6 +1675,8 @@ impl VoiceApp {
                     processed_delay: mode.delay_samples(),
                 };
                 self.master_result = None;
+                // Integrated loudness and range then describe this take.
+                self.rv.loud.reset();
                 if let Err(e) = r.start(spec) {
                     self.last_take = Some(Err(format!("{e:#}")));
                 }
@@ -2551,6 +2563,7 @@ impl eframe::App for VoiceApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
         if self.window_restored {
             self.track_window_geometry(&ctx);
         } else {
@@ -2644,6 +2657,10 @@ impl eframe::App for VoiceApp {
             self.speech.stop();
         }
         if !ui_active {
+            // Keep integrated loudness counting while the window is hidden.
+            if let EngineState::Running { stats, .. } = &self.state {
+                self.rv.drain(stats);
+            }
             self.poll_engine();
             ctx.request_repaint_after(Duration::from_millis(500));
             return;
@@ -2788,6 +2805,7 @@ impl eframe::App for VoiceApp {
             || matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. })
             || self.master_rx.is_some()
             || self.file_pick_rx.is_some()
+            || self.rv.demo.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -2814,7 +2832,15 @@ impl eframe::App for VoiceApp {
         // Pull telemetry on every frame, but advance decay/scroll visuals at fixed 30 Hz wall-clock rate
         // so rapid mouse movement never accelerates meters, waves, or spectrograms.
         const VISUAL_STEP: f32 = 1.0 / 30.0;
-        if let EngineState::Running { stats, .. } = &self.state {
+        let live_stats = match &self.state {
+            EngineState::Running { stats, .. } => Some(stats.clone()),
+            _ => self.rv.demo.as_mut().map(|d| {
+                d.tick(dt);
+                d.stats.clone()
+            }),
+        };
+        if let Some(stats) = live_stats.as_ref() {
+            self.rv.drain(stats);
             self.pending_in_peak = self.pending_in_peak.max(stats.input_peak.swap(0.0));
             self.pending_out_peak = self.pending_out_peak.max(stats.output_peak.swap(0.0));
             for c in 0..4 {
@@ -2826,6 +2852,7 @@ impl eframe::App for VoiceApp {
             }
 
             self.gate_open = stats.gate_gain.get() > 0.35;
+            self.rv.gate_gain = stats.gate_gain.get();
             self.voice_vad = stats.voice_vad.get();
             self.kb_guard_gain = stats.kb_guard_gain.get();
             self.visual_accum += dt;
@@ -2835,6 +2862,7 @@ impl eframe::App for VoiceApp {
                 let pout = lin_to_db(self.pending_out_peak);
                 self.pending_in_peak = 0.0;
                 self.pending_out_peak = 0.0;
+                self.rv.ppm_step(pin, pout, self.anim_t);
                 self.meter_in = if pin > self.meter_in { pin } else { (self.meter_in - 1.5).max(pin) };
                 self.meter_out = if pout > self.meter_out { pout } else { (self.meter_out - 1.5).max(pout) };
                 if pin > self.peak_hold_in_db {
@@ -2948,6 +2976,7 @@ impl eframe::App for VoiceApp {
                     self.spec_post_db[b] = (self.spec_post_db[b] - 2.5).max(-72.0);
                 }
             }
+            self.rv.stopped();
             self.meter_in = -90.0;
             self.meter_out = -90.0;
             self.disp_in_db = -90.0;
@@ -3286,7 +3315,9 @@ impl eframe::App for VoiceApp {
 
                     }
 
-                    if show_meter && (show_tel || !has_err) {
+                    if show_meter && (show_tel || !has_err) && self.is_real(VisualPanel::Meters) {
+                        self.real_meter_pill(ui, pal);
+                    } else if show_meter && (show_tel || !has_err) {
                         // Labelled level meter: mic in, virtual mic out, and gain reduction.
                         let (mr, mresp) = ui.allocate_exact_size(egui::vec2(124.0, 24.0), egui::Sense::hover());
                         let mr = snap_rect(mr);
@@ -3930,7 +3961,7 @@ impl VoiceApp {
         draw_cad_dots(p, canvas_rect, pal);
 
         let active_path = self.active_path_ids();
-        let running = matches!(self.state, EngineState::Running { .. });
+        let running = matches!(self.state, EngineState::Running { .. }) || self.rv.demo.is_some();
         let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 2.5;
         let shadow_col = if pal.dark { Color32::from_black_alpha(185) } else { Color32::from_black_alpha(60) };
 
@@ -4817,19 +4848,9 @@ impl VoiceApp {
                     });
                 });
                 ui.add_space(4.0);
-                draw_thresh_scope(
-                    ui,
-                    pal,
-                    &self.gate_wave,
-                    &mut self.s.gate_threshold_db,
-                    self.peak_hold_in_db,
-                    -80.0..=0.0,
-                    self.s.gate_on,
-                    (eq_avail_h - 68.0).max(112.0),
-                    true,
-                );
+                self.dynamics_scope(ui, pal, true, (eq_avail_h - 68.0).max(112.0));
                 ui.add_space(4.0);
-                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
+                self.freq_strip(ui, pal, "gate_freq");
                 ui.add_space(5.0);
                 let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
                 ui.horizontal(|ui| {
@@ -4948,7 +4969,7 @@ impl VoiceApp {
                     ink_toggle(ui, pal, "ACTIVE", &mut self.s.deesser_on);
                 });
                 ui.add_space(6.0);
-                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
+                self.freq_strip(ui, pal, "deess_freq");
                 ui.add_space(6.0);
                 let col_w = ((avail_w - 10.0) * 0.5).max(160.0);
                 ui.horizontal(|ui| {
@@ -4980,19 +5001,9 @@ impl VoiceApp {
                     });
                 });
                 ui.add_space(4.0);
-                draw_thresh_scope(
-                    ui,
-                    pal,
-                    &self.gate_wave,
-                    &mut self.s.comp_threshold_db,
-                    self.peak_hold_in_db,
-                    -50.0..=0.0,
-                    self.s.comp_on,
-                    (eq_avail_h - 98.0).max(88.0),
-                    false,
-                );
+                self.dynamics_scope(ui, pal, false, (eq_avail_h - 98.0).max(88.0));
                 ui.add_space(4.0);
-                draw_freq_activity_strip(ui, pal, &self.spec_post_db);
+                self.freq_strip(ui, pal, "comp_freq");
                 ui.add_space(5.0);
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
@@ -5339,6 +5350,13 @@ impl VoiceApp {
             }
         }
 
+        if self.is_real(VisualPanel::Eq) {
+            self.eq_canvas_real(ui, pal, rect, pad_left, inner_w, span_db);
+            self.eq_canvas_hud(ui, pal, rect, &resp, pad_left, inner_w);
+            self.style_chip(ui, pal, rect, VisualPanel::Eq, "eq");
+            return;
+        }
+
         // Layer 1: Scrolling Halftone Waterfall Spectrogram
         if self.eq_show_waterfall && !self.spectrogram.is_empty() {
             let rows = self.spectrogram.len();
@@ -5556,7 +5574,13 @@ impl VoiceApp {
             }
         }
 
-        // Fixed-Position Top-Left Cursor HUD
+        self.eq_canvas_hud(ui, pal, rect, &resp, pad_left, inner_w);
+        self.style_chip(ui, pal, rect, VisualPanel::Eq, "eq");
+    }
+
+    /// Fixed-position top-left cursor HUD of the EQ canvas (both visual styles).
+    fn eq_canvas_hud(&self, ui: &egui::Ui, pal: Palette, rect: Rect, resp: &egui::Response, pad_left: f32, inner_w: f32) {
+        let p = ui.painter();
         if resp.hovered() || resp.dragged() {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let nx = ((pos.x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
@@ -5781,7 +5805,7 @@ impl VoiceApp {
             EngineState::Running { rec, .. } => Some(rec.clone()),
             _ => None,
         };
-        let running = matches!(self.state, EngineState::Running { .. });
+        let running = matches!(self.state, EngineState::Running { .. }) || self.rv.demo.is_some();
         let recording = rec.as_ref().is_some_and(|r| r.is_recording());
 
         ui.horizontal_top(|ui| {
@@ -5929,9 +5953,7 @@ impl VoiceApp {
                     ui.set_max_width(inner_w);
                     let w = inner_w;
                     let (w_rect, _) = ui.allocate_exact_size(egui::vec2(w, 64.0), egui::Sense::hover());
-                    let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
-                    draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
-                    ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                    self.live_wave(ui, w_rect, pal, running, "ab_wave");
 
                     ui.add_space(6.0);
                     let disp_w = (w - 152.0).clamp(72.0, 136.0);
@@ -6031,6 +6053,9 @@ impl VoiceApp {
                     });
 
                     ui.add_space(5.0);
+                    if self.is_real(VisualPanel::Meters) {
+                        self.real_meters_ui(ui, pal, w, running, "ab_meters");
+                    } else {
                     let cell_w = ((w - 12.0) / 4.0).max(38.0).floor();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -6052,6 +6077,7 @@ impl VoiceApp {
                             paint_fitted_text(cp, val_r, egui::Align2::RIGHT_CENTER, &val, 9.5, 7.0, col);
                         }
                     });
+                    }
                 });
                 ui.add_space(6.0);
 
@@ -6513,6 +6539,10 @@ impl VoiceApp {
         } else {
             return;
         };
+        if self.is_real(VisualPanel::Wave) {
+            self.booth_wave_hint_real(p, r, pal, msg);
+            return;
+        }
         let g = p.layout_no_wrap(msg.to_string(), egui::FontId::monospace(12.0), pal.muted);
         let br = Rect::from_center_size(r.center(), g.size() + egui::vec2(24.0, 14.0));
         p.rect_filled(br, 0.0, pal.bg);
@@ -6534,7 +6564,7 @@ impl VoiceApp {
             EngineState::Running { rec, .. } => Some(rec.clone()),
             _ => None,
         };
-        let running = matches!(self.state, EngineState::Running { .. });
+        let running = matches!(self.state, EngineState::Running { .. }) || self.rv.demo.is_some();
         let recording = rec.as_ref().is_some_and(|r| r.is_recording());
 
         ui.horizontal_top(|ui| {
@@ -6586,20 +6616,16 @@ impl VoiceApp {
                             });
                             ui.add_space(6.0);
                             let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), wave_h), egui::Sense::hover());
-                            let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
-                            draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
-                            ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                            self.live_wave(ui, w_rect, pal, running, "booth_wave");
                             self.booth_wave_hint(ui.painter(), w_rect, pal, running);
                         } else {
                             let wave_h = (inner_h - strip_h - 8.0).max(140.0);
                             let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), wave_h), egui::Sense::hover());
-                            let out_amp = ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0);
-                            draw_bayer_wave(ui.painter(), w_rect, pal, &self.wave_history, running, self.s.muted, out_amp, self.anim_t);
-                            ui.painter().rect_stroke(snap_rect(w_rect), 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+                            self.live_wave(ui, w_rect, pal, running, "booth_wave");
                             self.booth_wave_hint(ui.painter(), w_rect, pal, running);
                         }
                         ui.add_space(6.0);
-                        draw_freq_activity_strip(ui, pal, &self.spec_post_db);
+                        self.freq_strip(ui, pal, "booth_freq");
                     });
                 },
             );
@@ -6686,6 +6712,9 @@ impl VoiceApp {
                         });
 
                         ui.add_space(6.0);
+                        if self.is_real(VisualPanel::Meters) {
+                            self.real_meters_ui(ui, pal, w, running, "booth_meters");
+                        } else {
                         let cell_w = ((w - 12.0) / 4.0).max(38.0).floor();
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -6707,6 +6736,7 @@ impl VoiceApp {
                                 paint_fitted_text(cp, val_r, egui::Align2::RIGHT_CENTER, &val, 9.5, 7.0, col);
                             }
                         });
+                        }
                     });
 
                     ui.add_space(6.0);
@@ -6933,6 +6963,8 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size(MIN_WINDOW),
         // Window geometry is saved by the app (`track_window_geometry`), not by eframe.
         persist_window: false,
+        // Testing aid: AV_TEST_PROFILE=<folder> keeps settings away from the user's own.
+        persistence_path: std::env::var_os("AV_TEST_PROFILE").map(|d| PathBuf::from(d).join("app.ron")),
         ..Default::default()
     };
     eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))
@@ -6957,7 +6989,7 @@ fn draw_thresh_scope(
     enabled: bool,
     height: f32,
     is_gate: bool,
-) {
+) -> Rect {
     let min_db = -80.0f32;
     let max_db = 0.0f32;
     let w = ui.available_width().max(180.0);
@@ -7070,9 +7102,10 @@ fn draw_thresh_scope(
     );
 
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+    rect
 }
 
-fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) {
+fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) -> Rect {
     let w = ui.available_width().max(180.0);
     let h = 32.0;
     let (rect, _resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
@@ -7183,6 +7216,7 @@ fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPE
     }
 
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+    rect
 }
 
 fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {

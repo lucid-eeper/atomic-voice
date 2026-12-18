@@ -1,5 +1,12 @@
 # Atomic Voice — Changelog
 
+## [Unreleased] — Realistic Visual Style
+- New Visual style setting (Settings > Appearance): BLUEPRINT keeps the app's print look, REALISTIC shows standard studio displays. Hover any meter or graph and click its small BP / REAL chip to change just that one; right-click it to follow the setting again.
+- Realistic waveform in Audiobook and Booth: peak envelope with an inner RMS band, a dB ruler, clipped spots in red, the ACX -3 dB peak line and the -18 to -23 dB RMS band.
+- Realistic meters: peak meters with a 1.5 s hold and 20 dB/s fall-back, plus EBU R128 loudness of what apps hear: momentary, short-term, integrated (resets when you start recording, or click it), loudness range and true peak.
+- Realistic Chain displays: smooth analyser and EQ curve on a labelled Hz / dB grid with coloured numbered band handles, a colour spectrogram, input/output transfer curves with a gain-reduction meter for the gate and compressor, and a clean frequency strip.
+- Works in Dark and Light themes. The Blueprint look is unchanged.
+
 ## v0.2.24 — Setup Guide & Clearer Labels
 - New setup guide on first launch: pick your mic, pick your virtual mic, then test. Run it again any time from Settings.
 - SETTINGS has its own button in the top bar. The + tab now only opens workspaces, and disappears once all three are open.

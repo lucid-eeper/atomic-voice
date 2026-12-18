@@ -432,7 +432,7 @@ fn finish(t: Take, dropped: &AtomicU64) -> Result<TakeReport> {
 // --- Loudness ---------------------------------------------------------------
 
 /// Double-precision biquad for metering (direct form I).
-struct KBiquad {
+pub(crate) struct KBiquad {
     b: [f64; 3],
     a: [f64; 2],
     x: [f64; 2],
@@ -444,7 +444,7 @@ impl KBiquad {
         KBiquad { b: [b0, b1, b2], a: [a1, a2], x: [0.0; 2], y: [0.0; 2] }
     }
     #[inline]
-    fn process(&mut self, x: f64) -> f64 {
+    pub(crate) fn process(&mut self, x: f64) -> f64 {
         let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
             - self.a[0] * self.y[0]
             - self.a[1] * self.y[1];
@@ -477,17 +477,22 @@ impl Default for LoudnessMeter {
     }
 }
 
+/// ITU-R BS.1770-4 K-weighting at 48 kHz (stage 1: high shelf, stage 2: RLB high-pass).
+pub(crate) fn k_weighting() -> (KBiquad, KBiquad) {
+    let k1 = KBiquad::new(
+        1.535_124_859_586_97,
+        -2.691_696_189_406_38,
+        1.198_392_810_852_85,
+        -1.690_659_293_182_41,
+        0.732_480_774_215_85,
+    );
+    let k2 = KBiquad::new(1.0, -2.0, 1.0, -1.990_047_454_833_98, 0.990_072_250_366_21);
+    (k1, k2)
+}
+
 impl LoudnessMeter {
     pub fn new() -> Self {
-        // ITU-R BS.1770-4 K-weighting at 48 kHz (stage 1: high shelf, stage 2: RLB high-pass).
-        let k1 = KBiquad::new(
-            1.535_124_859_586_97,
-            -2.691_696_189_406_38,
-            1.198_392_810_852_85,
-            -1.690_659_293_182_41,
-            0.732_480_774_215_85,
-        );
-        let k2 = KBiquad::new(1.0, -2.0, 1.0, -1.990_047_454_833_98, 0.990_072_250_366_21);
+        let (k1, k2) = k_weighting();
         LoudnessMeter {
             k1,
             k2,

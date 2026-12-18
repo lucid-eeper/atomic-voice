@@ -91,10 +91,15 @@ pub struct Stats {
     /// The headphone monitor could not be opened or its device went away. The mic chain
     /// and virtual mic keep running; the app shows NO MONITOR and switches to a backup.
     pub monitor_lost: AtomicBool,
+    /// 25 ms meter blocks of the processed output (Realistic meters and waveform).
+    pub meter_tx: crossbeam_channel::Sender<crate::meters::MeterBlock>,
+    pub meter_rx: crossbeam_channel::Receiver<crate::meters::MeterBlock>,
 }
 
 impl Default for Stats {
     fn default() -> Self {
+        // ~12 s of blocks; newer ones are dropped while the UI is not reading.
+        let (meter_tx, meter_rx) = crossbeam_channel::bounded(480);
         Stats {
             input_peak: AtomicF32::zero(),
             input_rms: AtomicF32::zero(),
@@ -127,6 +132,8 @@ impl Default for Stats {
             spec_post: std::array::from_fn(|_| AtomicF32::zero()),
             stream_error: std::sync::Mutex::new(None),
             monitor_lost: AtomicBool::new(false),
+            meter_tx,
+            meter_rx,
         }
     }
 }
@@ -751,6 +758,7 @@ fn processing_thread(
     let mut decim_i = 0usize;
     let mut pcm_chunk = [0i16; 480];
     let mut pcm_i = 0usize;
+    let mut meter_tap = crate::meters::MeterTap::new();
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -957,6 +965,7 @@ fn processing_thread(
                 *s = out_s;
                 let _ = tx.push(out_s);
                 rec.push(out_s);
+                meter_tap.push_to(out_s, &stats.meter_tx);
                 if stt_active {
                     if let Some(stx) = &speech_tx {
                         decim_buf[decim_i] = out_s;

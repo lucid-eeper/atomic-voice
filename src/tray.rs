@@ -1130,7 +1130,13 @@ pub fn request_quit_existing() {
 /// Acquire the single-instance lock. If another instance is already running and
 /// `notify_existing` is true, bring the existing window to the foreground.
 pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGuard> {
-    let guard = acquire_named_mutex("Local\\AtomicVoiceSingleInstanceMutex");
+    // Testing aid: AV_TEST_PROFILE runs a separate instance with its own settings folder.
+    let name = if std::env::var_os("AV_TEST_PROFILE").is_some() {
+        "Local\\AtomicVoiceSingleInstanceMutex_TestProfile"
+    } else {
+        "Local\\AtomicVoiceSingleInstanceMutex"
+    };
+    let guard = acquire_named_mutex(name);
     if guard.is_none() && notify_existing {
         unsafe {
             let cls = wide_z("AtomicVoiceTrayWnd");
