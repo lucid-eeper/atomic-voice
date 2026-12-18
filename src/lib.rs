@@ -15,10 +15,12 @@ pub mod models;
 pub mod ns;
 #[cfg(windows)]
 pub mod nvafx;
+pub mod ocr;
 pub mod params;
 pub mod pdf;
 pub mod playback;
 pub mod reader;
+pub mod readskip;
 pub mod record;
 pub mod rvc;
 pub mod settings;

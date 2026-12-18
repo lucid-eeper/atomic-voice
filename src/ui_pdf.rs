@@ -366,7 +366,7 @@ impl VoiceApp {
                         if ink_button_w(ui, pal, "CANCEL", false, true, 90.0, 28.0) {
                             act = Some((a, "cancel"));
                         }
-                        let frac = (got as f32 / a.bytes as f32).clamp(0.0, 1.0);
+                        let frac = (got as f32 / a.bytes() as f32).clamp(0.0, 1.0);
                         let (br, _) = ui.allocate_exact_size(egui::vec2(160.0, 28.0), egui::Sense::hover());
                         let bp = ui.painter();
                         bp.rect_filled(br, 0.0, pal.recessed);
@@ -387,7 +387,7 @@ impl VoiceApp {
                             }
                             let _ = ink_button_w(ui, pal, "INSTALLED", true, false, 110.0, 28.0);
                         } else {
-                            let lbl = format!("DOWNLOAD · {:.1} MB", a.bytes as f32 / 1_000_000.0);
+                            let lbl = format!("DOWNLOAD · {:.1} MB", a.bytes() as f32 / 1_000_000.0);
                             if ink_button_w(ui, pal, &lbl, true, true, 190.0, 28.0) {
                                 act = Some((a, "download"));
                             }
