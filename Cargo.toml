@@ -40,6 +40,8 @@ pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfi
 tract-onnx = "0.21.4"
 # Offline streaming speech recognition for Voice Follow models (Apache-2.0). Links statically.
 sherpa-onnx = "2.0.4"
+symphonia = { version = "0.5.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "aac", "isomp4", "alac", "ogg", "vorbis"] }
+flacenc = { version = "0.5.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

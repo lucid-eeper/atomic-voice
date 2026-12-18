@@ -218,6 +218,8 @@ pub struct Settings {
     /// Workspace tabs that are open (Chain is always open). A closed workspace frees its memory.
     pub ws_audiobook: bool,
     pub ws_booth: bool,
+    /// The EDIT workspace (closed until opened from the + tab or a take's EDIT button).
+    pub ws_edit: bool,
     /// Voice Follow recognizer: a downloaded model's id, or empty for Windows speech.
     pub speech_model: String,
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
@@ -363,6 +365,7 @@ impl Settings {
             win_maximized: false,
             ws_audiobook: true,
             ws_booth: true,
+            ws_edit: false,
             speech_model: String::new(),
             mute_key_mods: 0,
             mute_key_vk: 0,

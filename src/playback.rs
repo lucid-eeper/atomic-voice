@@ -28,6 +28,16 @@ pub struct Segment {
     /// Seconds from the start of the file; `f64::INFINITY` plays to the end.
     pub end: f64,
     pub tag: usize,
+    /// Gain at the start and end of the segment (linear, a straight ramp between; the editor's
+    /// fades and level changes). 1.0 for plain playback.
+    pub g0: f32,
+    pub g1: f32,
+}
+
+impl Segment {
+    pub fn new(path: PathBuf, start: f64, end: f64, tag: usize) -> Self {
+        Segment { path, start, end, tag, g0: 1.0, g1: 1.0 }
+    }
 }
 
 pub const NO_TAG: usize = usize::MAX;
@@ -289,7 +299,9 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
                 let from_start = at - first as u64;
                 let to_end = last.saturating_sub(at + 1);
                 let g = (from_start.min(to_end) as f32 / fade.max(1) as f32).min(1.0);
-                *v *= g;
+                let span = last.saturating_sub(first as u64).max(1) as f32;
+                let ramp = seg.g0 + (seg.g1 - seg.g0) * (from_start as f32 / span);
+                *v *= g * ramp;
             }
             pos += block.len() as u64;
             out.clear();
@@ -459,8 +471,8 @@ mod tests {
         w.finalize().unwrap();
         let pl = Player::new();
         pl.play("", vec![
-            Segment { path: p.clone(), start: 0.0, end: 0.6, tag: 7 },
-            Segment { path: p.clone(), start: 0.2, end: 0.8, tag: 8 },
+            Segment::new(p.clone(), 0.0, 0.6, 7),
+            Segment::new(p.clone(), 0.2, 0.8, 8),
         ]);
         let t0 = std::time::Instant::now();
         let mut seen = Vec::new();

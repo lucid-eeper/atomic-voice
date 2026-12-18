@@ -604,13 +604,25 @@ fn find_phrase_match(window: &[WordToken], spoken: &[String], rel_cursor: usize)
 // Native File Dialog (Windows comdlg32)
 // ---------------------------------------------------------------------------
 
-#[cfg(windows)]
+const BOOK_FILTER: &str = "Books & Scripts (*.txt;*.md;*.epub;*.docx;*.odt;*.pdf;*.rtf;*.html;*.srt;*.vtt)\0*.txt;*.md;*.markdown;*.epub;*.docx;*.odt;*.pdf;*.rtf;*.html;*.htm;*.xhtml;*.srt;*.vtt\0All Files (*.*)\0*.*\0\0";
+const AUDIO_FILTER: &str = "Audio (*.wav;*.flac;*.mp3;*.m4a;*.m4b;*.ogg;*.aiff)\0*.wav;*.wave;*.flac;*.mp3;*.m4a;*.m4b;*.mp4;*.aac;*.ogg;*.oga;*.aif;*.aiff\0All Files (*.*)\0*.*\0\0";
+
 pub fn spawn_open_dialog() -> Receiver<Option<PathBuf>> {
+    spawn_dialog(BOOK_FILTER, "Open Book or Script for Studio Reader")
+}
+
+/// File picker for the EDIT workspace.
+pub fn spawn_open_audio_dialog() -> Receiver<Option<PathBuf>> {
+    spawn_dialog(AUDIO_FILTER, "Open Audio to Edit")
+}
+
+#[cfg(windows)]
+fn spawn_dialog(filter: &'static str, title: &'static str) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = bounded(1);
     std::thread::Builder::new()
         .name("voice-file-picker".into())
         .spawn(move || {
-            let res = open_file_dialog_win32();
+            let res = open_file_dialog_win32(filter, title);
             let _ = tx.send(res);
         })
         .ok();
@@ -618,14 +630,14 @@ pub fn spawn_open_dialog() -> Receiver<Option<PathBuf>> {
 }
 
 #[cfg(not(windows))]
-pub fn spawn_open_dialog() -> Receiver<Option<PathBuf>> {
+fn spawn_dialog(_filter: &'static str, _title: &'static str) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = bounded(1);
     let _ = tx.send(None);
     rx
 }
 
 #[cfg(windows)]
-fn open_file_dialog_win32() -> Option<PathBuf> {
+fn open_file_dialog_win32(filter: &str, title: &str) -> Option<PathBuf> {
     #[repr(C)]
     struct OpenFileNameW {
         l_struct_size: u32,
@@ -663,10 +675,8 @@ fn open_file_dialog_win32() -> Option<PathBuf> {
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 
-    let filter: Vec<u16> = "Books & Scripts (*.txt;*.md;*.epub;*.docx;*.odt;*.pdf;*.rtf;*.html;*.srt;*.vtt)\0*.txt;*.md;*.markdown;*.epub;*.docx;*.odt;*.pdf;*.rtf;*.html;*.htm;*.xhtml;*.srt;*.vtt\0All Files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Open Book or Script for Studio Reader\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title: Vec<u16> = format!("{title}\0").encode_utf16().collect();
     let mut file_buf = vec![0u16; 32768];
 
     let mut ofn = OpenFileNameW {
