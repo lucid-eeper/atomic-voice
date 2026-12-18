@@ -139,7 +139,7 @@ impl VoiceApp {
             STEP.store(2, Ordering::Relaxed);
             let out = std::path::PathBuf::from(&path);
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                let [w, h] = img.size();
+                let [w, h] = img.resolution();
                 let _ = crate::shot::write_png(&out, w as u32, h as u32, img.as_raw());
                 std::process::exit(0);
             })));

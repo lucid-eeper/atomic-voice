@@ -481,7 +481,7 @@ mod tests {
         assert!(!layout.words.is_empty());
         svc.render(&path, 0, 800);
         let r = svc.rendered.recv_timeout(std::time::Duration::from_secs(20)).expect("render");
-        assert_eq!(r.image.size()[0], 800);
+        assert_eq!(r.image.resolution()[0], 800);
         let doc = crate::reader::ReaderDoc::from_text("t".to_string(), layout.text.clone());
         let m = map_tokens(doc.tokens.iter().map(|t| t.word.as_str()), &layout.words);
         let hit = m.iter().filter(|&&x| x != u32::MAX).count();

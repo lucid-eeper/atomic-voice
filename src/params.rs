@@ -385,7 +385,8 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        let p = Params {
+        
+        Params {
             bypass: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             input_channel: AtomicU32::new(1),
@@ -472,8 +473,7 @@ impl Default for Params {
             ai_protect: AtomicF32::new(0.33),
             ui_visible: AtomicBool::new(true),
             stt_active: AtomicBool::new(false),
-        };
-        p
+        }
     }
 }
 

@@ -350,10 +350,7 @@ fn push_all(prod: &mut Producer<f32>, data: &[f32], rx: &Receiver<Cmd>) -> Optio
         }
         i += n;
     }
-    match rx.try_recv() {
-        Ok(c) => Some(c),
-        Err(_) => None,
-    }
+    rx.try_recv().ok()
 }
 
 fn out_stream<T>(
@@ -368,7 +365,7 @@ where
 {
     let ch = cfg.channels.max(1) as usize;
     Ok(dev.build_output_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |out: &mut [T], _| {
             let frames = out.len() / ch;
             let mut got = 0u64;

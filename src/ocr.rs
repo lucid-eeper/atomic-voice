@@ -424,8 +424,8 @@ impl OcrJob {
                     let img = pdf.render_for(&path, p, OCR_RENDER_W).recv().ok().flatten();
                     let words = match img {
                         Some(r) => {
-                            let [w, h] = r.image.size();
-                            let rgb: Vec<u8> = r.image.as_raw().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+                            let [w, h] = r.image.resolution();
+                            let rgb: Vec<u8> = r.image.as_raw().as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
                             ocr.read_page(&Rgb { w, h, px: &rgb }).unwrap_or_default()
                         }
                         None => Vec::new(),
@@ -506,8 +506,8 @@ mod tests {
         let _ = svc.open(&pdf).recv().unwrap().unwrap();
         svc.render(&pdf, 0, 1240);
         let r = svc.rendered.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        let [w, h] = r.image.size();
-        let rgb: Vec<u8> = r.image.as_raw().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+        let [w, h] = r.image.resolution();
+        let rgb: Vec<u8> = r.image.as_raw().as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
         let t = std::time::Instant::now();
         let words = ocr.read_page(&Rgb { w, h, px: &rgb }).unwrap();
         let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();

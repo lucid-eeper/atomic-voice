@@ -327,7 +327,6 @@ extern "system" {
     fn BeginPaint(h_wnd: isize, ps: *mut PaintStruct) -> isize;
     fn EndPaint(h_wnd: isize, ps: *const PaintStruct) -> i32;
     fn FillRect(hdc: isize, rc: *const Rect, brush: isize) -> i32;
-    fn DrawTextW(hdc: isize, text: *const u16, len: i32, rc: *mut Rect, format: u32) -> i32;
     fn GetClientRect(h_wnd: isize, rc: *mut Rect) -> i32;
     fn GetWindowRect(h_wnd: isize, rc: *mut Rect) -> i32;
     fn InvalidateRect(h_wnd: isize, rc: *const Rect, erase: i32) -> i32;

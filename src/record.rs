@@ -40,13 +40,13 @@ impl RecFormat {
         match self {
             RecFormat::Int24 => hound::WavSpec {
                 channels: 1,
-                sample_rate: SAMPLE_RATE as u32,
+                sample_rate: SAMPLE_RATE,
                 bits_per_sample: 24,
                 sample_format: hound::SampleFormat::Int,
             },
             RecFormat::Float32 => hound::WavSpec {
                 channels: 1,
-                sample_rate: SAMPLE_RATE as u32,
+                sample_rate: SAMPLE_RATE,
                 bits_per_sample: 32,
                 sample_format: hound::SampleFormat::Float,
             },

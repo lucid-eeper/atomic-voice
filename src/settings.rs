@@ -833,6 +833,23 @@ impl Settings {
     }
 }
 
+/// Default folder for recordings: Music\Voice Recordings (Windows) or ~/Voice Recordings.
+pub fn default_rec_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    if cfg!(windows) {
+        home.join("Music").join("Voice Recordings")
+    } else {
+        home.join("Voice Recordings")
+    }
+}
+
+fn one_f32() -> f32 {
+    1.0
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -957,21 +974,4 @@ mod tests {
         let old: Settings = eframe::get_value(&st, "k").unwrap();
         assert_eq!(old.reader_text, "OLD BOOK");
     }
-}
-
-/// Default folder for recordings: Music\Voice Recordings (Windows) or ~/Voice Recordings.
-pub fn default_rec_dir() -> std::path::PathBuf {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    if cfg!(windows) {
-        home.join("Music").join("Voice Recordings")
-    } else {
-        home.join("Voice Recordings")
-    }
-}
-
-fn one_f32() -> f32 {
-    1.0
 }

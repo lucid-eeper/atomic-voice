@@ -102,7 +102,7 @@ where
     let sr = cfg.sample_rate as u128;
     let mut pos: usize = 0;
     Ok(dev.build_output_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |out: &mut [T], info| {
             let t0 = info.timestamp().playback.as_nanos();
             for f in 0..out.len() / ch {
@@ -131,7 +131,7 @@ where
     let sr = cfg.sample_rate as u128;
     let mut quiet_for: usize = usize::MAX;
     Ok(dev.build_input_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |data: &[T], info| {
             let t0 = info.timestamp().capture.as_nanos();
             for f in 0..data.len() / ch {

@@ -940,7 +940,7 @@ impl VoiceApp {
         let step = self.setup_step.unwrap_or(0).min(2);
         let mut next: Option<Option<u8>> = None;
         let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::new("setup_guide"))
+        egui::Modal::new(egui::Id::unique("setup_guide"))
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(150))
             .show(ctx, |ui| {
@@ -1320,7 +1320,7 @@ impl VoiceApp {
         let full_w = ui.available_width();
         let cols = if full_w >= 720.0 { 3 } else { 1 };
         let card_w = ((full_w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0);
-        let rows = (cards.len() + cols - 1) / cols;
+        let rows = cards.len().div_ceil(cols);
         let (area, _) = ui.allocate_exact_size(
             egui::vec2(full_w, rows as f32 * card_h + (rows as f32 - 1.0) * gap),
             egui::Sense::hover(),
@@ -2893,8 +2893,8 @@ impl VoiceApp {
                     self.paste_clipboard_nodes();
                 }
             }
-            if matches!(self.page, AppPage::Audiobook | AppPage::Booth) && !cmd && !mods.alt {
-                if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            if matches!(self.page, AppPage::Audiobook | AppPage::Booth) && !cmd && !mods.alt
+                && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                     if self.player.is_playing() {
                         // Space while listening back stops playback instead of starting a take.
                         self.stop_playback();
@@ -2903,7 +2903,6 @@ impl VoiceApp {
                         self.toggle_recording();
                     }
                 }
-            }
             if self.page == AppPage::Audiobook && !cmd && !mods.alt {
                 if ctx.input(|i| i.key_pressed(egui::Key::R)) {
                     self.reader_follower.retake_sentence(&self.reader_doc);
@@ -4939,11 +4938,10 @@ impl VoiceApp {
                 } else {
                     modes.push((NsMode::NvidiaRtx, "RTX (N/A)"));
                 }
-                if ink_segmented(ui, pal, &mut m, &modes, !recording) {
-                    if !matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) || rtx_ready {
+                if ink_segmented(ui, pal, &mut m, &modes, !recording)
+                    && (!matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) || rtx_ready) {
                         self.s.ns_mode = m as u32;
                     }
-                }
                 ui.add_space(6.0);
                 if matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) {
                     let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
@@ -7482,29 +7480,6 @@ fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {
     Some(if is_pct { scaled / 100.0 } else { scaled })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_slider_input_handles_units_and_percentages() {
-        assert_eq!(parse_slider_input("-18.5", false), Some(-18.5));
-        assert_eq!(parse_slider_input("-18 dB", false), Some(-18.0));
-        assert_eq!(parse_slider_input("2.5k", false), Some(2500.0));
-        assert_eq!(parse_slider_input("50%", true), Some(0.5));
-        assert_eq!(parse_slider_input("75", true), Some(0.75));
-        assert_eq!(parse_slider_input("abc", false), None);
-    }
-
-    #[test]
-    fn fit_font_size_shrinks_and_clamps_overflowing_text() {
-        assert_eq!(fit_font_size(50.0, 80.0, 10.5, 7.5), 10.5);
-        let shrunk = fit_font_size(105.0, 84.0, 10.5, 7.5);
-        assert!((shrunk - 8.4).abs() < 0.01);
-        assert_eq!(fit_font_size(400.0, 40.0, 10.5, 7.5), 7.5);
-    }
-}
-
 /// Windows virtual-key code and display name for keys allowed as the mute shortcut.
 fn key_to_vk(k: egui::Key) -> Option<(u32, String)> {
     use egui::Key::*;
@@ -7682,13 +7657,12 @@ impl VoiceApp {
         );
         ui.horizontal(|ui| {
             #[cfg(windows)]
-            if ink_button(ui, pal, "EDIT FILE", false, true, 24.0) {
-                if fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok() {
+            if ink_button(ui, pal, "EDIT FILE", false, true, 24.0)
+                && (fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok()) {
                     if let Some(p) = fx::config_path() {
                         let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
                     }
                 }
-            }
             ui.label(
                 RichText::new("Saved to FlexASIO.toml in your user folder. Changes apply right away.")
                     .monospace()
@@ -7711,5 +7685,28 @@ impl VoiceApp {
             }
             self.flex_cfg = Some(cfg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_slider_input_handles_units_and_percentages() {
+        assert_eq!(parse_slider_input("-18.5", false), Some(-18.5));
+        assert_eq!(parse_slider_input("-18 dB", false), Some(-18.0));
+        assert_eq!(parse_slider_input("2.5k", false), Some(2500.0));
+        assert_eq!(parse_slider_input("50%", true), Some(0.5));
+        assert_eq!(parse_slider_input("75", true), Some(0.75));
+        assert_eq!(parse_slider_input("abc", false), None);
+    }
+
+    #[test]
+    fn fit_font_size_shrinks_and_clamps_overflowing_text() {
+        assert_eq!(fit_font_size(50.0, 80.0, 10.5, 7.5), 10.5);
+        let shrunk = fit_font_size(105.0, 84.0, 10.5, 7.5);
+        assert!((shrunk - 8.4).abs() < 0.01);
+        assert_eq!(fit_font_size(400.0, 40.0, 10.5, 7.5), 7.5);
     }
 }

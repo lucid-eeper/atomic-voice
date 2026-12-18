@@ -6,7 +6,7 @@
 //! whenever AI Voice is disabled, unloaded, or still priming.
 
 use crate::params::AtomicF32;
-use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -132,7 +132,7 @@ pub fn scan_voice_models(dir: &Path) -> Vec<VoiceModelEntry> {
         return out;
     }
     scan_dir_recursive(dir, dir, 0, &mut out);
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -346,18 +346,9 @@ impl RvcBridge {
         let dry = *frame;
         let _ = self.to_worker.try_send(dry);
 
-        let mut latest_wet: Option<[f32; 480]> = None;
-        loop {
-            match self.from_worker.try_recv() {
-                Ok(w) => {
-                    latest_wet = Some(w);
-                    break;
-                }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-            }
-        }
-
-        if let Some(wet) = latest_wet {
+        // One wet frame per dry frame, oldest first, so the converted voice plays
+        // back without gaps. Frames that are not ready yet leave the dry audio in place.
+        if let Ok(wet) = self.from_worker.try_recv() {
             let m = mix.clamp(0.0, 1.0);
             if m >= 0.999 {
                 *frame = wet;
@@ -569,52 +560,49 @@ fn run_io_loop(
         // 2. If not ready, wait briefly for next command
         if !ready_flag.load(Ordering::Relaxed) || child.is_none() {
             while audio_rx.try_recv().is_ok() {}
-            match cmd_rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(cmd) => {
-                    // Re-process via a small helper? Just handle inline on next loop by matching:
-                    match cmd {
-                        RvcCmd::Quit => {
-                            if let Some(mut ch) = child.take() {
-                                if let Some(mut stdin) = ch.stdin.take() {
-                                    let _ = write_packet(&mut stdin, CMD_QUIT, &[]);
-                                }
-                                let _ = ch.kill();
-                                let _ = ch.wait();
+            if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(50)) {
+                match cmd {
+                    RvcCmd::Quit => {
+                        if let Some(mut ch) = child.take() {
+                            if let Some(mut stdin) = ch.stdin.take() {
+                                let _ = write_packet(&mut stdin, CMD_QUIT, &[]);
                             }
-                            return;
+                            let _ = ch.kill();
+                            let _ = ch.wait();
                         }
-                        RvcCmd::Unload => {}
-                        RvcCmd::Load {
-                            model_path,
-                            index_path,
-                            display_name,
-                        } => {
-                            if child.is_none() {
-                                child = spawn_worker(&status);
-                            }
-                            if let Some(ch) = child.as_mut() {
-                                if let (Some(stdin), Some(stdout)) = (ch.stdin.as_mut(), ch.stdout.as_mut()) {
-                                    let idx_str = index_path
-                                        .as_ref()
-                                        .map(|p| p.to_string_lossy().into_owned())
-                                        .unwrap_or_default();
-                                    let body = format!("{}\n{}", model_path.to_string_lossy(), idx_str);
-                                    if write_packet(stdin, CMD_LOAD, body.as_bytes()).is_ok() {
-                                        if let Ok((CMD_LOAD, code, err_bytes)) = read_packet(stdout) {
-                                            if code == 0 {
-                                                loaded_model_name = display_name;
-                                                last_params = [f32::NAN; 4];
-                                                ready_flag.store(true, Ordering::Relaxed);
-                                                if let Ok(mut g) = status.lock() {
-                                                    *g = RvcStatus::Ready {
-                                                        device: "CUDA".into(),
-                                                        model: loaded_model_name.clone(),
-                                                        infer_ms: 0.0,
-                                                    };
-                                                }
-                                            } else if let Ok(mut g) = status.lock() {
-                                                *g = RvcStatus::Error(String::from_utf8_lossy(&err_bytes).into_owned());
+                        return;
+                    }
+                    RvcCmd::Unload => {}
+                    RvcCmd::Load {
+                        model_path,
+                        index_path,
+                        display_name,
+                    } => {
+                        if child.is_none() {
+                            child = spawn_worker(&status);
+                        }
+                        if let Some(ch) = child.as_mut() {
+                            if let (Some(stdin), Some(stdout)) = (ch.stdin.as_mut(), ch.stdout.as_mut()) {
+                                let idx_str = index_path
+                                    .as_ref()
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let body = format!("{}\n{}", model_path.to_string_lossy(), idx_str);
+                                if write_packet(stdin, CMD_LOAD, body.as_bytes()).is_ok() {
+                                    if let Ok((CMD_LOAD, code, err_bytes)) = read_packet(stdout) {
+                                        if code == 0 {
+                                            loaded_model_name = display_name;
+                                            last_params = [f32::NAN; 4];
+                                            ready_flag.store(true, Ordering::Relaxed);
+                                            if let Ok(mut g) = status.lock() {
+                                                *g = RvcStatus::Ready {
+                                                    device: "CUDA".into(),
+                                                    model: loaded_model_name.clone(),
+                                                    infer_ms: 0.0,
+                                                };
                                             }
+                                        } else if let Ok(mut g) = status.lock() {
+                                            *g = RvcStatus::Error(String::from_utf8_lossy(&err_bytes).into_owned());
                                         }
                                     }
                                 }
@@ -622,7 +610,6 @@ fn run_io_loop(
                         }
                     }
                 }
-                Err(_) => {}
             }
             continue;
         }

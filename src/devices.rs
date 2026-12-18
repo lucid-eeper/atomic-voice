@@ -37,7 +37,7 @@ pub const ASIO_BUILD: bool = cfg!(windows);
 pub fn asio_drivers() -> Vec<String> {
     #[cfg(windows)]
     {
-        return crate::asio_in::list_drivers();
+        crate::asio_in::list_drivers()
     }
     #[cfg(not(windows))]
     {

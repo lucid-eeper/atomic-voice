@@ -316,7 +316,7 @@ impl ReaderDoc {
 }
 
 fn ends_sentence(word: &str) -> bool {
-    let trimmed = word.trim_end_matches(|c: char| matches!(c, '"' | '\'' | ')' | ']' | '”' | '’'));
+    let trimmed = word.trim_end_matches(['"', '\'', ')', ']', '”', '’']);
     trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…')
 }
 
@@ -747,14 +747,14 @@ pub fn load_file(path: &Path) -> Result<(String, String), String> {
 fn decode_bytes_text(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&u16s);
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&u16s);
@@ -1471,7 +1471,7 @@ fn parse_hex_utf16(tok: &str) -> Option<String> {
     let h = tok.trim_matches(|c| c == '<' || c == '>');
     if h.len() >= 4 && h.len() % 4 == 0 {
         let mut units = Vec::new();
-        for c in h.as_bytes().chunks_exact(4) {
+        for c in h.as_bytes().as_chunks::<4>().0 {
             let s = std::str::from_utf8(c).ok()?;
             units.push(u16::from_str_radix(s, 16).ok()?);
         }
@@ -1614,7 +1614,7 @@ fn read_pdf_literal(stream: &[u8], start: usize) -> (String, usize) {
                 b'f' => bytes_out.push(0x0C),
                 b'(' | b')' | b'\\' => bytes_out.push(stream[i]),
                 b'0'..=b'7' => {
-                    let mut oct = (stream[i] - b'0') as u8;
+                    let mut oct = stream[i] - b'0';
                     for _ in 0..2 {
                         if i + 1 < stream.len() && matches!(stream[i + 1], b'0'..=b'7') {
                             i += 1;
@@ -1690,10 +1690,10 @@ fn read_pdf_array(stream: &[u8], start: usize, cmap: &HashMap<u32, String>) -> (
 
 fn decode_pdf_hex(hex: &[u8], cmap: &HashMap<u32, String>) -> String {
     let clean: Vec<u8> = hex.iter().copied().filter(|b| b.is_ascii_hexdigit()).collect();
-    if clean.len() >= 4 && clean.len() % 4 == 0 {
+    if clean.len() >= 4 && clean.len().is_multiple_of(4) {
         let mut out = String::new();
         let mut mapped_any = false;
-        for chunk in clean.chunks_exact(4) {
+        for chunk in clean.as_chunks::<4>().0 {
             let s = std::str::from_utf8(chunk).unwrap_or("0000");
             if let Ok(code) = u32::from_str_radix(s, 16) {
                 if let Some(m) = cmap.get(&code) {
@@ -1709,7 +1709,7 @@ fn decode_pdf_hex(hex: &[u8], cmap: &HashMap<u32, String>) -> String {
         }
     }
     let mut out = String::new();
-    for chunk in clean.chunks_exact(2) {
+    for chunk in clean.as_chunks::<2>().0 {
         let s = std::str::from_utf8(chunk).unwrap_or("20");
         if let Ok(code) = u8::from_str_radix(s, 16) {
             if let Some(m) = cmap.get(&(code as u32)) {

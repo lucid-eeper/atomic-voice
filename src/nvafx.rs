@@ -140,15 +140,15 @@ impl NvDenoiser {
                 let init_res = (|| -> Result<()> {
                     let m_c = CString::new(model_path.to_string_lossy().as_bytes())
                         .context("invalid model path")?;
-                    let st_m = fn_set_str(handle, b"model_path\0".as_ptr() as *const c_char, m_c.as_ptr());
+                    let st_m = fn_set_str(handle, c"model_path".as_ptr(), m_c.as_ptr());
                     if st_m != NVAFX_STATUS_SUCCESS {
                         bail!("NvAFX_SetString(model_path) returned {st_m}");
                     }
-                    let _ = fn_set_u32(handle, b"sample_rate\0".as_ptr() as *const c_char, SAMPLE_RATE);
-                    let _ = fn_set_u32(handle, b"input_sample_rate\0".as_ptr() as *const c_char, SAMPLE_RATE);
-                    let _ = fn_set_u32(handle, b"num_channels\0".as_ptr() as *const c_char, 1);
+                    let _ = fn_set_u32(handle, c"sample_rate".as_ptr(), SAMPLE_RATE);
+                    let _ = fn_set_u32(handle, c"input_sample_rate".as_ptr(), SAMPLE_RATE);
+                    let _ = fn_set_u32(handle, c"num_channels".as_ptr(), 1);
                     let clamped = intensity.clamp(0.0, 1.0);
-                    let _ = fn_set_float(handle, b"intensity_ratio\0".as_ptr() as *const c_char, clamped);
+                    let _ = fn_set_float(handle, c"intensity_ratio".as_ptr(), clamped);
 
                     let st_l = fn_load(handle);
                     if st_l != NVAFX_STATUS_SUCCESS {
@@ -190,7 +190,7 @@ impl NvDenoiser {
             unsafe {
                 let _ = (self.fn_set_float)(
                     self.handle,
-                    b"intensity_ratio\0".as_ptr() as *const c_char,
+                    c"intensity_ratio".as_ptr(),
                     clamped,
                 );
             }

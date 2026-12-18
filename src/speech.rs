@@ -617,15 +617,14 @@ Add-Type -TypeDefinition $code -ReferencedAssemblies System.Speech
                             match kind {
                                 "R" => state_reader.store(W_READY, Ordering::Relaxed),
                                 "E" => state_reader.store(W_UNAVAILABLE, Ordering::Relaxed),
-                                "H" | "F" => {
-                                    if !txt.trim().is_empty() {
+                                "H" | "F"
+                                    if !txt.trim().is_empty() => {
                                         let _ = event_tx.try_send(SpeechEvent {
                                             utterance_id: id_s.parse::<u64>().unwrap_or(0),
                                             is_final: kind == "F",
                                             text: txt.trim().to_string(),
                                         });
                                     }
-                                }
                                 _ => {}
                             }
                         }
