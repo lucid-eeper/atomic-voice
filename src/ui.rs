@@ -221,6 +221,9 @@ pub struct VoiceApp {
     window_restored: bool,
     /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
     menu_open: bool,
+    /// The + tab's list of closed workspaces.
+    add_menu_open: bool,
+    add_anchor: Rect,
     menu_anchor: Rect,
     /// Speech model downloads (Workspaces page) and a model to switch to once its download ends.
     models: crate::models::ModelManager,
@@ -405,6 +408,8 @@ impl VoiceApp {
             minimize_once: std::env::args().any(|a| a == "--minimized"),
             window_restored: false,
             menu_open: false,
+            add_menu_open: false,
+            add_anchor: Rect::NOTHING,
             menu_anchor: Rect::NOTHING,
             models: crate::models::ModelManager::default(),
             model_pending_use: None,
@@ -826,6 +831,52 @@ impl VoiceApp {
         });
         if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.menu_open = false;
+        }
+    }
+
+    /// The + tab's dropdown: one row per closed workspace.
+    fn add_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let w = 300.0;
+        let pos = Pos2::new(self.add_anchor.left(), self.add_anchor.bottom() + 6.0);
+        let mut pick = None;
+        let area = egui::Area::new(egui::Id::unique("add_ws_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.5, pal.border))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 20.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
+                        ui.label(RichText::new("OPEN A WORKSPACE").monospace().strong().size(11.0).color(pal.muted));
+                        for (pg, name, desc, open) in [
+                            (AppPage::Audiobook, "AUDIOBOOK", "Script reader, Voice Follow, DROP-IN recording", self.s.ws_audiobook),
+                            (AppPage::Booth, "BOOTH", "Singing and vocal takes with a lyrics pad", self.s.ws_booth),
+                        ] {
+                            if open {
+                                continue;
+                            }
+                            if ink_button_w(ui, pal, name, false, true, w - 20.0, 26.0) {
+                                pick = Some(pg);
+                            }
+                            ui.label(RichText::new(desc).monospace().size(10.0).color(pal.muted));
+                        }
+                    });
+            });
+        if let Some(pg) = pick {
+            self.open_workspace(pg);
+            self.add_menu_open = false;
+            return;
+        }
+        let menu_rect = area.response.rect;
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !menu_rect.contains(p) && !self.add_anchor.contains(p))
+        });
+        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.add_menu_open = false;
         }
     }
 
@@ -2331,7 +2382,12 @@ impl eframe::App for VoiceApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.updater.check_now();
                 }
-                crate::tray::TrayCmd::Quit => {
+                crate::tray::TrayCmd::QuitIfIdle
+                    if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording()) =>
+                {
+                    eprintln!("quit request ignored: recording");
+                }
+                crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.stop();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2810,26 +2866,31 @@ impl eframe::App for VoiceApp {
                             self.page = pg;
                         }
                     }
-                    // + tab: the Workspaces page
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
-                    let r = snap_rect(r);
-                    let on = self.page == AppPage::Workspaces;
-                    let p = ui.painter();
-                    p.rect_filled(r, 0.0, if on { pal.ink } else { pal.recessed });
-                    p.rect_stroke(
-                        r,
-                        0.0,
-                        Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
-                        egui::StrokeKind::Inside,
-                    );
-                    let c = r.center();
-                    let st = Stroke::new(1.5, if on { pal.bg } else { pal.ink });
-                    p.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], st);
-                    p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], st);
-                    if resp.clicked() {
-                        self.page = AppPage::Workspaces;
+                    // + tab: add a closed workspace. Hidden once every workspace is open.
+                    if !(self.s.ws_audiobook && self.s.ws_booth) {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
+                        let r = snap_rect(r);
+                        let on = self.add_menu_open;
+                        let p = ui.painter();
+                        p.rect_filled(r, 0.0, if on { pal.ink } else { pal.recessed });
+                        p.rect_stroke(
+                            r,
+                            0.0,
+                            Stroke::new(1.5, if resp.hovered() || on { pal.accent } else { pal.border }),
+                            egui::StrokeKind::Inside,
+                        );
+                        let c = r.center();
+                        let st = Stroke::new(1.5, if on { pal.bg } else { pal.ink });
+                        p.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], st);
+                        p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], st);
+                        if resp.clicked() {
+                            self.add_menu_open = !self.add_menu_open;
+                        }
+                        self.add_anchor = r;
+                        let _ = resp.on_hover_text("Open a workspace tab");
+                    } else {
+                        self.add_menu_open = false;
                     }
-                    let _ = resp.on_hover_text("Settings: open or close workspaces, theme, mute shortcut and app options");
                     if let Some(pg) = close_req {
                         self.close_workspace(pg);
                     }
@@ -2920,6 +2981,9 @@ impl eframe::App for VoiceApp {
                         self.menu_open = !self.menu_open;
                     }
                     self.menu_anchor = mr;
+                    if ink_button_w(ui, pal, "SETTINGS", self.page == AppPage::Workspaces, true, 76.0, 24.0) {
+                        self.page = AppPage::Workspaces;
+                    }
 
                     let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
                     if running {
@@ -3032,6 +3096,9 @@ impl eframe::App for VoiceApp {
             ui.add_space(4.0);
         });
 
+        if self.add_menu_open {
+            self.add_menu_ui(&ctx, pal);
+        }
         if self.menu_open {
             self.top_menu_ui(&ctx, pal);
         }

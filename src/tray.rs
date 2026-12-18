@@ -16,6 +16,8 @@ pub enum TrayCmd {
     ToggleMonitor,
     CheckUpdates,
     Quit,
+    /// Quit asked for from outside (`--quit`); ignored while recording.
+    QuitIfIdle,
 }
 
 pub struct SystemTray {
@@ -158,6 +160,7 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_APP: u32 = 0x8000;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_EXISTING: u32 = WM_APP + 2;
+const WM_QUIT_REQUEST: u32 = WM_APP + 4;
 const WM_MUTE_KEY_CHANGED: u32 = WM_APP + 3;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_TIMER: u32 = 0x0113;
@@ -871,6 +874,12 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
         sync_overlay(&mut *ptr);
         return 0;
     }
+    if msg == WM_QUIT_REQUEST && !ptr.is_null() {
+        let st = &*ptr;
+        let _ = st.cmd_tx.send(TrayCmd::QuitIfIdle);
+        st.ctx.request_repaint();
+        return 0;
+    }
     if msg == WM_SHOW_EXISTING && !ptr.is_null() {
         let st = &*ptr;
         restore_main_window(&st.ctx);
@@ -1103,6 +1112,18 @@ fn acquire_named_mutex(name: &str) -> Option<SingleInstanceGuard> {
             return None;
         }
         Some(SingleInstanceGuard(h))
+    }
+}
+
+/// Ask a running copy to quit cleanly (used by `AtomicVoice.exe --quit`).
+pub fn request_quit_existing() {
+    unsafe {
+        let cls = wide_z("AtomicVoiceTrayWnd");
+        let title = wide_z("AtomicVoiceTray");
+        let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
+        if tray_hwnd != 0 {
+            PostMessageW(tray_hwnd, WM_QUIT_REQUEST, 0, 0);
+        }
     }
 }
 

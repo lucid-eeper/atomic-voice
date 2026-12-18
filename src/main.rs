@@ -4,6 +4,11 @@
 fn main() -> eframe::Result {
     #[cfg(windows)]
     let _single_instance = {
+        // `--quit`: ask a running copy to close cleanly (it refuses while recording).
+        if std::env::args().any(|a| a == "--quit") {
+            voice::tray::request_quit_existing();
+            return Ok(());
+        }
         let notify_existing = !std::env::args().any(|a| a == "--minimized");
         match voice::tray::acquire_single_instance(notify_existing) {
             Some(g) => g,
