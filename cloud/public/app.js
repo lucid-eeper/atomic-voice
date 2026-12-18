@@ -38,7 +38,7 @@
       meta.appendChild(row3);
     })
     .catch(() => {
-      document.getElementById('meta').textContent = 'Ready to download.';
+      document.getElementById('meta').textContent = 'Release info could not be loaded. Try again in a minute.';
     });
 
   fetch('/changelog.json', { cache: 'no-cache' })
