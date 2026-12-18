@@ -208,8 +208,13 @@ unsafe fn decode_sample(sample_type: i32, base: *const c_void, frame: usize) -> 
             let v = i32::from_le_bytes([0, *p, *p.add(1), *p.add(2)]) >> 8;
             v as f32 / 8388608.0
         }
-        // ASIOSTInt32LSB = 18, ASIOSTInt32LSB24 = 27
-        18 | 27 => *(base as *const i32).add(frame) as f32 / 2147483648.0,
+        // ASIOSTInt32LSB = 18
+        18 => *(base as *const i32).add(frame) as f32 / 2147483648.0,
+        // ASIOSTInt32LSB16/18/20/24 = 24..27: 32-bit words holding 16/18/20/24-bit values
+        24 => *(base as *const i32).add(frame) as f32 / 32768.0,
+        25 => *(base as *const i32).add(frame) as f32 / 131072.0,
+        26 => *(base as *const i32).add(frame) as f32 / 524288.0,
+        27 => *(base as *const i32).add(frame) as f32 / 8388608.0,
         // ASIOSTFloat32LSB = 19
         19 => *(base as *const f32).add(frame),
         // ASIOSTFloat64LSB = 20
@@ -550,6 +555,10 @@ pub(crate) fn spawn(
                     return;
                 }
 
+                eprintln!(
+                    "[asio] {}: {num_in} in / {num_out} out, buffer {buf_size} (min {min_b}, max {max_b}, preferred {pref_b}, step {gran}), sample types {:?}",
+                    entry.name, sample_types
+                );
                 let mut ctx = Box::new(ActiveContext {
                     state: st,
                     buf_infos,
@@ -582,9 +591,9 @@ pub(crate) fn spawn(
                         let _ = (vtbl.control_panel)(asio as *mut c_void);
                     }
                     if ctx.reset_requested.swap(false, Ordering::Relaxed) {
-                        if let Ok(mut g) = ctx.state.stats.stream_error.lock() {
-                            *g = Some("ASIO driver requested reset — click RECONNECT".to_string());
-                        }
+                        // Settings changed in the driver (buffer, sample rate, FlexASIO.toml):
+                        // the app restarts the mic so they take effect.
+                        ctx.state.stats.driver_reset.store(true, Ordering::Relaxed);
                     }
                     thread::sleep(std::time::Duration::from_millis(15));
                 }

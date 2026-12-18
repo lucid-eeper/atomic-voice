@@ -240,6 +240,12 @@ pub struct VoiceApp {
     add_menu_open: bool,
     /// Device choice of the last failed start, so changing anything retries.
     failed_choice: Option<(String, u32, String, String, InputMode)>,
+    /// FlexASIO settings as last read from or written to FlexASIO.toml.
+    flex_cfg: Option<crate::flexasio::FlexConfig>,
+    flex_msg: Option<String>,
+    /// Restart the mic on the next frame (driver settings changed).
+    restart_pending: bool,
+    last_start: std::time::Instant,
     /// Shown under the input modes after EXCLUSIVE fell back to LOW LATENCY.
     input_notice: Option<String>,
     /// First-launch setup guide: the step shown, or None when closed.
@@ -432,6 +438,10 @@ impl VoiceApp {
             menu_open: false,
             add_menu_open: false,
             failed_choice: None,
+            flex_cfg: None,
+            flex_msg: None,
+            restart_pending: false,
+            last_start: std::time::Instant::now(),
             input_notice: None,
             setup_step: if first_run { Some(0) } else { None },
             add_anchor: Rect::NOTHING,
@@ -1597,6 +1607,8 @@ impl VoiceApp {
 
     fn start(&mut self) {
         self.stop();
+        self.restart_pending = false;
+        self.last_start = std::time::Instant::now();
         self.rv.loud.clear();
         self.rv.wave.clear();
         self.last_cb_count = 0;
@@ -1608,7 +1620,11 @@ impl VoiceApp {
             input_channel: self.s.input_channel,
             cable: self.s.output_device.clone(),
             monitor: Some(self.active_monitor()).filter(|m| !m.is_empty()),
-            buffer: if self.s.input_mode == InputMode::Asio && self.s.asio_buffer > 0 {
+            // FlexASIO takes its buffer from FlexASIO.toml (set in its own panel).
+            buffer: if self.s.input_mode == InputMode::Asio
+                && self.s.asio_buffer > 0
+                && !crate::flexasio::is_flexasio(&self.s.asio_device)
+            {
                 Some(self.s.asio_buffer)
             } else {
                 None
@@ -3063,16 +3079,22 @@ impl VoiceApp {
             let _ = self.speech.poll();
         }
 
-        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer
-        if let EngineState::Running { devices, .. } = &self.state {
-            if *devices != self.device_choice() && self.devices_ready() {
+        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer,
+        // or when the ASIO driver's own settings changed.
+        if let EngineState::Running { devices, stats, .. } = &self.state {
+            let driver_reset = stats.driver_reset.swap(false, Ordering::Relaxed)
+                && self.last_start.elapsed() > Duration::from_secs(2);
+            if driver_reset {
+                // The file may have been edited by hand: read it again.
+                self.flex_cfg = None;
+            }
+            if (*devices != self.device_choice() || self.restart_pending || driver_reset) && self.devices_ready() {
                 self.start();
             }
         }
         // After a failed start, changing the mode or a device tries again right away.
         if matches!(self.state, EngineState::Failed(_))
-            && self.failed_choice.is_some()
-            && self.failed_choice != Some(self.device_choice())
+            && ((self.failed_choice.is_some() && self.failed_choice != Some(self.device_choice())) || self.restart_pending)
             && self.devices_ready()
         {
             self.failed_choice = None;
@@ -4742,7 +4764,7 @@ impl VoiceApp {
                     if ink_button(ui, pal, "REFRESH", false, true, 26.0) {
                         self.refresh_devices();
                     }
-                    if self.s.input_mode == InputMode::Asio {
+                    if self.s.input_mode == InputMode::Asio && !crate::flexasio::is_flexasio(&self.s.asio_device) {
                         #[cfg(windows)]
                         if ink_button(ui, pal, "ASIO PANEL", false, !self.s.asio_device.is_empty(), 26.0) {
                             crate::asio_in::request_control_panel(&self.s.asio_device);
@@ -4767,7 +4789,10 @@ impl VoiceApp {
                     ui.add(egui::Label::new(RichText::new(n).monospace().size(11.0).color(pal.amber)).wrap());
                 }
                 ui.add_space(4.0);
-                if self.s.input_mode == InputMode::Asio {
+                if self.s.input_mode == InputMode::Asio && crate::flexasio::is_flexasio(&self.s.asio_device) {
+                    combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
+                    self.flexasio_ui(ui, pal);
+                } else if self.s.input_mode == InputMode::Asio {
                     ui.horizontal(|ui| {
                         combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
                         ink_segmented(
@@ -7476,4 +7501,92 @@ fn ink_switch(ui: &mut egui::Ui, pal: Palette, on: &mut bool) -> bool {
         if *on { Color32::WHITE } else { pal.muted },
     );
     resp.clicked()
+}
+
+// ---------------------------------------------------------------------------
+// FlexASIO settings (it has no settings window of its own)
+// ---------------------------------------------------------------------------
+
+impl VoiceApp {
+    fn flexasio_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        use crate::flexasio::{self as fx, BACKENDS, BUFFERS};
+        let mut cfg = self.flex_cfg.get_or_insert_with(fx::load).clone();
+        // No file yet: FlexASIO would fall back to DirectSound with 20 ms buffers and
+        // its output switched on. Write the recommended settings so what's shown is what runs.
+        let missing = fx::config_path().is_some_and(|p| !p.exists());
+        let before = if missing { fx::FlexConfig { buffer: u32::MAX, ..cfg.clone() } } else { cfg.clone() };
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("FLEXASIO SETTINGS · free ASIO driver that works with any Windows mic")
+                .monospace()
+                .size(11.0)
+                .color(pal.muted),
+        );
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new("MICROPHONE").monospace().size(10.5)));
+            let shown = if cfg.input.is_empty() { "Windows default mic".to_string() } else { cfg.input.clone() };
+            egui::ComboBox::from_id_salt("p_flex_in")
+                .selected_text(shown)
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut cfg.input, String::new(), "Windows default mic");
+                    for o in &self.inputs {
+                        ui.selectable_value(&mut cfg.input, o.clone(), o);
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new("AUDIO SYSTEM").monospace().size(10.5)));
+            let opts: Vec<(usize, &str)> = BACKENDS.iter().enumerate().map(|(i, (_, l))| (i, *l)).collect();
+            ink_segmented(ui, pal, &mut cfg.backend, &opts, true);
+            ui.add_space(10.0);
+            ui.add_sized([52.0, 18.0], egui::Label::new(RichText::new("BUFFER").monospace().size(10.5)));
+            ink_segmented(ui, pal, &mut cfg.buffer, &BUFFERS, true);
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(match cfg.backend {
+                    0 => "WASAPI: normal Windows audio. Best choice for most mics. Smaller buffer = less delay; raise it if you hear crackles.",
+                    1 => "DIRECTSOUND: older Windows audio. Try it if WASAPI won't open your mic. More delay.",
+                    _ => "MME: oldest Windows audio, works with almost anything. Most delay.",
+                })
+                .monospace()
+                .size(11.0)
+                .color(pal.muted),
+            )
+            .wrap(),
+        );
+        ui.horizontal(|ui| {
+            #[cfg(windows)]
+            if ink_button(ui, pal, "EDIT FILE", false, true, 24.0) {
+                if fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok() {
+                    if let Some(p) = fx::config_path() {
+                        let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                    }
+                }
+            }
+            ui.label(
+                RichText::new("Saved to FlexASIO.toml in your user folder. Changes apply right away.")
+                    .monospace()
+                    .size(10.5)
+                    .color(pal.muted),
+            );
+        });
+        if let Some(m) = &self.flex_msg {
+            ui.add(egui::Label::new(RichText::new(m).monospace().size(11.0).color(pal.amber)).wrap());
+        }
+        if cfg != before {
+            match fx::save(&cfg) {
+                Ok(()) => {
+                    self.flex_msg = None;
+                    if matches!(self.state, EngineState::Running { .. } | EngineState::Failed(_)) {
+                        self.restart_pending = true;
+                    }
+                }
+                Err(e) => self.flex_msg = Some(format!("Couldn't save FlexASIO.toml: {e}")),
+            }
+            self.flex_cfg = Some(cfg);
+        }
+    }
 }

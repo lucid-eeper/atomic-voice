@@ -91,6 +91,8 @@ pub struct Stats {
     /// The headphone monitor could not be opened or its device went away. The mic chain
     /// and virtual mic keep running; the app shows NO MONITOR and switches to a backup.
     pub monitor_lost: AtomicBool,
+    /// The ASIO driver asked to be restarted (its settings changed); the app restarts the mic.
+    pub driver_reset: AtomicBool,
     /// 25 ms meter blocks of the processed output (Realistic meters and waveform).
     pub meter_tx: crossbeam_channel::Sender<crate::meters::MeterBlock>,
     pub meter_rx: crossbeam_channel::Receiver<crate::meters::MeterBlock>,
@@ -132,6 +134,7 @@ impl Default for Stats {
             spec_post: std::array::from_fn(|_| AtomicF32::zero()),
             stream_error: std::sync::Mutex::new(None),
             monitor_lost: AtomicBool::new(false),
+            driver_reset: AtomicBool::new(false),
             meter_tx,
             meter_rx,
         }

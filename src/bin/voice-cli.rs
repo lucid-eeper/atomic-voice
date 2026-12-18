@@ -348,6 +348,11 @@ fn status(engine: &Engine) {
         s.proc_frame_us_max.swap(0, Ordering::Relaxed)
     );
     println!(
+        "callbacks : {} input callbacks of {} frames so far",
+        s.input_callbacks.load(Ordering::Relaxed),
+        s.input_cb_frames.load(Ordering::Relaxed)
+    );
+    println!(
         "glitches  : cable underruns {}, dropped {} samples (clock drift), monitor underruns {}, input overruns {}",
         s.cable_underruns.load(Ordering::Relaxed),
         s.cable_dropped.load(Ordering::Relaxed),
