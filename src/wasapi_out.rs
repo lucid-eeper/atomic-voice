@@ -125,6 +125,7 @@ pub(crate) fn spawn(
                 peak_hold(&stats.output_peak, peak);
                 stats.output_rms.set(rms);
                 stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
+                stats.cable_fill_min.fetch_min(rx.slots() as u64, Ordering::Relaxed);
                 stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
 
                 match render.write_to_device(&buf, None) {

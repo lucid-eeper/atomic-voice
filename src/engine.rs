@@ -85,6 +85,12 @@ pub struct Stats {
     pub input_cb_frames: AtomicU64,
     pub cable_cb_frames: AtomicU64,
     pub input_callbacks: AtomicU64,
+    /// Longest gap between two mic callbacks since the timing log last read it (µs).
+    pub input_gap_us_max: AtomicU64,
+    /// Longest gap between two finished processing frames since the timing log last read it (µs).
+    pub proc_gap_us_max: AtomicU64,
+    /// Lowest virtual-mic queue fill seen by the output since the timing log last read it.
+    pub cable_fill_min: AtomicU64,
     pub spec_pre: [AtomicF32; SPECTRUM_BINS],
     pub spec_post: [AtomicF32; SPECTRUM_BINS],
     pub stream_error: std::sync::Mutex<Option<String>>,
@@ -130,6 +136,9 @@ impl Default for Stats {
             input_cb_frames: AtomicU64::new(0),
             cable_cb_frames: AtomicU64::new(0),
             input_callbacks: AtomicU64::new(0),
+            input_gap_us_max: AtomicU64::new(0),
+            proc_gap_us_max: AtomicU64::new(0),
+            cable_fill_min: AtomicU64::new(u64::MAX),
             spec_pre: std::array::from_fn(|_| AtomicF32::zero()),
             spec_post: std::array::from_fn(|_| AtomicF32::zero()),
             stream_error: std::sync::Mutex::new(None),
@@ -396,6 +405,7 @@ impl Engine {
             rec_raw,
             worker: worker.thread().clone(),
             channels: in_ch,
+            last_cb: None,
         };
         #[allow(unused_mut)]
         let mut capture_thread = None;
@@ -458,6 +468,9 @@ impl Engine {
         let mut info = info;
         info.input_config = input_desc;
         info.cable_config = cable_desc;
+        if let Some(path) = std::env::var_os("AV_AUDIO_LOG").filter(|p| !p.is_empty()) {
+            spawn_audio_log(path.into(), &info, stats.clone(), params.clone(), stop.clone());
+        }
 
         Ok(Engine {
             capture_thread,
@@ -471,6 +484,43 @@ impl Engine {
             recorder,
         })
     }
+}
+
+/// `AV_AUDIO_LOG=<file>` (testing aid, off by default): every 2 s appends one line of audio
+/// timing, so dropouts can be traced to the mic, the noise removal or the virtual mic.
+fn spawn_audio_log(path: std::path::PathBuf, info: &EngineInfo, stats: Arc<Stats>, params: Arc<Params>, stop: Arc<AtomicBool>) {
+    use std::io::Write;
+    let header = format!(
+        "# start: input {} [{}], cable {} [{}], ns {:?}\n# secs underruns(+new) in_gap_max_ms in_cb_frames proc_frame_max_ms proc_gap_max_ms cable_fill_min proc_overruns cable_dropped stt\n",
+        info.input_name, info.input_config, info.cable_name, info.cable_config, params.ns_mode()
+    );
+    let _ = thread::Builder::new().name("voice-audio-log".into()).spawn(move || {
+        let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+        let _ = f.write_all(header.as_bytes());
+        let t0 = Instant::now();
+        let mut last_under = 0u64;
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_secs(2));
+            let under = stats.cable_underruns.load(Ordering::Relaxed);
+            let fill_min = stats.cable_fill_min.swap(u64::MAX, Ordering::Relaxed);
+            let line = format!(
+                "{:7.1} {}(+{}) {:.2} {} {:.2} {:.2} {} {} {} {}\n",
+                t0.elapsed().as_secs_f32(),
+                under,
+                under - last_under,
+                stats.input_gap_us_max.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+                stats.input_cb_frames.load(Ordering::Relaxed),
+                stats.proc_frame_us_max.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+                stats.proc_gap_us_max.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+                if fill_min == u64::MAX { 0 } else { fill_min },
+                stats.proc_overruns.load(Ordering::Relaxed),
+                stats.cable_dropped.load(Ordering::Relaxed),
+                params.stt_active.load(Ordering::Relaxed) as u8,
+            );
+            last_under = under;
+            let _ = f.write_all(line.as_bytes());
+        }
+    });
 }
 
 fn describe(c: &StreamConfig, f: SampleFormat) -> String {
@@ -511,6 +561,7 @@ pub(crate) struct InputState {
     rec_raw: Tap,
     worker: Thread,
     pub(crate) channels: usize,
+    last_cb: Option<Instant>,
 }
 
 impl InputState {
@@ -583,6 +634,10 @@ impl InputState {
         }
         self.stats.input_cb_frames.store(frames as u64, Ordering::Relaxed);
         self.stats.input_callbacks.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        if let Some(prev) = self.last_cb.replace(now) {
+            self.stats.input_gap_us_max.fetch_max((now - prev).as_micros() as u64, Ordering::Relaxed);
+        }
         // Wake the processing thread only once a whole 10 ms frame is waiting: with
         // tiny driver buffers (32 samples) this saves well over a thousand wake-ups a second.
         if self.proc_tx.buffer().capacity() - self.proc_tx.slots() >= FRAME {
@@ -657,6 +712,7 @@ where
                 peak_hold(&cb_stats.output_peak, peak);
                 cb_stats.output_rms.set(rms);
                 cb_stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
+                cb_stats.cable_fill_min.fetch_min(rx.slots() as u64, Ordering::Relaxed);
                 cb_stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
             }
         },
@@ -824,6 +880,7 @@ fn processing_thread(
     let mut pcm_chunk = [0i16; 480];
     let mut pcm_i = 0usize;
     let mut meter_tap = crate::meters::MeterTap::new();
+    let mut last_frame_done: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -998,6 +1055,12 @@ fn processing_thread(
             let us = t0.elapsed().as_micros() as u64;
             stats.proc_frame_us_last.store(us, Ordering::Relaxed);
             stats.proc_frame_us_max.fetch_max(us, Ordering::Relaxed);
+            if n == FRAME {
+                let done = Instant::now();
+                if let Some(prev) = last_frame_done.replace(done) {
+                    stats.proc_gap_us_max.fetch_max((done - prev).as_micros() as u64, Ordering::Relaxed);
+                }
+            }
         }
     }
 }
