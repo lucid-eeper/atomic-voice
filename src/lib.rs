@@ -5,6 +5,7 @@ pub mod asio_in;
 pub mod devices;
 pub mod dsp;
 pub mod engine;
+pub mod flexasio;
 pub mod file;
 pub mod logo;
 pub mod measure;
