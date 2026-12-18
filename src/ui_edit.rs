@@ -394,7 +394,9 @@ impl VoiceApp {
         // Row 1: file, undo / redo, export.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if ink_button_w(ui, pal, "OPEN…", true, self.ed.file_rx.is_none(), 90.0, 26.0) {
+            // Solid only while nothing is open: then it is the one thing to do here.
+            let empty = self.ed.src.is_none();
+            if ink_button_w(ui, pal, "OPEN…", empty, self.ed.file_rx.is_none(), 90.0, 26.0) {
                 self.ed.file_rx = Some(reader::spawn_open_audio_dialog());
             }
             let name = self

@@ -148,10 +148,12 @@ impl VoiceApp {
     }
 
     /// Testing aids: `VOICE_VISUAL=blueprint|realistic`, `AV_PAGE=chain|audiobook|booth`,
-    /// `AV_NODE=eq|gate|comp|deess` (selects that Chain node).
+    /// `AV_NODE=eq|gate|comp|deess|denoise|limiter|input|output|studio|voicefx|aivoice`
+    /// (selects that Chain node), `AV_SETUP=<step>` (opens the setup guide).
     pub(super) fn apply_test_env(&mut self) {
         if std::env::var_os("AV_TEST_PROFILE").is_some() {
-            self.setup_step = None;
+            // AV_SETUP=<step>: open the setup guide at that step (for screenshots).
+            self.setup_step = std::env::var("AV_SETUP").ok().and_then(|v| v.parse().ok());
         }
         match std::env::var("VOICE_VISUAL").as_deref() {
             Ok("realistic") => self.s.visual_style = VisualStyle::Realistic,
@@ -199,6 +201,13 @@ impl VoiceApp {
             Ok("gate") => Some(BlueprintKind::Gate),
             Ok("comp") => Some(BlueprintKind::Comp),
             Ok("deess") => Some(BlueprintKind::DeEss),
+            Ok("denoise") => Some(BlueprintKind::Denoise),
+            Ok("limiter") => Some(BlueprintKind::Limiter),
+            Ok("input") => Some(BlueprintKind::Input),
+            Ok("output") => Some(BlueprintKind::Output),
+            Ok("studio") => Some(BlueprintKind::Studio),
+            Ok("voicefx") => Some(BlueprintKind::VoiceFx),
+            Ok("aivoice") => Some(BlueprintKind::AiVoice),
             _ => None,
         };
         if let Some(id) = kind.and_then(|k| self.s.graph_nodes.iter().find(|n| n.kind == k)).map(|n| n.id) {
