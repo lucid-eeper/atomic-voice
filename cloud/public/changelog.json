@@ -1,5 +1,17 @@
 [
     {
+        "version":  "v0.2.25",
+        "title":  "Input Modes, Fewer Dropouts \u0026 Updates In The Menu",
+        "items":  [
+                      "Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks it, the app switches to LOW LATENCY and explains why",
+                      "Picking another input mode after an error tries again right away",
+                      "Each input mode has a short explanation under its button",
+                      "Far fewer dropouts with RTX noise removal",
+                      "Check for updates shows what\u0027s new with an UPDATE NOW button in the menu, and the top bar button opens the same notes",
+                      "Uses less CPU while the window is in the background"
+                  ]
+    },
+    {
         "version":  "v0.2.24",
         "title":  "Setup Guide \u0026 Clearer Labels",
         "items":  [
