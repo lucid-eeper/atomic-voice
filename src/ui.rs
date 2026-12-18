@@ -2368,6 +2368,27 @@ fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) ->
     ink_toggle_w(ui, pal, label, value, w, 26.0)
 }
 
+/// A destructive action: red outline, red text and an × mark; fills red on hover.
+fn danger_button(ui: &mut egui::Ui, pal: Palette, label: &str, width: f32, height: f32) -> bool {
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
+    let rect = snap_rect(raw_rect);
+    let hot = resp.hovered();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, if hot { pal.accent } else { pal.recessed });
+    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+    let col = if hot { Color32::WHITE } else { pal.accent };
+    let c = Pos2::new(rect.left() + 12.0, rect.center().y);
+    let st = Stroke::new(1.6, col);
+    p.line_segment([c + egui::vec2(-3.5, -3.5), c + egui::vec2(3.5, 3.5)], st);
+    p.line_segment([c + egui::vec2(-3.5, 3.5), c + egui::vec2(3.5, -3.5)], st);
+    let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top()), Pos2::new(rect.right() - 4.0, rect.bottom()));
+    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, label, 10.5, 7.5, col);
+    resp.clicked()
+}
+
 /// A place you go to (like a workspace tab): ink fill while it is the open page.
 fn nav_button(ui: &mut egui::Ui, pal: Palette, label: &str, active: bool, width: f32, height: f32) -> bool {
     let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
@@ -5597,24 +5618,15 @@ impl VoiceApp {
             ui.horizontal(|ui| {
                 if armed == Some(sel_id) {
                     ui.label(RichText::new("DELETE THIS NODE?").monospace().size(10.5).color(pal.accent));
-                    if ink_button_w(ui, pal, "DELETE", false, true, 70.0, 20.0) {
+                    if ink_button_w(ui, pal, "YES, DELETE", true, true, 104.0, 24.0) {
                         self.delete_node(sel_id, false);
                         ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
                     }
-                    if ink_button_w(ui, pal, "KEEP", false, true, 60.0, 20.0) {
+                    if ink_button_w(ui, pal, "KEEP", false, true, 64.0, 24.0) {
                         ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
                     }
-                } else {
-                    let r = ui.add(
-                        egui::Label::new(RichText::new("DELETE NODE").monospace().size(10.5).color(pal.muted))
-                            .sense(egui::Sense::click()),
-                    );
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if r.clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
-                    }
+                } else if danger_button(ui, pal, "DELETE NODE", 124.0, 24.0) {
+                    ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
                 }
             });
         }
