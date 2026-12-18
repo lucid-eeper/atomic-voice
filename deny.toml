@@ -8,7 +8,13 @@ all-features = true
 [advisories]
 version = 2
 # Add an advisory id here only with a comment saying why it does not affect us.
-ignore = []
+ignore = [
+    # tract-nnef 0.21.4: OOB read only when loading a crafted NNEF model. Atomic Voice only
+    # loads its own built-in DFN models, so it can't be triggered. The fix (0.21.16) is blocked:
+    # tract-linalg 0.21.16 needs time < 0.3.42, sherpa-onnx-sys's build deps (zip 9) need time >= 0.3.47.
+    # Accepted by Lucid 2026-12-18. Retry `cargo update` for tract at each release and remove this when it works.
+    "RUSTSEC-2026-0217",
+]
 
 [licenses]
 version = 2
