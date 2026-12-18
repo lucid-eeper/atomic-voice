@@ -19,7 +19,6 @@ allow = [
     "MIT",
     "MIT-0",
     "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
@@ -29,8 +28,20 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "Unlicense",
+    # egui built-in fonts (epaint_default_fonts); attribution needed in THIRD_PARTY_LICENSES
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
 ]
-exceptions = []
+
+# build-dependency of sherpa-onnx-sys only (download at build time), not shipped
+[[licenses.exceptions]]
+crate = "libbz2-rs-sys"
+allow = ["bzip2-1.0.6"]
+
+# build-dependency of sherpa-onnx-sys only (download at build time), not shipped
+[[licenses.exceptions]]
+crate = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
 
 [licenses.private]
 # Our own crates (voice, vendor/asio-sys) are not published.
