@@ -207,18 +207,14 @@ impl Biquad {
 // ---------------------------------------------------------------------------
 
 pub struct InputStage {
-    sr: f32,
-    hp: [Biquad; 2],
-    cached_hz: f32,
+    hp: HighPass,
     gain: Smoother,
 }
 
 impl InputStage {
     pub fn new(sr: f32) -> Self {
         InputStage {
-            sr,
-            hp: [Biquad::passthrough(); 2],
-            cached_hz: -1.0,
+            hp: HighPass::new(sr),
             gain: Smoother::new(8.0, sr, 1.0),
         }
     }
@@ -226,28 +222,13 @@ impl InputStage {
     /// Read settings; call once per buffer.
     pub fn update(&mut self, p: &Params) {
         self.gain.set_target(db_to_lin(p.input_gain_db.get()));
-        let hz = if p.lowcut_on.load(Ordering::Relaxed) {
-            p.lowcut_hz.get()
-        } else {
-            0.0
-        };
-        if hz != self.cached_hz {
-            self.cached_hz = hz;
-            if hz <= 0.0 {
-                self.hp = [Biquad::passthrough(); 2];
-            } else {
-                // Two cascaded 2nd-order sections = 24 dB/octave Butterworth-ish.
-                self.hp[0].set(FilterKind::HighPass, self.sr, hz, 0.541, 0.0);
-                self.hp[1].set(FilterKind::HighPass, self.sr, hz, 1.307, 0.0);
-            }
-        }
+        self.hp.update(p);
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         let y = x * self.gain.next();
-        let y = self.hp[0].process(y);
-        self.hp[1].process(y)
+        self.hp.process(y)
     }
 
     #[inline]
@@ -256,7 +237,8 @@ impl InputStage {
     }
 }
 
-/// Standalone 24 dB/octave Butterworth high-pass stage for dynamic node graphs.
+/// Standalone 24 dB/octave Butterworth high-pass stage (two cascaded 2nd-order sections),
+/// used by the input stage and by the dynamic node graph.
 pub struct HighPass {
     sr: f32,
     hp: [Biquad; 2],
@@ -757,6 +739,7 @@ pub struct VoiceChanger {
     sr: f32,
     on: bool,
     pitch_st: f32,
+    pitch_rate: f32,
     formant: f32,
     rasp: f32,
     robot_hz: f32,
@@ -792,6 +775,7 @@ impl VoiceChanger {
             sr: sr.max(8000.0),
             on: false,
             pitch_st: 0.0,
+            pitch_rate: 0.0,
             formant: 0.0,
             rasp: 0.0,
             robot_hz: 0.0,
@@ -821,6 +805,8 @@ impl VoiceChanger {
     pub fn update(&mut self, p: &Params) {
         self.on = p.fx_on.load(Ordering::Relaxed);
         self.pitch_st = p.fx_pitch_st.get().clamp(-12.0, 12.0);
+        // Read-head speed for the pitch shifter; worked out here, not per sample.
+        self.pitch_rate = (1.0 - 2.0_f32.powf(self.pitch_st / 12.0)) / PITCH_WINDOW;
         self.formant = p.fx_formant.get().clamp(-1.0, 1.0);
         self.rasp = p.fx_rasp.get().clamp(0.0, 1.0);
         self.robot_hz = p.fx_robot_hz.get().clamp(0.0, 280.0);
@@ -861,9 +847,7 @@ impl VoiceChanger {
         self.ring[self.w_pos] = x;
 
         let mut y = if self.pitch_st.abs() >= 0.05 {
-            let ratio = 2.0_f32.powf(self.pitch_st / 12.0);
-            let rate = (1.0 - ratio) / PITCH_WINDOW;
-            self.phase = (self.phase + rate).rem_euclid(1.0);
+            self.phase = (self.phase + self.pitch_rate).rem_euclid(1.0);
             let p0 = self.phase;
             let p1 = (p0 + 0.5).fract();
             let w0 = 0.5 - 0.5 * (2.0 * PI * p0).cos();

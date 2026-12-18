@@ -242,8 +242,6 @@ impl Engine {
             let name = devices::device_name(&in_dev);
             (Some(in_dev), Some(in_sup), Some(in_cfg), name, in_ch)
         };
-        let ch_idx = cfg.input_channel.saturating_sub(1).min(in_ch.saturating_sub(1));
-        let _ = ch_idx;
 
         let cable_dev = devices::find(&out_host, &cfg.cable, false)?;
         let cable_sup = devices::pick_config(&cable_dev, false)?;
@@ -600,7 +598,7 @@ where
 {
     let err_stats = st.stats.clone();
     let stream = dev.build_input_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |data: &[T], _info| {
             let ch = st.channels;
             st.process_block(data.len() / ch, ch, |f, c| data[f * ch + c].to_sample::<f32>());
@@ -636,7 +634,7 @@ where
     let cb_stats = stats.clone();
     let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |out: &mut [T], _info| {
             let frames = out.len() / channels;
             let (dropped, underrun, peak, rms) = resampler.read_block(&mut rx, frames, target, |f, v| {
@@ -692,7 +690,7 @@ where
     let cb_stats = stats.clone();
     let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
-        cfg.clone(),
+        *cfg,
         move |out: &mut [T], _info| {
             let frames = out.len() / channels;
             let use_proc = params.monitor_processed.load(Ordering::Relaxed);
@@ -735,6 +733,72 @@ where
 // Processing thread
 // ---------------------------------------------------------------------------
 
+/// Feeds the before/after spectrum display. A private copy of the tone-shaping stages
+/// (HPF, EQ, de-esser) shows what the EQ does without touching the real chain's state.
+struct Visuals {
+    hpf: HighPass,
+    lpf: LowPass,
+    eq: Eq,
+    deess: DeEsser,
+    pre: SpectrumAnalyzer,
+    post: SpectrumAnalyzer,
+}
+
+impl Visuals {
+    fn new(sr: f32) -> Self {
+        Visuals {
+            hpf: HighPass::new(sr),
+            lpf: LowPass::new(sr),
+            eq: Eq::new(sr),
+            deess: DeEsser::new(sr),
+            pre: SpectrumAnalyzer::new(sr),
+            post: SpectrumAnalyzer::new(sr),
+        }
+    }
+
+    fn update(&mut self, p: &Params) {
+        self.hpf.update(p);
+        self.lpf.update(p);
+        self.eq.update(p);
+        self.deess.update(p);
+    }
+
+    /// One sample before tone shaping: runs it through the display copy of the chain.
+    #[inline]
+    fn push(&mut self, pre: f32, stages: &[Option<StageKind>], hpf_in_eq: bool, stats: &Stats) {
+        let mut post = pre;
+        for st in stages.iter().flatten() {
+            match st {
+                StageKind::Hpf => post = self.hpf.process(post),
+                StageKind::Eq => {
+                    if hpf_in_eq {
+                        post = self.hpf.process(post);
+                    }
+                    post = self.lpf.process(post);
+                    post = self.eq.process(post);
+                }
+                StageKind::DeEss => post = self.deess.process(post),
+                _ => {}
+            }
+        }
+        self.push_spectra(pre, post, stats);
+    }
+
+    #[inline]
+    fn push_spectra(&mut self, pre: f32, post: f32, stats: &Stats) {
+        if self.pre.push_sample(pre) {
+            for (a, &v) in stats.spec_pre.iter().zip(&self.pre.bins) {
+                peak_hold(a, v);
+            }
+        }
+        if self.post.push_sample(post) {
+            for (a, &v) in stats.spec_post.iter().zip(&self.post.bins) {
+                peak_hold(a, v);
+            }
+        }
+    }
+}
+
 fn processing_thread(
     sr: f32,
     mut ns: Suppressor,
@@ -752,15 +816,9 @@ fn processing_thread(
     let mut tone = ToneChain::new(sr, true);
     let mut mon_gain = Smoother::new(8.0, sr, 1.0);
     let mut conn_gain = Smoother::new(5.0, sr, 1.0);
-    let mut viz_hpf = HighPass::new(sr);
-    let mut viz_lpf = LowPass::new(sr);
-    let mut viz_eq = Eq::new(sr);
-    let mut viz_deess = DeEsser::new(sr);
-    let mut spec_pre_ana = SpectrumAnalyzer::new(sr);
-    let mut spec_post_ana = SpectrumAnalyzer::new(sr);
+    let mut viz = Visuals::new(sr);
     let mut frame_in = [0f32; FRAME];
     let mut frame_out = [0f32; FRAME];
-    let mut last_mode = params.ns_mode();
     let mut decim_buf = [0.0f32; 3];
     let mut decim_i = 0usize;
     let mut pcm_chunk = [0i16; 480];
@@ -774,10 +832,7 @@ fn processing_thread(
         let stt_active = p.stt_active.load(Ordering::Relaxed);
         tone.update(p);
         if ui_visible {
-            viz_hpf.update(p);
-            viz_lpf.update(p);
-            viz_eq.update(p);
-            viz_deess.update(p);
+            viz.update(p);
         }
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
@@ -794,9 +849,6 @@ fn processing_thread(
         }
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
             mode = NsMode::Light;
-        }
-        if mode != last_mode {
-            last_mode = mode;
         }
         let atten = p.ns_atten_lim_db.get();
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
@@ -853,31 +905,7 @@ fn processing_thread(
                     for i in 0..FRAME {
                         let pre_spec = frame_out[i];
                         if ui_visible {
-                            let mut post_spec = pre_spec;
-                            for st in active_stages.iter().flatten() {
-                                match st {
-                                    StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                    StageKind::Eq => {
-                                        if hpf_in_eq {
-                                            post_spec = viz_hpf.process(post_spec);
-                                        }
-                                        post_spec = viz_lpf.process(post_spec);
-                                        post_spec = viz_eq.process(post_spec);
-                                    }
-                                    StageKind::DeEss => post_spec = viz_deess.process(post_spec),
-                                    _ => {}
-                                }
-                            }
-                            if spec_pre_ana.push_sample(pre_spec) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
-                                }
-                            }
-                            if spec_post_ana.push_sample(post_spec) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
-                                }
-                            }
+                            viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
                         let mut v = pre_spec;
@@ -903,31 +931,7 @@ fn processing_thread(
                     for s in frame_out[..n].iter_mut() {
                         let pre_spec = *s;
                         if ui_visible {
-                            let mut post_spec = pre_spec;
-                            for st in active_stages.iter().flatten() {
-                                match st {
-                                    StageKind::Hpf => post_spec = viz_hpf.process(post_spec),
-                                    StageKind::Eq => {
-                                        if hpf_in_eq {
-                                            post_spec = viz_hpf.process(post_spec);
-                                        }
-                                        post_spec = viz_lpf.process(post_spec);
-                                        post_spec = viz_eq.process(post_spec);
-                                    }
-                                    StageKind::DeEss => post_spec = viz_deess.process(post_spec),
-                                    _ => {}
-                                }
-                            }
-                            if spec_pre_ana.push_sample(pre_spec) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
-                                }
-                            }
-                            if spec_post_ana.push_sample(post_spec) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
-                                }
-                            }
+                            viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
                         let mut v = pre_spec;
@@ -947,16 +951,7 @@ fn processing_thread(
                 } else {
                     if ui_visible {
                         for &s in &frame_out[..n] {
-                            if spec_pre_ana.push_sample(s) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_pre[b], spec_pre_ana.bins[b]);
-                                }
-                            }
-                            if spec_post_ana.push_sample(s) {
-                                for b in 0..SPECTRUM_BINS {
-                                    peak_hold(&stats.spec_post[b], spec_post_ana.bins[b]);
-                                }
-                            }
+                            viz.push_spectra(s, s, &stats);
                         }
                     }
                     if muted {
@@ -1247,7 +1242,7 @@ mod tests {
                 }
                 k += 1;
                 seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
-                let stall = if (seed >> 16) % 50 == 0 { 576 } else { 0 };
+                let stall = if (seed >> 16).is_multiple_of(50) { 576 } else { 0 };
                 ready_at = (k * 480 + 96 + stall).max(ready_at);
             }
             let (_d, under, _p, _r) = r.read_block(&mut rx, block, target, |_, _| {});
