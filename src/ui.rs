@@ -933,9 +933,9 @@ impl VoiceApp {
             row_w,
             "Indicator position & size",
             if self.adjusting_overlay {
-                "Drag the red marker anywhere on screen and scroll on it to resize it, then press DONE."
+                "Drag the red marker to move it. Drag a corner or edge to resize it; it keeps its shape. Then press DONE."
             } else {
-                "Shows the marker so you can drag it where you want it and scroll on it to resize it."
+                "Shows the marker so you can drag it where you want it and resize it from a corner or edge."
             },
             |ui| {
                 adjust_click.1 = ink_button_w(ui, pal, "RESET", false, true, 70.0, 26.0);

@@ -36,8 +36,11 @@ pub struct MuteKeyConfig {
     pub overlay_y: AtomicI32,
     /// Overlay size in percent of the default (40..=300).
     pub overlay_scale: AtomicU32,
-    /// While true the overlay is shown, can be dragged, and the mouse wheel resizes it.
+    /// While true the overlay is shown, can be dragged to move it, and its edges and
+    /// corners resize it (aspect ratio locked).
     pub adjusting: AtomicBool,
+    /// True during a resize drag, so the tray timer does not fight the user (internal).
+    pub sizing: AtomicBool,
     /// Icon-only style instead of the MIC MUTED box.
     pub overlay_icon: AtomicBool,
     /// Flash the dot (box style) or the icon while muted.
@@ -58,6 +61,7 @@ impl Default for MuteKeyConfig {
             overlay_y: AtomicI32::new(i32::MIN),
             overlay_scale: AtomicU32::new(100),
             adjusting: AtomicBool::new(false),
+            sizing: AtomicBool::new(false),
             overlay_icon: AtomicBool::new(false),
             overlay_flash: AtomicBool::new(true),
             blink_dim: AtomicBool::new(false),
@@ -363,6 +367,7 @@ extern "system" {
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SelectObject(hdc: isize, h: isize) -> isize;
     fn GetStockObject(i: i32) -> isize;
+    fn SetTextAlign(hdc: isize, align: u32) -> u32;
     fn CreateCompatibleDC(hdc: isize) -> isize;
     fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> isize;
     fn DeleteDC(hdc: isize) -> i32;
@@ -398,7 +403,7 @@ struct TrayState {
     mute_cfg: Arc<MuteKeyConfig>,
     overlay_hwnd: isize,
     /// Last applied (x, y, w, h, adjusting) while visible.
-    overlay_shown: Option<(i32, i32, i32, i32, bool)>,
+    overlay_shown: Option<(i32, i32, i32, i32, bool, bool)>,
     blink_ticks: u32,
 }
 
@@ -428,18 +433,13 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     let mut wa = Rect::default();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut Rect as *mut c_void, 0);
     let scale = GetDpiForSystem().max(96) as f32 / 96.0 * c.overlay_scale.load(Ordering::Relaxed) as f32 / 100.0;
-    let icon = c.overlay_icon.load(Ordering::Relaxed) && !adjusting;
-    let (w, h) = if adjusting && !c.overlay_icon.load(Ordering::Relaxed) {
-        ((240.0 * scale) as i32, (34.0 * scale) as i32)
-    } else if icon || adjusting {
-        if adjusting {
-            ((240.0 * scale) as i32, (44.0 * scale) as i32)
-        } else {
-            ((44.0 * scale) as i32, (44.0 * scale) as i32)
-        }
-    } else {
-        ((178.0 * scale) as i32, (34.0 * scale) as i32)
-    };
+    let icon = c.overlay_icon.load(Ordering::Relaxed);
+    if adjusting && c.sizing.load(Ordering::Relaxed) {
+        return; // the user is dragging an edge; WM_SIZING keeps the shape and stores the size
+    }
+    // Adjust mode shows the real indicator, so what you resize is what you get.
+    let (bw, bh) = overlay_base_size(icon);
+    let (w, h) = ((bw * scale).round() as i32, (bh * scale).round() as i32);
     // Flash about once a second (the timer ticks every 150 ms).
     st.blink_ticks = st.blink_ticks.wrapping_add(1);
     let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / 4) % 2 == 1;
@@ -452,7 +452,7 @@ unsafe fn sync_overlay(st: &mut TrayState) {
         x = wa.left + (wa.right - wa.left - w) / 2;
         y = wa.top + (10.0 * scale) as i32;
     }
-    let now = (x, y, w, h, adjusting);
+    let now = (x, y, w, h, adjusting, icon);
     if st.overlay_shown == Some(now) {
         return;
     }
@@ -466,10 +466,70 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     st.overlay_shown = Some(now);
 }
 
+/// Indicator size at 100% and 96 DPI.
+fn overlay_base_size(icon: bool) -> (f32, f32) {
+    if icon {
+        (44.0, 44.0)
+    } else {
+        (178.0, 34.0)
+    }
+}
+
 unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
     let cfg = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const MuteKeyConfig;
     if msg == WM_NCHITTEST {
-        return HTCAPTION; // only reached while adjusting (otherwise the window is click-through)
+        // Only reached while adjusting (otherwise the window is click-through):
+        // edges and corners resize like a window, anywhere else drags it.
+        let (mx, my) = ((lparam & 0xFFFF) as u16 as i16 as i32, ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32);
+        let mut r = Rect::default();
+        GetWindowRect(hwnd, &mut r);
+        let grip = ((r.right - r.left).min(r.bottom - r.top) / 3).clamp(6, 14);
+        let (l, rt, t, b) = (mx < r.left + grip, mx >= r.right - grip, my < r.top + grip, my >= r.bottom - grip);
+        return match (l, rt, t, b) {
+            (true, _, true, _) => HTTOPLEFT,
+            (_, true, true, _) => HTTOPRIGHT,
+            (true, _, _, true) => HTBOTTOMLEFT,
+            (_, true, _, true) => HTBOTTOMRIGHT,
+            (true, ..) => HTLEFT,
+            (_, true, ..) => HTRIGHT,
+            (_, _, true, _) => HTTOP,
+            (_, _, _, true) => HTBOTTOM,
+            _ => HTCAPTION,
+        };
+    }
+    if !cfg.is_null() && (msg == WM_ENTERSIZEMOVE || msg == WM_EXITSIZEMOVE) {
+        (*cfg).sizing.store(msg == WM_ENTERSIZEMOVE, Ordering::Relaxed);
+        return 0;
+    }
+    if msg == WM_SIZING && !cfg.is_null() {
+        // Keep the indicator's proportions whichever edge or corner is dragged.
+        let c = &*cfg;
+        let r = &mut *(lparam as *mut Rect);
+        let (bw, bh) = overlay_base_size(c.overlay_icon.load(Ordering::Relaxed));
+        let dpi = GetDpiForSystem().max(96) as f32 / 96.0;
+        let edge = wparam as u32;
+        let (cw, ch) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        // Top and bottom edges drive by height; everything else by width.
+        let mut pct = if edge == WMSZ_TOP || edge == WMSZ_BOTTOM { ch / (bh * dpi) } else { cw / (bw * dpi) } * 100.0;
+        pct = pct.clamp(40.0, 300.0);
+        let (nw, nh) = ((bw * dpi * pct / 100.0).round() as i32, (bh * dpi * pct / 100.0).round() as i32);
+        if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+            r.left = r.right - nw;
+        } else {
+            r.right = r.left + nw;
+        }
+        if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+            r.top = r.bottom - nh;
+        } else {
+            r.bottom = r.top + nh;
+        }
+        c.overlay_scale.store(pct.round() as u32, Ordering::Relaxed);
+        c.overlay_x.store(r.left, Ordering::Relaxed);
+        c.overlay_y.store(r.top, Ordering::Relaxed);
+        return 1;
+    }
+    if msg == WM_SIZE {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
     }
     if msg == WM_MOVE && !cfg.is_null() && (*cfg).adjusting.load(Ordering::Relaxed) {
         let mut r = Rect::default();
@@ -477,13 +537,6 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         (*cfg).overlay_x.store(r.left, Ordering::Relaxed);
         (*cfg).overlay_y.store(r.top, Ordering::Relaxed);
         return 0;
-    }
-    if msg == WM_MOUSEWHEEL && !cfg.is_null() {
-        let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16;
-        let cur = (*cfg).overlay_scale.load(Ordering::Relaxed) as i32;
-        let next = (cur + if delta > 0 { 10 } else { -10 }).clamp(40, 300);
-        (*cfg).overlay_scale.store(next as u32, Ordering::Relaxed);
-        return 0; // the tray timer resizes it within 150 ms
     }
     if msg == WM_ERASEBKGND {
         return 1;
@@ -530,6 +583,24 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     FillRect(hdc, &rc, red);
     DeleteObject(red);
     let null_pen = GetStockObject(NULL_PEN);
+    if adjusting {
+        // White frame and corner squares: it can be moved and resized.
+        let t = (h / 22).max(3);
+        let white = CreateSolidBrush(WHITE);
+        for e in [
+            Rect { left: 0, top: 0, right: w, bottom: t },
+            Rect { left: 0, top: h - t, right: w, bottom: h },
+            Rect { left: 0, top: 0, right: t, bottom: h },
+            Rect { left: w - t, top: 0, right: w, bottom: h },
+        ] {
+            FillRect(hdc, &e, white);
+        }
+        let g = (h / 5).max(8);
+        for (gx, gy) in [(0, 0), (w - g, 0), (0, h - g), (w - g, h - g)] {
+            FillRect(hdc, &Rect { left: gx, top: gy, right: gx + g, bottom: gy + g }, white);
+        }
+        DeleteObject(white);
+    }
     if icon {
         let ink = if dim { 0x0090_90F0 } else { WHITE }; // faint pink-white while dimmed
         let u = h as f32 / 44.0;
@@ -567,11 +638,11 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         }
         return;
     }
-    let text = wide_z(if adjusting { "DRAG · SCROLL TO RESIZE" } else { "MIC MUTED" });
+    let text = wide_z("MIC MUTED");
     let n = text.len() as i32 - 1;
     let face = wide_z("Segoe UI");
-    let dot = if adjusting { 0 } else { h * 34 / 100 };
-    let gap = if adjusting { 0 } else { dot * 7 / 10 };
+    let dot = h * 34 / 100;
+    let gap = dot * 7 / 10;
     // Largest font (up to half the height) whose text fits with side padding.
     let mut fh = h / 2;
     let (mut font, mut size) = (0isize, Size { cx: 0, cy: 0 });
@@ -588,8 +659,9 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         fh -= 1;
     }
     let x0 = (w - (dot + gap + size.cx)) / 2;
-    if dot > 0 && !dim {
-        let brush = CreateSolidBrush(WHITE);
+    if dot > 0 {
+        // The "off" half of the flash is a faint dot, not a gap, so the group stays centred.
+        let brush = CreateSolidBrush(if dim { 0x0070_6AF0 } else { WHITE });
         let ob = SelectObject(hdc, brush);
         let op = SelectObject(hdc, null_pen);
         let top = (h - dot) / 2;
@@ -602,7 +674,9 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, 1);
         SetTextColor(hdc, WHITE);
-        TextOutW(hdc, x0 + dot + gap, (h - size.cy) / 2, text.as_ptr(), n);
+        // Baseline so the capitals (about 0.7 of the font height in Segoe UI) sit in the middle.
+        SetTextAlign(hdc, TA_BASELINE);
+        TextOutW(hdc, x0 + dot + gap, (h as f32 / 2.0 + fh as f32 * 0.35).round() as i32, text.as_ptr(), n);
         SelectObject(hdc, old);
         DeleteObject(font);
     }
@@ -615,6 +689,7 @@ struct Size {
 }
 
 const NULL_PEN: i32 = 8;
+const TA_BASELINE: u32 = 24;
 const HALFTONE: i32 = 4;
 const SRCCOPY: u32 = 0x00CC_0020;
 const NULL_BRUSH: i32 = 5;
@@ -673,8 +748,25 @@ const GWL_EXSTYLE: i32 = -20;
 const SWP_FRAMECHANGED: u32 = 0x0020;
 const WM_NCHITTEST: u32 = 0x0084;
 const WM_MOVE: u32 = 0x0003;
-const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_SIZING: u32 = 0x0214;
+const WM_SIZE: u32 = 0x0005;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
 const HTCAPTION: isize = 2;
+const HTLEFT: isize = 10;
+const HTRIGHT: isize = 11;
+const HTTOP: isize = 12;
+const HTTOPLEFT: isize = 13;
+const HTTOPRIGHT: isize = 14;
+const HTBOTTOM: isize = 15;
+const HTBOTTOMLEFT: isize = 16;
+const HTBOTTOMRIGHT: isize = 17;
+const WMSZ_LEFT: u32 = 1;
+const WMSZ_TOP: u32 = 3;
+const WMSZ_TOPLEFT: u32 = 4;
+const WMSZ_TOPRIGHT: u32 = 5;
+const WMSZ_BOTTOM: u32 = 6;
+const WMSZ_BOTTOMLEFT: u32 = 7;
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
