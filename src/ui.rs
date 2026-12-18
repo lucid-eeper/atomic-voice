@@ -263,6 +263,11 @@ pub struct VoiceApp {
     model_msg: Option<(String, bool)>,
     /// Settings is waiting for the next key press to become the mute shortcut.
     capturing_mute_key: bool,
+    /// Keys and mouse buttons already down when capture started or seen last frame.
+    capture_prev: [bool; 256],
+    /// A lone modifier (e.g. Right Ctrl) pressed during capture; it becomes the shortcut
+    /// if it is released without another key.
+    capture_lone_mod: Option<u32>,
     /// A monitor device that failed while in use: skipped (so a backup is used) until it
     /// leaves the device list or 30 s pass.
     monitor_skip: Option<(String, std::time::Instant, bool)>,
@@ -465,6 +470,8 @@ impl VoiceApp {
             model_pending_use: None,
             model_msg: None,
             capturing_mute_key: false,
+            capture_prev: [false; 256],
+            capture_lone_mod: None,
             monitor_skip: None,
             adjusting_overlay: false,
             last_take: None,
@@ -1098,40 +1105,62 @@ impl VoiceApp {
         }
     }
 
-    /// While waiting for a new mute shortcut, take the next key press (Esc cancels).
+    /// Start waiting for the next key or button to become the mute shortcut.
+    fn start_mute_key_capture(&mut self) {
+        self.capturing_mute_key = true;
+        self.capture_lone_mod = None;
+        // Whatever is already held (e.g. the mouse button that clicked here) is not the answer.
+        for vk in 0..256u32 {
+            self.capture_prev[vk as usize] = crate::tray::vk_down(vk);
+        }
+    }
+
+    /// While waiting for a new mute shortcut, take the next key or mouse button press from
+    /// anywhere: any keyboard key on its own or with Ctrl / Alt / Shift / Win, a modifier key
+    /// on its own (e.g. Right Ctrl), or the middle / side mouse buttons. Esc cancels.
     fn poll_mute_key_capture(&mut self, ctx: &egui::Context) {
         if !self.capturing_mute_key {
             return;
         }
-        let got = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                _ => None,
-            })
-        });
-        if let Some((key, m)) = got {
-            if key == egui::Key::Escape {
-                self.capturing_mute_key = false;
-            } else if let Some((vk, _)) = key_to_vk(key) {
-                let mut mods = 0;
-                if m.ctrl {
-                    mods |= crate::tray::MOD_CONTROL;
+        // Keep polling even while nothing else changes on screen.
+        ctx.request_repaint();
+        // Keys pressed while capturing must not also act inside the app.
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))));
+        let mut chosen: Option<(u32, u32)> = None;
+        let mut cancel = false;
+        for vk in 3..255u32 {
+            // Skip left / right click, and the generic Shift / Ctrl / Alt codes (their
+            // left / right versions are checked instead).
+            if matches!(vk, 0x10 | 0x11 | 0x12) {
+                continue;
+            }
+            let down = crate::tray::vk_down(vk);
+            let was = std::mem::replace(&mut self.capture_prev[vk as usize], down);
+            if crate::tray::is_lone_modifier_vk(vk) {
+                if down && !was && self.capture_lone_mod.is_none() {
+                    self.capture_lone_mod = Some(vk);
+                } else if !down && was && self.capture_lone_mod == Some(vk) && chosen.is_none() {
+                    // Released without another key: the modifier itself is the shortcut.
+                    chosen = Some((0, vk));
                 }
-                if m.alt {
-                    mods |= crate::tray::MOD_ALT;
-                }
-                if m.shift {
-                    mods |= crate::tray::MOD_SHIFT;
-                }
-                // A bare letter or number would fire while typing anywhere, so those need a modifier.
-                if mods != 0 || !key_needs_modifier(key) {
-                    self.s.mute_key_mods = mods;
-                    self.s.mute_key_vk = vk;
-                    self.capturing_mute_key = false;
-                    self.apply_mute_key();
+                continue;
+            }
+            if down && !was {
+                if vk == 0x1B {
+                    cancel = true;
+                } else if chosen.is_none() {
+                    let mods = crate::tray::held_modifiers();
+                    chosen = Some((mods, vk));
                 }
             }
-            ctx.input_mut(|i| i.events.clear());
+        }
+        if cancel {
+            self.capturing_mute_key = false;
+        } else if let Some((mods, vk)) = chosen {
+            self.s.mute_key_mods = mods;
+            self.s.mute_key_vk = vk;
+            self.capturing_mute_key = false;
+            self.apply_mute_key();
         }
     }
 
@@ -1152,7 +1181,7 @@ impl VoiceApp {
 
         settings_heading(ui, pal, "MUTE SHORTCUT & ON-SCREEN INDICATOR");
         let key_lbl = if self.capturing_mute_key {
-            "PRESS KEYS... (ESC CANCELS)".to_string()
+            "PRESS ANY KEY OR BUTTON (ESC CANCELS)".to_string()
         } else {
             mute_key_label(self.s.mute_key_mods, self.s.mute_key_vk)
         };
@@ -1162,14 +1191,18 @@ impl VoiceApp {
             pal,
             row_w,
             "Mute shortcut",
-            "Mutes or unmutes your mic from any app, even when Atomic Voice is hidden. Choose None to have no shortcut. Letters and numbers need Ctrl, Alt or Shift.",
+            "Mutes or unmutes your mic from any app, even when Atomic Voice is hidden. Click the button, then press any key, key combination, or the middle or side mouse button. Choose None to have no shortcut.",
             |ui| {
                 key_click.1 = ink_button_w(ui, pal, "NONE", false, self.s.mute_key_vk != 0, 70.0, 26.0);
-                key_click.0 = ink_button_w(ui, pal, &key_lbl, self.capturing_mute_key, true, 230.0, 26.0);
+                key_click.0 = ink_button_w(ui, pal, &key_lbl, self.capturing_mute_key, true, 300.0, 26.0);
             },
         );
         if key_click.0 {
-            self.capturing_mute_key = !self.capturing_mute_key;
+            if self.capturing_mute_key {
+                self.capturing_mute_key = false;
+            } else {
+                self.start_mute_key_capture();
+            }
         }
         if key_click.1 {
             self.s.mute_key_mods = 0;
@@ -1180,6 +1213,9 @@ impl VoiceApp {
         #[cfg(windows)]
         if !self.tray.mute_key_ok() {
             ui.label(RichText::new("Another app already uses this shortcut. Pick a different one.").monospace().size(10.5).color(pal.accent));
+        }
+        if !self.capturing_mute_key && mute_key_blocks_typing(self.s.mute_key_mods, self.s.mute_key_vk) {
+            ui.label(RichText::new("While this is your mute shortcut, that key mutes instead of typing in other apps.").monospace().size(10.5).color(pal.amber));
         }
         let mut changed = false;
         settings_row(ui, pal, row_w, "Show muted indicator", "A bright red marker stays on top of everything while your mic is muted. Clicks go straight through it.", |ui| {
@@ -7616,72 +7652,24 @@ fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {
     Some(if is_pct { scaled / 100.0 } else { scaled })
 }
 
-/// Windows virtual-key code and display name for keys allowed as the mute shortcut.
-fn key_to_vk(k: egui::Key) -> Option<(u32, String)> {
-    use egui::Key::*;
-    let name = k.name().to_string();
-    let vk = match k {
-        A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V | W | X | Y | Z => {
-            name.chars().next()? as u32
-        }
-        Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 => 0x30 + (k as u32 - Num0 as u32),
-        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16 | F17 | F18 | F19 | F20 | F21 | F22 | F23 | F24 => {
-            0x70 + (k as u32 - F1 as u32)
-        }
-        Space => 0x20,
-        Insert => 0x2D,
-        Delete => 0x2E,
-        Home => 0x24,
-        End => 0x23,
-        PageUp => 0x21,
-        PageDown => 0x22,
-        ArrowLeft => 0x25,
-        ArrowUp => 0x26,
-        ArrowRight => 0x27,
-        ArrowDown => 0x28,
-        Pause => 0x13,
-        _ => return None,
-    };
-    Some((vk, name))
-}
-
-/// Keys that are part of normal typing: as a shortcut they need Ctrl, Alt or Shift.
-fn key_needs_modifier(k: egui::Key) -> bool {
-    use egui::Key::*;
-    !matches!(
-        k,
-        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 | F13 | F14 | F15 | F16 | F17 | F18 | F19 | F20 | F21 | F22 | F23 | F24 | Pause | Insert
-    )
-}
-
 fn mute_key_label(mods: u32, vk: u32) -> String {
     if vk == 0 {
         return "NO SHORTCUT · CLICK TO SET".to_string();
     }
     let mut out = String::new();
-    for (bit, n) in [(crate::tray::MOD_CONTROL, "CTRL+"), (crate::tray::MOD_ALT, "ALT+"), (crate::tray::MOD_SHIFT, "SHIFT+")] {
+    for (bit, n) in [(crate::tray::MOD_CONTROL, "CTRL+"), (crate::tray::MOD_ALT, "ALT+"), (crate::tray::MOD_SHIFT, "SHIFT+"), (crate::tray::MOD_WIN, "WIN+")] {
         if mods & bit != 0 {
             out.push_str(n);
         }
     }
-    let key = match vk {
-        0x41..=0x5A | 0x30..=0x39 => char::from_u32(vk).map(String::from).unwrap_or_default(),
-        0x70..=0x87 => format!("F{}", vk - 0x6F),
-        0x20 => "SPACE".into(),
-        0x2D => "INSERT".into(),
-        0x2E => "DELETE".into(),
-        0x24 => "HOME".into(),
-        0x23 => "END".into(),
-        0x21 => "PAGE UP".into(),
-        0x22 => "PAGE DOWN".into(),
-        0x25 => "LEFT".into(),
-        0x26 => "UP".into(),
-        0x27 => "RIGHT".into(),
-        0x28 => "DOWN".into(),
-        0x13 => "PAUSE".into(),
-        _ => format!("KEY {vk}"),
-    };
-    out + &key
+    out + &crate::tray::vk_name(vk)
+}
+
+/// A shortcut made of a plain typing key (letter, number, space...) with no Ctrl / Alt / Win:
+/// it works, but that key no longer types anywhere while it is the shortcut.
+fn mute_key_blocks_typing(mods: u32, vk: u32) -> bool {
+    let typing = matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0x08 | 0x09 | 0x0D);
+    typing && mods & (crate::tray::MOD_CONTROL | crate::tray::MOD_ALT | crate::tray::MOD_WIN) == 0
 }
 
 fn settings_heading(ui: &mut egui::Ui, pal: Palette, title: &str) {

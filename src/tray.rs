@@ -410,11 +410,243 @@ struct TrayState {
 }
 
 /// Register (or clear) the global mute shortcut on the tray window's thread.
+/// Keyboard keys use RegisterHotKey. Windows cannot register a mouse button or a lone
+/// modifier key (e.g. Right Ctrl), so those use low-level input hooks instead.
 unsafe fn apply_mute_key(hwnd: isize, cfg: &MuteKeyConfig) {
     UnregisterHotKey(hwnd, HOTKEY_MUTE);
+    remove_input_hooks();
     let vk = cfg.vk.load(Ordering::Relaxed);
-    let ok = vk == 0 || RegisterHotKey(hwnd, HOTKEY_MUTE, cfg.mods.load(Ordering::Relaxed) | MOD_NOREPEAT, vk) != 0;
+    let mods = cfg.mods.load(Ordering::Relaxed);
+    let ok = if vk == 0 {
+        true
+    } else if is_mouse_vk(vk) || is_lone_modifier_vk(vk) {
+        HOOK_VK.store(vk, Ordering::Relaxed);
+        HOOK_MODS.store(mods, Ordering::Relaxed);
+        HOOK_HWND.store(hwnd, Ordering::Relaxed);
+        let hmod = GetModuleHandleW(std::ptr::null());
+        let h = if is_mouse_vk(vk) {
+            let h = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, hmod, 0);
+            MOUSE_HOOK.store(h, Ordering::Relaxed);
+            h
+        } else {
+            let h = SetWindowsHookExW(WH_KEYBOARD_LL, key_hook_proc, hmod, 0);
+            KEY_HOOK.store(h, Ordering::Relaxed);
+            h
+        };
+        h != 0
+    } else {
+        RegisterHotKey(hwnd, HOTKEY_MUTE, mods | MOD_NOREPEAT, vk) != 0
+    };
     cfg.registered.store(ok, Ordering::Relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Mouse buttons and lone modifier keys as the mute shortcut (low-level hooks)
+// ---------------------------------------------------------------------------
+
+const WH_KEYBOARD_LL: i32 = 13;
+const WH_MOUSE_LL: i32 = 14;
+const WM_KEYDOWN: usize = 0x0100;
+const WM_KEYUP: usize = 0x0101;
+const WM_SYSKEYDOWN: usize = 0x0104;
+const WM_SYSKEYUP: usize = 0x0105;
+const WM_MBUTTONDOWN: usize = 0x0207;
+const WM_MBUTTONUP: usize = 0x0208;
+const WM_XBUTTONDOWN: usize = 0x020B;
+const WM_XBUTTONUP: usize = 0x020C;
+
+pub const VK_MBUTTON: u32 = 0x04;
+pub const VK_XBUTTON1: u32 = 0x05;
+pub const VK_XBUTTON2: u32 = 0x06;
+
+static HOOK_VK: AtomicU32 = AtomicU32::new(0);
+static HOOK_MODS: AtomicU32 = AtomicU32::new(0);
+static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
+static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
+static KEY_HOOK: AtomicIsize = AtomicIsize::new(0);
+/// The shortcut's press was swallowed, so its release is swallowed too (no stray "up").
+static SWALLOWED_DOWN: AtomicBool = AtomicBool::new(false);
+/// The lone modifier is held (so auto-repeat does not toggle mute again).
+static KEY_HELD: AtomicBool = AtomicBool::new(false);
+
+#[repr(C)]
+struct MsllHookStruct {
+    pt: Point,
+    mouse_data: u32,
+    flags: u32,
+    time: u32,
+    extra: usize,
+}
+
+#[repr(C)]
+struct KbdllHookStruct {
+    vk_code: u32,
+    scan_code: u32,
+    flags: u32,
+    time: u32,
+    extra: usize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowsHookExW(id: i32, proc_: unsafe extern "system" fn(i32, usize, isize) -> isize, hmod: isize, thread_id: u32) -> isize;
+    fn UnhookWindowsHookEx(hhk: isize) -> i32;
+    fn CallNextHookEx(hhk: isize, code: i32, wparam: usize, lparam: isize) -> isize;
+    fn GetAsyncKeyState(vk: i32) -> i16;
+    fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
+    fn GetKeyNameTextW(lparam: i32, buf: *mut u16, size: i32) -> i32;
+}
+
+pub fn is_mouse_vk(vk: u32) -> bool {
+    matches!(vk, VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2)
+}
+
+/// Left/right Shift, Ctrl, Alt and Windows keys pressed on their own.
+pub fn is_lone_modifier_vk(vk: u32) -> bool {
+    matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C)
+}
+
+/// Ctrl / Alt / Shift / Win held right now, as RegisterHotKey modifier bits.
+pub fn held_modifiers() -> u32 {
+    let down = |vk: i32| unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
+    let mut m = 0;
+    if down(0x11) {
+        m |= MOD_CONTROL;
+    }
+    if down(0x12) {
+        m |= MOD_ALT;
+    }
+    if down(0x10) {
+        m |= MOD_SHIFT;
+    }
+    if down(0x5B) || down(0x5C) {
+        m |= MOD_WIN;
+    }
+    m
+}
+
+/// True while the key or mouse button `vk` is held down, anywhere on the system.
+pub fn vk_down(vk: u32) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+}
+
+/// Display name of a virtual key, in capitals ("F13", "NUM 5", "MOUSE BUTTON 4", "RIGHT CTRL").
+pub fn vk_name(vk: u32) -> String {
+    let fixed = match vk {
+        VK_MBUTTON => Some("MIDDLE MOUSE BUTTON"),
+        VK_XBUTTON1 => Some("MOUSE BUTTON 4 (BACK)"),
+        VK_XBUTTON2 => Some("MOUSE BUTTON 5 (FORWARD)"),
+        0xA0 => Some("LEFT SHIFT"),
+        0xA1 => Some("RIGHT SHIFT"),
+        0xA2 => Some("LEFT CTRL"),
+        0xA3 => Some("RIGHT CTRL"),
+        0xA4 => Some("LEFT ALT"),
+        0xA5 => Some("RIGHT ALT"),
+        0x5B => Some("LEFT WINDOWS"),
+        0x5C => Some("RIGHT WINDOWS"),
+        0x13 => Some("PAUSE"),
+        0x14 => Some("CAPS LOCK"),
+        0x90 => Some("NUM LOCK"),
+        0x91 => Some("SCROLL LOCK"),
+        0x2C => Some("PRINT SCREEN"),
+        0x5D => Some("MENU KEY"),
+        0x20 => Some("SPACE"),
+        0xAD => Some("VOLUME MUTE"),
+        0xAE => Some("VOLUME DOWN"),
+        0xAF => Some("VOLUME UP"),
+        0xB0 => Some("NEXT TRACK"),
+        0xB1 => Some("PREVIOUS TRACK"),
+        0xB2 => Some("STOP MEDIA"),
+        0xB3 => Some("PLAY / PAUSE"),
+        _ => None,
+    };
+    if let Some(n) = fixed {
+        return n.to_string();
+    }
+    if (0x70..=0x87).contains(&vk) {
+        return format!("F{}", vk - 0x6F);
+    }
+    // Ask Windows for the key's name on this keyboard layout.
+    let scan = unsafe { MapVirtualKeyW(vk, 0) };
+    if scan != 0 {
+        // Extended keys (arrows, Insert, Delete, Home, End, Page Up/Down, numpad Divide).
+        let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x6F);
+        let lparam = ((scan << 16) | if ext { 1 << 24 } else { 0 }) as i32;
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetKeyNameTextW(lparam, buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 0 {
+            return String::from_utf16_lossy(&buf[..n as usize]).to_uppercase();
+        }
+    }
+    format!("KEY {vk:#04X}")
+}
+
+unsafe fn remove_input_hooks() {
+    for slot in [&MOUSE_HOOK, &KEY_HOOK] {
+        let h = slot.swap(0, Ordering::Relaxed);
+        if h != 0 {
+            UnhookWindowsHookEx(h);
+        }
+    }
+    SWALLOWED_DOWN.store(false, Ordering::Relaxed);
+    KEY_HELD.store(false, Ordering::Relaxed);
+}
+
+fn post_mute_toggle() {
+    let hwnd = HOOK_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        unsafe {
+            PostMessageW(hwnd, WM_HOTKEY, HOTKEY_MUTE as usize, 0);
+        }
+    }
+}
+
+/// Mouse button shortcut: toggles on press (with the chosen modifiers held) and swallows
+/// that press and its release, so the button does not also act as Back / Forward.
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+    if code >= 0 && lparam != 0 {
+        let info = &*(lparam as *const MsllHookStruct);
+        let (vk, down) = match wparam {
+            WM_MBUTTONDOWN => (VK_MBUTTON, true),
+            WM_MBUTTONUP => (VK_MBUTTON, false),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                let which = (info.mouse_data >> 16) & 0xFFFF;
+                (if which == 2 { VK_XBUTTON2 } else { VK_XBUTTON1 }, wparam == WM_XBUTTONDOWN)
+            }
+            _ => (0, false),
+        };
+        if vk != 0 && vk == HOOK_VK.load(Ordering::Relaxed) {
+            if down && held_modifiers() == HOOK_MODS.load(Ordering::Relaxed) {
+                SWALLOWED_DOWN.store(true, Ordering::Relaxed);
+                post_mute_toggle();
+                return 1;
+            }
+            if !down && SWALLOWED_DOWN.swap(false, Ordering::Relaxed) {
+                return 1;
+            }
+        }
+    }
+    CallNextHookEx(0, code, wparam, lparam)
+}
+
+/// Lone modifier key shortcut (e.g. Right Ctrl): toggles once per press. The key still
+/// reaches other apps, so it keeps working as a modifier there.
+unsafe extern "system" fn key_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+    if code >= 0 && lparam != 0 {
+        let info = &*(lparam as *const KbdllHookStruct);
+        if info.vk_code == HOOK_VK.load(Ordering::Relaxed) {
+            match wparam {
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    if !KEY_HELD.swap(true, Ordering::Relaxed) {
+                        post_mute_toggle();
+                    }
+                }
+                WM_KEYUP | WM_SYSKEYUP => KEY_HELD.store(false, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+    }
+    CallNextHookEx(0, code, wparam, lparam)
 }
 
 /// Show the MUTED overlay while the mic is muted and the overlay is enabled (or while the
@@ -982,6 +1214,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
         if !ptr.is_null() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             UnregisterHotKey(hwnd, HOTKEY_MUTE);
+            remove_input_hooks();
             let boxed = Box::from_raw(ptr);
             if boxed.overlay_hwnd != 0 {
                 DestroyWindow(boxed.overlay_hwnd);
