@@ -244,7 +244,6 @@ pub struct VoiceApp {
     /// Saved window geometry has been applied (done once, on the first frame).
     window_restored: bool,
     /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
-    menu_open: bool,
     /// The + tab's list of closed workspaces.
     add_menu_open: bool,
     /// Device choice of the last failed start, so changing anything retries.
@@ -260,7 +259,6 @@ pub struct VoiceApp {
     /// First-launch setup guide: the step shown, or None when closed.
     setup_step: Option<u8>,
     add_anchor: Rect,
-    menu_anchor: Rect,
     /// Speech model downloads (Workspaces page) and a model to switch to once its download ends.
     models: crate::models::ModelManager,
     model_pending_use: Option<&'static str>,
@@ -458,7 +456,6 @@ impl VoiceApp {
             start_with_windows: crate::startup::is_enabled(),
             minimize_once: std::env::args().any(|a| a == "--minimized"),
             window_restored: false,
-            menu_open: false,
             add_menu_open: false,
             failed_choice: None,
             flex_cfg: None,
@@ -468,7 +465,6 @@ impl VoiceApp {
             input_notice: None,
             setup_step: if first_run { Some(0) } else { None },
             add_anchor: Rect::NOTHING,
-            menu_anchor: Rect::NOTHING,
             models: crate::models::ModelManager::default(),
             model_pending_use: None,
             model_msg: None,
@@ -868,74 +864,48 @@ impl VoiceApp {
         }
     }
 
-    /// The top-bar menu: theme, version and updates, workspaces.
-    fn top_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let update_state = self.updater.state();
-        let w = match update_state {
-            crate::updater::UpdateState::Available(_) | crate::updater::UpdateState::Error(_) => 380.0,
-            _ => 260.0,
+    /// Version and updates, at the top of the Settings page (this used to be the ☰ menu).
+    fn updates_section_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
+        use crate::updater::UpdateState;
+        let state = self.updater.state();
+        settings_heading(ui, pal, "VERSION & UPDATES");
+        let ver = crate::updater::CURRENT_VERSION;
+        let (desc, desc_col) = match &state {
+            UpdateState::Checking => ("Checking for a new version…".to_string(), pal.muted),
+            UpdateState::UpToDate => ("You have the latest version.".to_string(), pal.ok),
+            UpdateState::Available(m) => (format!("Version {} is ready to install. Your settings are kept; the app closes, installs and reopens by itself.", m.version), pal.ink),
+            UpdateState::Downloading(_) => ("Downloading the update…".to_string(), pal.muted),
+            UpdateState::ReadyToRestart(_) => ("Restarting to install…".to_string(), pal.muted),
+            UpdateState::Error(e) => (format!("Update failed: {e}"), pal.accent),
+            _ => ("Checks voice.lucideeper.com for a newer version.".to_string(), pal.muted),
         };
-        let pos = Pos2::new((self.menu_anchor.right() - w).max(4.0), self.menu_anchor.bottom() + 6.0);
-        let area = egui::Area::new(egui::Id::unique("top_menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(pal.surface)
-                    .stroke(Stroke::new(1.5, pal.border))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_width(w - 20.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
-                        let (lbl, can_check) = match self.updater.state() {
-                            crate::updater::UpdateState::Checking => ("CHECKING...".to_string(), false),
-                            crate::updater::UpdateState::UpToDate => (format!("v{} · UP TO DATE", crate::updater::CURRENT_VERSION), true),
-                            crate::updater::UpdateState::Available(m) => (format!("v{} AVAILABLE", m.version), false),
-                            _ => (format!("v{} · CHECK FOR UPDATES", crate::updater::CURRENT_VERSION), true),
-                        };
-                        if ink_button_w(ui, pal, &lbl, false, can_check, w - 20.0, 26.0) {
-                            self.updater.check_now();
-                        }
-                        // A new version: say what's in it and install it from right here.
-                        match &update_state {
-                            crate::updater::UpdateState::Available(m) => {
-                                ui.label(RichText::new(format!("WHAT'S NEW IN v{}", m.version)).monospace().strong().size(11.5).color(pal.ink));
-                                for item in m.notes.split(';').map(str::trim).filter(|t| !t.is_empty()) {
-                                    ui.add(egui::Label::new(RichText::new(format!("• {item}")).monospace().size(11.0).color(pal.muted)).wrap());
-                                }
-                                ui.add_space(2.0);
-                                if ink_button_w(ui, pal, &format!("UPDATE NOW TO v{}", m.version), true, true, w - 20.0, 28.0) {
-                                    self.updater.download_and_install(m.clone());
-                                }
-                                ui.label(RichText::new("Your settings are kept. The app closes, installs and reopens by itself.").monospace().size(10.5).color(pal.muted));
-                            }
-                            crate::updater::UpdateState::Downloading(_) => {
-                                let _ = ink_button_w(ui, pal, "DOWNLOADING UPDATE...", true, false, w - 20.0, 28.0);
-                            }
-                            crate::updater::UpdateState::ReadyToRestart(_) => {
-                                let _ = ink_button_w(ui, pal, "RESTARTING TO INSTALL...", true, false, w - 20.0, 28.0);
-                            }
-                            crate::updater::UpdateState::Error(err) => {
-                                ui.add(egui::Label::new(RichText::new(format!("Update failed: {err}")).monospace().size(11.0).color(pal.accent)).wrap());
-                                if ink_button_w(ui, pal, "TRY AGAIN", false, true, w - 20.0, 26.0) {
-                                    self.updater.check_now();
-                                }
-                            }
-                            _ => {}
-                        }
-                        if ink_button_w(ui, pal, "SETTINGS...", false, true, w - 20.0, 26.0) {
-                            self.page = AppPage::Workspaces;
-                            self.menu_open = false;
-                        }
-                    });
-            });
-        let menu_rect = area.response.rect;
-        let clicked_outside = ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| !menu_rect.contains(p) && !self.menu_anchor.contains(p))
+        let _ = desc_col;
+        let mut act = (false, false);
+        settings_row(ui, pal, row_w, &format!("Atomic Voice v{ver}"), &desc, |ui| match &state {
+            UpdateState::Available(m) => {
+                act.1 = ink_button_w(ui, pal, &format!("UPDATE NOW TO v{}", m.version), true, true, 190.0, 26.0);
+            }
+            UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_) => {
+                let _ = ink_button_w(ui, pal, "PLEASE WAIT…", false, false, 150.0, 26.0);
+            }
+            UpdateState::Error(_) => {
+                act.0 = ink_button_w(ui, pal, "TRY AGAIN", false, true, 120.0, 26.0);
+            }
+            _ => {
+                act.0 = ink_button_w(ui, pal, "CHECK FOR UPDATES", false, true, 170.0, 26.0);
+            }
         });
-        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.menu_open = false;
+        if let UpdateState::Available(m) = &state {
+            ui.label(RichText::new(format!("WHAT'S NEW IN v{}", m.version)).monospace().strong().size(11.0).color(pal.ink));
+            for item in m.notes.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+                ui.add(egui::Label::new(RichText::new(format!("• {item}")).monospace().size(11.0).color(pal.muted)).wrap());
+            }
+            if act.1 {
+                self.updater.download_and_install(m.clone());
+            }
+        }
+        if act.0 {
+            self.updater.check_now();
         }
     }
 
@@ -1055,6 +1025,7 @@ impl VoiceApp {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // SKIP is a quiet text link, so NEXT is the only button that pulls the eye.
                     let skip = ui.add(
@@ -1313,6 +1284,8 @@ impl VoiceApp {
     fn workspaces_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.label(RichText::new("SETTINGS").monospace().strong().size(16.0).color(pal.ink));
         ui.add_space(6.0);
+        let row_w = ui.available_width().min(1300.0);
+        self.updates_section_ui(ui, pal, row_w);
         settings_heading(ui, pal, "WORKSPACES");
         ui.label(
             RichText::new("Close a workspace tab to free its memory. Its settings and your loaded script are kept.")
@@ -2368,6 +2341,13 @@ fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) ->
     ink_toggle_w(ui, pal, label, value, w, 26.0)
 }
 
+/// A small label painted at the vertical centre of a row of the given height, so it lines up with buttons.
+fn row_label(ui: &mut egui::Ui, text: &str, col: Color32, h: f32) {
+    let w = measure_mono_text_w(ui, text, 10.5);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::monospace(10.5), col);
+}
+
 /// A destructive action: red outline, red text and an × mark; fills red on hover.
 fn danger_button(ui: &mut egui::Ui, pal: Palette, label: &str, width: f32, height: f32) -> bool {
     let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
@@ -2737,8 +2717,11 @@ fn draw_bayer_wave(
 fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String], allow_none: bool) {
     ui.horizontal(|ui| {
         if !label.is_empty() {
+            // Left-aligned in a fixed-width slot, so row labels line up with the text above them.
             let lw = if label.chars().count() > 10 { 112.0 } else { 82.0 };
-            ui.add_sized([lw, 18.0], egui::Label::new(RichText::new(label).monospace().size(10.5)));
+            let (r, _) = ui.allocate_exact_size(egui::vec2(lw, 20.0), egui::Sense::hover());
+            let col = ui.visuals().text_color();
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::monospace(10.5), col);
         }
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
@@ -3516,8 +3499,8 @@ impl VoiceApp {
                         crate::updater::UpdateState::Available(m) => {
                             let lbl = format!("UPDATE v{} · WHAT'S NEW", m.version);
                             if ink_button(ui, pal, &lbl, true, true, 24.0) {
-                                // Show what's in it first; the install button is in the menu.
-                                self.menu_open = true;
+                                // Show what's in it first; the install button is at the top of Settings.
+                                self.page = AppPage::Workspaces;
                             }
                         }
                         crate::updater::UpdateState::Downloading(_) => {
@@ -3550,7 +3533,7 @@ impl VoiceApp {
             );
             // Keep at least 56 px of empty, draggable title bar: drop the meter pill first and then
             // the telemetry capsule (still shown when it carries an error) when the window is narrow.
-            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 32.0 + 56.0 + 60.0 + 60.0 + 9.0 * 4.0;
+            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 56.0 + 60.0 + 60.0 + 8.0 * 4.0;
             let right_room = row.right() - left_used_max_x - 8.0 - 56.0;
             let show_tel = right_room >= RIGHT_CORE_W + 148.0;
             let show_meter = right_room >= RIGHT_CORE_W + 148.0 + 92.0;
@@ -3577,26 +3560,9 @@ impl VoiceApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
                     }
 
-                    // Menu button: theme, updates, workspaces (keeps the title bar free to drag)
-                    let (mr, mresp) = ui.allocate_exact_size(egui::vec2(32.0, 24.0), egui::Sense::click());
-                    let mr = snap_rect(mr);
-                    let mp = ui.painter();
-                    mp.rect_filled(mr, 0.0, if self.menu_open { pal.surface } else { pal.recessed });
-                    mp.rect_stroke(
-                        mr,
-                        0.0,
-                        Stroke::new(1.5, if mresp.hovered() || self.menu_open { pal.accent } else { pal.border }),
-                        egui::StrokeKind::Inside,
-                    );
-                    for dy in [-4.0, 0.0, 4.0] {
-                        let y = mr.center().y + dy;
-                        mp.line_segment([Pos2::new(mr.center().x - 6.0, y), Pos2::new(mr.center().x + 6.0, y)], Stroke::new(1.5, pal.ink));
-                    }
-                    if mresp.clicked() {
-                        self.menu_open = !self.menu_open;
-                    }
-                    self.menu_anchor = mr;
-                    // Open SETTINGS uses the workspace tabs' ink fill, so START stays the only orange.
+                    // One way into Settings (the old ☰ menu only repeated it; version and updates now
+                    // live at the top of the Settings page). Open SETTINGS uses the workspace tabs'
+                    // ink fill, so START stays the only orange.
                     if nav_button(ui, pal, "SETTINGS", self.page == AppPage::Workspaces, 76.0, 24.0) {
                         self.page = AppPage::Workspaces;
                     }
@@ -3735,10 +3701,6 @@ impl VoiceApp {
         if self.setup_step.is_some() {
             self.setup_guide_ui(&ctx, pal);
         }
-        if self.menu_open {
-            self.top_menu_ui(&ctx, pal);
-        }
-
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
         egui::CentralPanel::default()
@@ -4828,7 +4790,8 @@ impl VoiceApp {
 
         // Canvas Overlay Toolbar
         egui::Area::new(egui::Id::unique("patch_hint"))
-            .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 8.0))
+            // Bottom-left, so the toolbar along the top never covers it.
+            .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.bottom() - 22.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
                     RichText::new("SCROLL ZOOM · MID-DRAG PAN · DRAG BOX SELECT · CTRL+C/V/Z/Y · R-CLICK SPAWN")
@@ -5006,6 +4969,7 @@ impl VoiceApp {
                         ui.set_max_width(right_w);
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         self.quick_presets_ui(ui, pal);
+                        self.delete_node_ui(ui, pal);
                     },
                 );
             });
@@ -5024,9 +4988,6 @@ impl VoiceApp {
             .find(|n| n.id == self.selected_node_id)
             .map(|n| n.kind)
             .unwrap_or(BlueprintKind::Denoise);
-
-        let sel_id = self.selected_node_id;
-        let can_del_sel = !matches!(sel_kind, BlueprintKind::Input | BlueprintKind::Output);
 
         match sel_kind {
             BlueprintKind::Input => {
@@ -5592,12 +5553,14 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "MONITOR VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, w3);
                 });
                 ui.add_space(4.0);
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.horizontal(|ui| {
+                    // Set the row height first so the labels centre on the switch and buttons.
+                    ui.set_min_height(26.0);
                     // Every monitor control on one row: on/off, then what it plays.
-                    ui.label(RichText::new("MONITOR").monospace().size(10.5).color(pal.ink));
+                    row_label(ui, "MONITOR", pal.ink, 26.0);
                     ink_switch(ui, pal, &mut self.s.monitor_on);
                     ui.add_space(10.0);
-                    ui.label(RichText::new("HEARS").monospace().size(10.5).color(pal.muted));
+                    row_label(ui, "HEARS", pal.muted, 26.0);
                     ink_segmented(
                         ui,
                         pal,
@@ -5613,26 +5576,37 @@ impl VoiceApp {
                 }
             }
         }
+    }
 
-        // DELETE NODE lives at the bottom, away from MUTE / BYPASS, and asks once before it deletes.
-        if can_del_sel {
-            let confirm_id = egui::Id::unique("confirm_delete_node");
-            let armed: Option<u32> = ui.ctx().data(|d| d.get_temp(confirm_id));
-            ui.add_space(10.0);
+    /// DELETE NODE sits at the bottom of the side column (always visible, away from MUTE / BYPASS)
+    /// and asks once before it deletes.
+    fn delete_node_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let sel_id = self.selected_node_id;
+        let deletable = self
+            .s
+            .graph_nodes
+            .iter()
+            .find(|n| n.id == sel_id)
+            .is_some_and(|n| !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output));
+        if !deletable {
+            return;
+        }
+        let confirm_id = egui::Id::unique("confirm_delete_node");
+        let armed: Option<u32> = ui.ctx().data(|d| d.get_temp(confirm_id));
+        ui.add_space(14.0);
+        if armed == Some(sel_id) {
+            ui.label(RichText::new("DELETE THIS NODE?").monospace().size(10.5).color(pal.accent));
             ui.horizontal(|ui| {
-                if armed == Some(sel_id) {
-                    ui.label(RichText::new("DELETE THIS NODE?").monospace().size(10.5).color(pal.accent));
-                    if ink_button_w(ui, pal, "YES, DELETE", true, true, 104.0, 24.0) {
-                        self.delete_node(sel_id, false);
-                        ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
-                    }
-                    if ink_button_w(ui, pal, "KEEP", false, true, 64.0, 24.0) {
-                        ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
-                    }
-                } else if danger_button(ui, pal, "DELETE NODE", 124.0, 24.0) {
-                    ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
+                if ink_button_w(ui, pal, "YES, DELETE", true, true, 104.0, 24.0) {
+                    self.delete_node(sel_id, false);
+                    ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
+                }
+                if ink_button_w(ui, pal, "KEEP", false, true, 64.0, 24.0) {
+                    ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
                 }
             });
+        } else if danger_button(ui, pal, "DELETE NODE", 124.0, 24.0) {
+            ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
         }
     }
 

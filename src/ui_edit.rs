@@ -405,7 +405,7 @@ impl VoiceApp {
                 .as_ref()
                 .and_then(|s| s.original.file_name())
                 .and_then(|n| n.to_str())
-                .unwrap_or("NO FILE OPEN · DROP ANY AUDIO FILE HERE")
+                .unwrap_or("NO FILE OPEN")
                 .to_string();
             ui.add_sized(
                 egui::vec2((w - 560.0).max(120.0), 26.0),
