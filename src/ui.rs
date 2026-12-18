@@ -2737,7 +2737,8 @@ fn draw_bayer_wave(
 fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String], allow_none: bool) {
     ui.horizontal(|ui| {
         if !label.is_empty() {
-            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new(label).monospace().size(10.5)));
+            let lw = if label.chars().count() > 10 { 112.0 } else { 82.0 };
+            ui.add_sized([lw, 18.0], egui::Label::new(RichText::new(label).monospace().size(10.5)));
         }
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
@@ -5580,8 +5581,7 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
                     ui.add_space(12.0);
-                    ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 20.0);
-                    combo(ui, "p_mon", "", &mut self.s.monitor_device, &outputs, true);
+                    combo(ui, "p_mon", "MONITOR DEVICE", &mut self.s.monitor_device, &outputs, true);
                 });
                 self.monitor_backups_ui(ui, pal, &outputs);
                 ui.add_space(4.0);
@@ -5592,8 +5592,12 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "MONITOR VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, w3);
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("MONITOR HEARS").monospace().size(10.5).color(pal.muted));
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Every monitor control on one row: on/off, then what it plays.
+                    ui.label(RichText::new("MONITOR").monospace().size(10.5).color(pal.ink));
+                    ink_switch(ui, pal, &mut self.s.monitor_on);
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("HEARS").monospace().size(10.5).color(pal.muted));
                     ink_segmented(
                         ui,
                         pal,
