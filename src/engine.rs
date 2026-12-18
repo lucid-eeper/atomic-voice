@@ -1007,7 +1007,19 @@ pub(crate) struct DriftResampler {
     primed: bool,
     fade_in: u32,
     last_out: f32,
+    /// Extra safety margin (samples) learned from underruns: when processing is
+    /// jittery (e.g. GPU noise removal while a game or call uses the GPU), the
+    /// queue grows a little instead of running dry over and over.
+    extra: usize,
+    /// Output samples since the last underrun, used to give the margin back slowly.
+    clean_samples: u64,
 }
+
+/// Margin added after each underrun, the most it can grow to, and how long the
+/// output must run cleanly before 1 ms of it is given back.
+const MARGIN_STEP: usize = 96; // 2 ms
+const MARGIN_MAX: usize = 1440; // 30 ms
+const MARGIN_RELAX_AFTER: u64 = 48_000 * 120; // 2 minutes
 
 impl DriftResampler {
     pub(crate) fn new() -> Self {
@@ -1022,7 +1034,15 @@ impl DriftResampler {
             primed: false,
             fade_in: 0,
             last_out: 0.0,
+            extra: 0,
+            clean_samples: 0,
         }
+    }
+
+    /// Current learned safety margin in samples.
+    #[allow(dead_code)]
+    pub(crate) fn margin(&self) -> usize {
+        self.extra
     }
 
     pub(crate) fn reset(&mut self) {
@@ -1039,6 +1059,7 @@ impl DriftResampler {
         target: usize,
         mut emit: F,
     ) -> (u64, bool, f32, f32) {
+        let target = target + self.extra;
         let target_fill = (target + FRAME + frames / 2) as f64;
         let avail = rx.slots();
         let high = target + frames + FRAME * 4;
@@ -1122,6 +1143,14 @@ impl DriftResampler {
         if underrun {
             self.primed = false;
             self.err_int = 0.0;
+            self.extra = (self.extra + MARGIN_STEP).min(MARGIN_MAX);
+            self.clean_samples = 0;
+        } else {
+            self.clean_samples += frames as u64;
+            if self.clean_samples >= MARGIN_RELAX_AFTER && self.extra > 0 {
+                self.extra = self.extra.saturating_sub(MARGIN_STEP / 2);
+                self.clean_samples = 0;
+            }
         }
 
         let rms = (sum_sq / frames.max(1) as f32).sqrt();
@@ -1177,5 +1206,45 @@ mod tests {
             assert_eq!(total_dropped, 0, "dropped samples at skew {skew}");
             assert_eq!(total_underruns, 0, "underruns at skew {skew}");
         }
+    }
+
+    /// Processing that arrives in 10 ms bursts with occasional 12 ms stalls (like
+    /// GPU noise removal next to a game) must stop causing dropouts once the
+    /// margin has grown, instead of dropping out every few seconds forever.
+    #[test]
+    fn drift_resampler_learns_margin_for_jittery_input() {
+        let (mut tx, mut rx) = RingBuffer::<f32>::new(48000);
+        let mut r = DriftResampler::new();
+        let (target, block) = (288usize, 448usize);
+        let mut late: Vec<usize> = Vec::new();
+        let mut underruns_late = 0;
+        let mut t = 0usize; // output time in samples
+        let mut seed = 12345u32;
+        // Frame k is captured at k*480 and normally ready 2 ms later; one in 50
+        // is held up by an extra 12 ms stall.
+        let mut k = 0usize;
+        let mut ready_at = 96usize;
+        while t < 48_000 * 120 {
+            while ready_at <= t {
+                for _ in 0..480 {
+                    let _ = tx.push(0.1);
+                }
+                k += 1;
+                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                let stall = if (seed >> 16) % 50 == 0 { 576 } else { 0 };
+                ready_at = (k * 480 + 96 + stall).max(ready_at);
+            }
+            let (_d, under, _p, _r) = r.read_block(&mut rx, block, target, |_, _| {});
+            if under {
+                late.push(t);
+                if t > 48_000 * 60 {
+                    underruns_late += 1;
+                }
+            }
+            t += block;
+        }
+        assert!(!late.is_empty(), "the test should provoke some underruns early on");
+        assert_eq!(underruns_late, 0, "still dropping out after a minute: {late:?}");
+        assert!(r.margin() <= MARGIN_MAX);
     }
 }
