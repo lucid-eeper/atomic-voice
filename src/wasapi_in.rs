@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use wasapi::{
-    calculate_period_100ns, initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode,
+    calculate_period_100ns, initialize_mta, DeviceEnumerator, Direction, SampleType, ShareMode, StreamMode,
     TimingMode, WaveFormat,
 };
 
@@ -180,17 +180,38 @@ fn open(name: &str, mode: InputMode) -> Result<Opened> {
                 (24, 24, SampleType::Int),
                 (16, 16, SampleType::Int),
             ];
-            let mut chosen = None;
-            for (store, valid, t) in candidates {
-                let want = WaveFormat::new(store, valid, t, SAMPLE_RATE as usize, channels, None);
-                if let Ok(f) = client.is_supported_exclusive_with_quirks(&want) {
-                    chosen = Some(f);
-                    break;
+            // Windows' own refusal (exclusive use turned off for this device, or another app
+            // holding it) is hidden by the format search below, so ask once directly.
+            let probe = WaveFormat::new(32, 24, SampleType::Int, SAMPLE_RATE as usize, channels, None);
+            if let Err(x) = client.is_supported(&probe, ShareMode::Exclusive) {
+                let code = format!("{x:?}").to_ascii_uppercase();
+                if code.contains("8889000E") || code.contains("8889000A") {
+                    bail!(exclusive_reason(name, channels, &code));
                 }
             }
-            let f = chosen.ok_or_else(|| {
-                anyhow!("\"{name}\" does not accept 48 kHz in exclusive mode. Try Low-latency mode.")
-            })?;
+            let mut chosen = None;
+            let mut last_err = String::new();
+            // Windows' shared format can list more channels than the driver offers in
+            // exclusive mode (a 2-in interface shown as 4), so also try 2 and 1.
+            let mut counts = vec![channels];
+            for c in [2usize, 4, 1] {
+                if !counts.contains(&c) {
+                    counts.push(c);
+                }
+            }
+            'search: for nch in counts {
+                for (store, valid, t) in candidates {
+                    let want = WaveFormat::new(store, valid, t, SAMPLE_RATE as usize, nch, None);
+                    match client.is_supported_exclusive_with_quirks(&want) {
+                        Ok(f) => {
+                            chosen = Some(f);
+                            break 'search;
+                        }
+                        Err(x) => last_err = x.to_string(),
+                    }
+                }
+            }
+            let f = chosen.ok_or_else(|| anyhow!(exclusive_reason(name, channels, &last_err)))?;
             let (_def, min) = client.get_device_period().map_err(e)?;
             let period = client
                 .calculate_aligned_period_near(min, Some(128), &f)
@@ -258,6 +279,18 @@ fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Devi
         }
     }
     partial.ok_or_else(|| anyhow!("can't find the mic \"{name}\" in Windows' device list"))
+}
+
+/// Plain-language reason an exclusive open failed, from Windows' error text.
+fn exclusive_reason(name: &str, channels: usize, err: &str) -> String {
+    let e = err.to_ascii_uppercase();
+    if e.contains("8889000E") || e.contains("EXCLUSIVE_MODE_NOT_ALLOWED") {
+        format!("Windows is set to block exclusive use of \"{name}\". Turn on \"Allow applications to take exclusive control\" in Sound settings > the mic > Properties > Advanced, or use LOW LATENCY.")
+    } else if e.contains("8889000A") || e.contains("DEVICE_IN_USE") {
+        format!("Another app is using \"{name}\", so it can't be taken over. Close apps that use the mic (calls, recorders, other audio tools), or use LOW LATENCY.")
+    } else {
+        format!("\"{name}\" doesn't offer a 48 kHz, {channels}-channel format in exclusive mode ({err}). Use LOW LATENCY instead; it's almost as fast.")
+    }
 }
 
 fn exclusive_hint(name: &str, err: &wasapi::WasapiError) -> String {

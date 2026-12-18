@@ -233,6 +233,10 @@ pub struct VoiceApp {
     menu_open: bool,
     /// The + tab's list of closed workspaces.
     add_menu_open: bool,
+    /// Device choice of the last failed start, so changing anything retries.
+    failed_choice: Option<(String, u32, String, String, InputMode)>,
+    /// Shown under the input modes after EXCLUSIVE fell back to LOW LATENCY.
+    input_notice: Option<String>,
     /// First-launch setup guide: the step shown, or None when closed.
     setup_step: Option<u8>,
     add_anchor: Rect,
@@ -421,6 +425,8 @@ impl VoiceApp {
             window_restored: false,
             menu_open: false,
             add_menu_open: false,
+            failed_choice: None,
+            input_notice: None,
             setup_step: if first_run { Some(0) } else { None },
             add_anchor: Rect::NOTHING,
             menu_anchor: Rect::NOTHING,
@@ -809,7 +815,11 @@ impl VoiceApp {
 
     /// The top-bar menu: theme, version and updates, workspaces.
     fn top_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let w = 260.0;
+        let update_state = self.updater.state();
+        let w = match update_state {
+            crate::updater::UpdateState::Available(_) | crate::updater::UpdateState::Error(_) => 380.0,
+            _ => 260.0,
+        };
         let pos = Pos2::new((self.menu_anchor.right() - w).max(4.0), self.menu_anchor.bottom() + 6.0);
         let area = egui::Area::new(egui::Id::unique("top_menu"))
             .order(egui::Order::Foreground)
@@ -830,6 +840,33 @@ impl VoiceApp {
                         };
                         if ink_button_w(ui, pal, &lbl, false, can_check, w - 20.0, 26.0) {
                             self.updater.check_now();
+                        }
+                        // A new version: say what's in it and install it from right here.
+                        match &update_state {
+                            crate::updater::UpdateState::Available(m) => {
+                                ui.label(RichText::new(format!("WHAT'S NEW IN v{}", m.version)).monospace().strong().size(11.5).color(pal.ink));
+                                for item in m.notes.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+                                    ui.add(egui::Label::new(RichText::new(format!("• {item}")).monospace().size(11.0).color(pal.muted)).wrap());
+                                }
+                                ui.add_space(2.0);
+                                if ink_button_w(ui, pal, &format!("UPDATE NOW TO v{}", m.version), true, true, w - 20.0, 28.0) {
+                                    self.updater.download_and_install(m.clone());
+                                }
+                                ui.label(RichText::new("Your settings are kept. The app closes, installs and reopens by itself.").monospace().size(10.5).color(pal.muted));
+                            }
+                            crate::updater::UpdateState::Downloading(_) => {
+                                let _ = ink_button_w(ui, pal, "DOWNLOADING UPDATE...", true, false, w - 20.0, 28.0);
+                            }
+                            crate::updater::UpdateState::ReadyToRestart(_) => {
+                                let _ = ink_button_w(ui, pal, "RESTARTING TO INSTALL...", true, false, w - 20.0, 28.0);
+                            }
+                            crate::updater::UpdateState::Error(err) => {
+                                ui.add(egui::Label::new(RichText::new(format!("Update failed: {err}")).monospace().size(11.0).color(pal.accent)).wrap());
+                                if ink_button_w(ui, pal, "TRY AGAIN", false, true, w - 20.0, 26.0) {
+                                    self.updater.check_now();
+                                }
+                            }
+                            _ => {}
                         }
                         if ink_button_w(ui, pal, "SETTINGS...", false, true, w - 20.0, 26.0) {
                             self.page = AppPage::Workspaces;
@@ -1679,8 +1716,19 @@ impl VoiceApp {
                             devices: self.device_choice(),
                         }
                     }
-                    Err(e) => EngineState::Failed(e),
+                    Err(e) => {
+                        self.failed_choice = Some(self.device_choice());
+                        EngineState::Failed(e)
+                    }
                 };
+                // EXCLUSIVE refused: keep the mic working on LOW LATENCY and say why.
+                if let EngineState::Failed(e) = &self.state {
+                    if self.s.input_mode == InputMode::Exclusive {
+                        self.input_notice = Some(format!("EXCLUSIVE couldn't start, so LOW LATENCY is used instead. {e}"));
+                        self.s.input_mode = InputMode::LowLatency;
+                        self.start();
+                    }
+                }
             }
         }
 
@@ -2924,6 +2972,15 @@ impl eframe::App for VoiceApp {
                 self.start();
             }
         }
+        // After a failed start, changing the mode or a device tries again right away.
+        if matches!(self.state, EngineState::Failed(_))
+            && self.failed_choice.is_some()
+            && self.failed_choice != Some(self.device_choice())
+            && self.devices_ready()
+        {
+            self.failed_choice = None;
+            self.start();
+        }
 
         // --- Zero-Jitter Frameless Top Bar -----------------------------------
         egui::Panel::top("dither_topbar").show(ui, |ui| {
@@ -3057,9 +3114,10 @@ impl eframe::App for VoiceApp {
                     ui.add_space(6.0);
                     match self.updater.state() {
                         crate::updater::UpdateState::Available(m) => {
-                            let lbl = format!("UPDATE v{}", m.version);
+                            let lbl = format!("UPDATE v{} · WHAT'S NEW", m.version);
                             if ink_button(ui, pal, &lbl, true, true, 24.0) {
-                                self.updater.download_and_install(m);
+                                // Show what's in it first; the install button is in the menu.
+                                self.menu_open = true;
                             }
                         }
                         crate::updater::UpdateState::Downloading(_) => {
@@ -4577,7 +4635,9 @@ impl VoiceApp {
                     modes.push((InputMode::LowLatency, "LOW LATENCY"));
                     modes.push((InputMode::Exclusive, "EXCLUSIVE"));
                     modes.push((InputMode::Standard, "STANDARD"));
-                    ink_segmented(ui, pal, &mut self.s.input_mode, &modes, true);
+                    if ink_segmented(ui, pal, &mut self.s.input_mode, &modes, true) {
+                        self.input_notice = None;
+                    }
                     if ink_button(ui, pal, "REFRESH", false, true, 26.0) {
                         self.refresh_devices();
                     }
@@ -4588,6 +4648,23 @@ impl VoiceApp {
                         }
                     }
                 });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(match self.s.input_mode {
+                            InputMode::Asio => "ASIO: talks straight to your interface's own driver. Lowest delay; needs the maker's ASIO driver (most audio interfaces have one).",
+                            InputMode::LowLatency => "LOW LATENCY: normal Windows audio with the smallest buffer Windows allows. Other apps can still use the mic. Needs the mic set to 48 kHz.",
+                            InputMode::Exclusive => "EXCLUSIVE: takes the mic for itself, skipping the Windows mixer. Other apps can't use it while this runs, and Windows must allow exclusive control.",
+                            InputMode::Standard => "STANDARD: normal Windows audio (about 10 ms buffers). Works with every device; a little more delay.",
+                        })
+                        .monospace()
+                        .size(11.0)
+                        .color(pal.muted),
+                    )
+                    .wrap(),
+                );
+                if let Some(n) = &self.input_notice {
+                    ui.add(egui::Label::new(RichText::new(n).monospace().size(11.0).color(pal.amber)).wrap());
+                }
                 ui.add_space(4.0);
                 if self.s.input_mode == InputMode::Asio {
                     ui.horizontal(|ui| {
@@ -4611,7 +4688,7 @@ impl VoiceApp {
                     ink_scrub_bar(ui, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
                 });
                 ui.add_space(3.0);
-                ui.label(RichText::new("USB / 3.5mm mics: use LOW LAT or STD · Multi-channel XLR interfaces: pick Ch 1-4 or ASIO").monospace().size(11.0).color(pal.muted));
+                ui.label(RichText::new("USB / 3.5mm mics: use LOW LATENCY or STANDARD · Interfaces with several XLR inputs: pick the channel, or use ASIO").monospace().size(11.0).color(pal.muted));
             }
             BlueprintKind::Hpf => {
                 ui.horizontal(|ui| {

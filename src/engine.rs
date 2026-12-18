@@ -397,35 +397,55 @@ impl Engine {
         } else {
             "ASIO".to_string()
         };
-        if native_asio {
-            #[cfg(windows)]
-            {
-                let (h, desc) = crate::asio_in::spawn(&cfg.input, cfg.buffer, input_state, stop.clone())?;
-                capture_thread = Some(h);
-                input_desc = desc;
+        // Open the mic. If that fails, stop the threads already started (the virtual mic
+        // writer may hold its device exclusively) so the next start can open them again.
+        let opened = (|| -> Result<()> {
+            if native_asio {
+                #[cfg(windows)]
+                {
+                    let (h, desc) = crate::asio_in::spawn(&cfg.input, cfg.buffer, input_state, stop.clone())?;
+                    capture_thread = Some(h);
+                    input_desc = desc;
+                }
+            } else if cfg.input_mode != InputMode::Standard {
+                #[cfg(windows)]
+                {
+                    let (h, desc) =
+                        crate::wasapi_in::spawn(&in_name, cfg.input_mode, input_state, stop.clone())?;
+                    capture_thread = Some(h);
+                    input_desc = desc;
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = input_state;
+                    anyhow::bail!("low-latency and exclusive input modes are Windows-only");
+                }
+            } else if let (Some(in_dev), Some(in_sup), Some(in_cfg)) = (&in_dev_opt, &in_sup_opt, &in_cfg_opt) {
+                let in_stream = with_sample_type!(in_sup.sample_format(), T => build_input::<T>(
+                    in_dev, in_cfg, input_state,
+                )?);
+                streams.push(in_stream);
             }
-        } else if cfg.input_mode != InputMode::Standard {
-            #[cfg(windows)]
-            {
-                let (h, desc) =
-                    crate::wasapi_in::spawn(&in_name, cfg.input_mode, input_state, stop.clone())?;
-                capture_thread = Some(h);
-                input_desc = desc;
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = input_state;
-                anyhow::bail!("low-latency and exclusive input modes are Windows-only");
-            }
-        } else if let (Some(in_dev), Some(in_sup), Some(in_cfg)) = (&in_dev_opt, &in_sup_opt, &in_cfg_opt) {
-            let in_stream = with_sample_type!(in_sup.sample_format(), T => build_input::<T>(
-                in_dev, in_cfg, input_state,
-            )?);
-            streams.push(in_stream);
-        }
 
-        for s in &streams {
-            s.play().context("starting audio stream")?;
+            for s in &streams {
+                s.play().context("starting audio stream")?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = opened {
+            stop.store(true, Ordering::SeqCst);
+            worker.thread().unpark();
+            drop(streams);
+            if let Some(h) = cable_thread.take() {
+                let t0 = std::time::Instant::now();
+                while !h.is_finished() && t0.elapsed() < std::time::Duration::from_millis(1500) {
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if h.is_finished() {
+                    let _ = h.join();
+                }
+            }
+            return Err(e);
         }
         let mut info = info;
         info.input_config = input_desc;
