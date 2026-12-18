@@ -17,6 +17,10 @@
 - Scanned books: with the free SCANNED PAGES add-on (Settings > ADD-ONS, about 13 MB, PaddleOCR), pages that are only pictures are read with text recognition in the background, one page at a time, and become part of the book. Each page is only ever read once.
 - Read or skip: running headers, page numbers, footnotes, captions, contents, copyright and index pages are found automatically and are not read aloud. They show dimmed on the page and in the reader, Follow passes over them, and they are left out of the sentence strip. The READ ALOUD buttons turn a whole kind back on, and right-clicking any part of a page reads or skips just that part. Choices are saved per book.
 - PDF text splits into paragraphs more cleanly: headings, running headers and footnotes no longer run into the text next to them.
+- New 04 // EDIT workspace (open it from the + tab): open any audio file (WAV, FLAC, MP3, M4A / M4B, OGG, AIFF) and see it as a waveform you can zoom right down to single samples.
+- Select with the mouse, play the selection, then cut, copy, paste, delete, split, fade in, fade out, change the level or make it silent. Undo and redo go back as far as you need.
+- Edits never change your original file. EXPORT WAV and EXPORT FLAC save a new 24-bit file next to it. Your edit is kept if you close the app and opens again where you left off.
+- Dropping an audio file on the window opens it in EDIT. The EDIT button on a take opens that take there.
 - FlexASIO: when your ASIO driver is FlexASIO, the INPUT panel shows its mic, audio system and buffer, and changing them restarts the mic. Any ASIO driver asking for a reset now restarts the mic by itself.
 - If the virtual mic's exclusive output device is unplugged or reset, the app now notices and reconnects it instead of staying silent.
 - Updates are only ever downloaded from the Atomic Voice website over a secure connection, and the update info is checked more strictly.

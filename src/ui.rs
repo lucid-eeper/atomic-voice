@@ -312,8 +312,6 @@ pub struct VoiceApp {
     play_last_tag: Option<usize>,
     play_what: String,
     play_err_shown: Option<String>,
-    /// File waiting for the EDIT workspace.
-    edit_request: Option<PathBuf>,
     // PDF books (Page view) and optional add-ons
     pdf_svc: crate::pdf::PdfService,
     pdfv: pdfui::PdfView,
@@ -512,7 +510,6 @@ impl VoiceApp {
             play_last_tag: None,
             play_what: String::new(),
             play_err_shown: None,
-            edit_request: None,
             pdf_svc: crate::pdf::PdfService::default(),
             pdfv: pdfui::PdfView::default(),
             ed: edit_ui::EditState::default(),

@@ -17,6 +17,8 @@ accepted = [
     # egui built-in fonts (epaint_default_fonts)
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # Symphonia audio decoding (EDIT workspace). deny.toml allows MPL-2.0 only for symphonia crates.
+    "MPL-2.0",
 ]
 targets = ["x86_64-pc-windows-msvc"]
 # Only list what ships in the exe (sherpa-onnx-sys's build-time downloader is not shipped).
