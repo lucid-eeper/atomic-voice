@@ -177,7 +177,7 @@ impl VoiceApp {
         let sid = self.reader_doc.tokens.get(self.reader_follower.cursor).map(|t| t.sentence_id);
         let playing = self.player.is_playing();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("PLAY BACK").monospace().strong().size(10.0).color(pal.muted));
+            section_title(ui, pal, "PLAY BACK");
             if playing {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let what = self.play_what.clone();

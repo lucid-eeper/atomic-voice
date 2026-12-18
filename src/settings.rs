@@ -139,7 +139,7 @@ pub enum VisualPanel {
     Wave,
     /// Level meters and the loudness readout.
     Meters,
-    /// EQ canvas, analyser and spectrogram.
+    /// EQ canvas and analyser.
     Eq,
     /// Gate / compressor threshold scope.
     Dynamics,
@@ -301,6 +301,10 @@ pub struct Settings {
     pub patch_inspector_h: f32,
     pub patch_presets_w: f32,
     pub studio_split_ratio: f32,
+    /// Height of the Audiobook waveform (drag the grip under it).
+    pub ab_wave_h: f32,
+    /// Height of the Booth frequency analyser (drag the grip above it).
+    pub booth_freq_h: f32,
 
     pub fx_on: bool,
     pub fx_preset: u32,
@@ -426,6 +430,8 @@ impl Settings {
             patch_inspector_h: 286.0,
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
+            ab_wave_h: 120.0,
+            booth_freq_h: 96.0,
             fx_on: r(&p.fx_on),
             fx_preset: 0,
             fx_pitch_st: p.fx_pitch_st.get(),

@@ -5,7 +5,7 @@
 //!   ACX -3 dB peak line and the -18..-23 dB RMS band.
 //! - Meters: digital peak meters with 1.5 s peak hold and 20 dB/s fall-back, and an
 //!   EBU R128 readout (momentary, short-term, integrated, LRA, true peak).
-//! - Chain: smooth analyser and EQ curve with a labelled grid, colour spectrogram,
+//! - Chain: smooth analyser and EQ curve with a labelled grid, colour analyser,
 //!   input/output transfer curve with gain-reduction meter, clean frequency strip.
 //!
 //! Every visual can follow the global style (Settings) or override it: hover the panel
@@ -298,9 +298,9 @@ impl VoiceApp {
     }
 
     /// Frequency activity strip.
-    pub(super) fn freq_strip(&mut self, ui: &mut egui::Ui, pal: Palette, tag: &str) {
+    pub(super) fn freq_strip(&mut self, ui: &mut egui::Ui, pal: Palette, tag: &str, height: f32) {
         let r = if self.is_real(VisualPanel::Freq) {
-            draw_freq_strip_real(ui, pal, &self.spec_post_db)
+            draw_freq_strip_real(ui, pal, &self.spec_post_db, height)
         } else {
             draw_freq_activity_strip(ui, pal, &self.spec_post_db)
         };
@@ -368,15 +368,15 @@ impl VoiceApp {
 
     /// IN / OUT peak meters, R128 readout and dynamics line (replaces the 4 meter cells).
     pub(super) fn real_meters_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32, running: bool, tag: &str) {
-        let h = 96.0;
+        let h = 118.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
         let rect = snap_rect(rect);
         let p = ui.painter().clone();
         p.rect_filled(rect, 0.0, pal.recessed);
         p.rect_stroke(rect, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
 
-        let lbl_w = 30.0;
-        let val_w = 44.0;
+        let lbl_w = 34.0;
+        let val_w = 50.0;
         let bar_l = rect.left() + 4.0 + lbl_w;
         let bar_r = rect.right() - 6.0 - val_w;
         let muted = self.s.muted;
@@ -385,9 +385,9 @@ impl VoiceApp {
             ("OUT", if muted { -90.0 } else { self.rv.ppm_out }, if muted { -90.0 } else { self.rv.hold_out }, muted),
         ];
         for (k, (lbl, v, hold, is_muted)) in rows.into_iter().enumerate() {
-            let y = rect.top() + 5.0 + k as f32 * 14.0;
-            p.text(Pos2::new(rect.left() + 6.0, y + 4.5), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(9.0), pal.muted);
-            let bar = Rect::from_min_max(Pos2::new(bar_l, y), Pos2::new(bar_r, y + 9.0));
+            let y = rect.top() + 7.0 + k as f32 * 16.0;
+            p.text(Pos2::new(rect.left() + 8.0, y + 5.0), egui::Align2::LEFT_CENTER, lbl, egui::FontId::monospace(10.0), pal.muted);
+            let bar = Rect::from_min_max(Pos2::new(bar_l, y), Pos2::new(bar_r, y + 10.0));
             paint_ppm_bar(&p, bar, pal, if running { v } else { -90.0 }, if running { hold } else { -90.0 });
             let txt = if is_muted {
                 "MUTED".to_string()
@@ -397,10 +397,10 @@ impl VoiceApp {
                 format!("{:+.1}", hold)
             };
             let col = if running && hold > -0.1 { meter_red(pal) } else { pal.ink };
-            p.text(Pos2::new(rect.right() - 6.0, y + 4.5), egui::Align2::RIGHT_CENTER, txt, egui::FontId::monospace(9.5), col);
+            p.text(Pos2::new(rect.right() - 8.0, y + 5.0), egui::Align2::RIGHT_CENTER, txt, egui::FontId::monospace(10.5), col);
         }
         // dB scale under the bars
-        let scale_y = rect.top() + 33.0;
+        let scale_y = rect.top() + 39.0;
         paint_meter_scale(&p, bar_l, bar_r, scale_y, pal, true);
 
         // EBU R128 readout
@@ -424,15 +424,15 @@ impl VoiceApp {
                 if l.true_peak_max > -1.0 { meter_red(pal) } else { pal.ink },
             ),
         ];
-        let cy0 = rect.top() + 46.0;
+        let cy0 = rect.top() + 56.0;
         let cell_w = (rect.width() - 8.0) / 5.0;
-        let readout = Rect::from_min_max(Pos2::new(rect.left() + 4.0, cy0), Pos2::new(rect.right() - 4.0, cy0 + 30.0));
+        let readout = Rect::from_min_max(Pos2::new(rect.left() + 4.0, cy0), Pos2::new(rect.right() - 4.0, cy0 + 36.0));
         for (i, (lbl, val, unit, col)) in cells.iter().enumerate() {
-            let cr = Rect::from_min_size(Pos2::new(readout.left() + i as f32 * cell_w, cy0), egui::vec2(cell_w - 3.0, 30.0));
+            let cr = Rect::from_min_size(Pos2::new(readout.left() + i as f32 * cell_w, cy0), egui::vec2(cell_w - 3.0, 36.0));
             p.rect_filled(cr, 0.0, pal.surface.linear_multiply(0.6));
-            p.text(Pos2::new(cr.left() + 4.0, cr.top() + 7.0), egui::Align2::LEFT_CENTER, *lbl, egui::FontId::monospace(8.5), pal.muted);
-            p.text(Pos2::new(cr.right() - 4.0, cr.top() + 7.0), egui::Align2::RIGHT_CENTER, *unit, egui::FontId::monospace(7.5), pal.muted);
-            paint_fitted_text(&p, Rect::from_min_max(Pos2::new(cr.left() + 2.0, cr.top() + 13.0), Pos2::new(cr.right() - 2.0, cr.bottom())), egui::Align2::CENTER_CENTER, val, 12.0, 8.0, *col);
+            p.text(Pos2::new(cr.left() + 5.0, cr.top() + 8.0), egui::Align2::LEFT_CENTER, *lbl, egui::FontId::monospace(9.5), pal.muted);
+            p.text(Pos2::new(cr.right() - 5.0, cr.top() + 8.0), egui::Align2::RIGHT_CENTER, *unit, egui::FontId::monospace(8.5), pal.muted);
+            paint_fitted_text(&p, Rect::from_min_max(Pos2::new(cr.left() + 2.0, cr.top() + 15.0), Pos2::new(cr.right() - 2.0, cr.bottom() - 1.0)), egui::Align2::CENTER_CENTER, val, 15.0, 9.0, *col);
         }
         let rresp = ui
             .interact(readout, ui.scope_id().with(("r128_reset", tag)), egui::Sense::click())
@@ -446,8 +446,8 @@ impl VoiceApp {
 
         // Dynamics line (what the Blueprint cells showed)
         let gate = if !self.s.gate_on { "GATE OFF" } else if self.gate_open { "GATE OPEN" } else { "GATE SHUT" };
-        let dyn_txt = format!("{gate}   COMP GR {:.1} dB   LIMIT {:.1} dB", self.comp_gr_db, self.lim_gr_db);
-        p.text(Pos2::new(rect.left() + 6.0, rect.bottom() - 9.0), egui::Align2::LEFT_CENTER, dyn_txt, egui::FontId::monospace(9.0), pal.muted);
+        let dyn_txt = format!("{gate}   COMP GR {:.1} dB   LIMIT {:.1} dB", no_neg_zero(self.comp_gr_db), no_neg_zero(self.lim_gr_db));
+        p.text(Pos2::new(rect.left() + 8.0, rect.bottom() - 12.0), egui::Align2::LEFT_CENTER, dyn_txt, egui::FontId::monospace(10.0), pal.muted);
 
         self.style_chip(ui, pal, rect, VisualPanel::Meters, tag);
     }
@@ -490,7 +490,7 @@ impl VoiceApp {
     // EQ canvas
     // -----------------------------------------------------------------------
 
-    /// Realistic EQ display: spectrogram, analyser, labelled grid, EQ curve and handles.
+    /// Realistic EQ display: analyser, labelled grid, EQ curve and handles.
     /// Same geometry as the Blueprint canvas, so all its interactions keep working.
     pub(super) fn eq_canvas_real(&self, ui: &egui::Ui, pal: Palette, rect: Rect, pad_left: f32, inner_w: f32, span_db: f32) {
         let p = ui.painter();
@@ -501,28 +501,6 @@ impl VoiceApp {
             rect.bottom() - 16.0 - norm * (rect.height() - 26.0)
         };
         let x_of = |f: f32| plot.left() + freq_to_norm_x(f) * inner_w;
-
-        // Spectrogram: frequency across, time down (newest at the top), perceptual colours.
-        if self.eq_show_waterfall && !self.spectrogram.is_empty() {
-            let rows = self.spectrogram.len();
-            let row_h = plot.height() / rows as f32;
-            let bin_w = inner_w / SPECTRUM_BINS as f32;
-            let mut mesh = Mesh::default();
-            mesh.reserve_triangles(rows * SPECTRUM_BINS * 2);
-            mesh.reserve_vertices(rows * SPECTRUM_BINS * 4);
-            for (r_idx, row) in self.spectrogram.iter().enumerate() {
-                let y0 = plot.top() + (rows - 1 - r_idx) as f32 * row_h;
-                for (b, &e) in row.iter().enumerate() {
-                    if e < 0.06 {
-                        continue;
-                    }
-                    let x0 = plot.left() + b as f32 * bin_w;
-                    let c = spectro_color(e, pal.dark);
-                    mesh.add_colored_rect(Rect::from_min_size(Pos2::new(x0, y0), egui::vec2(bin_w + 0.3, row_h + 0.3)), c);
-                }
-            }
-            p.add(egui::Shape::mesh(mesh));
-        }
 
         // Grid: every 1-2-5 frequency, labelled; EQ dB lines on the left axis.
         for &(f, major) in FREQ_GRID {
@@ -648,6 +626,12 @@ impl VoiceApp {
 // ---------------------------------------------------------------------------
 
 /// Linear amplitude (as DAWs draw waveforms); the ruler is labelled in dB.
+/// Rounds to one decimal and drops the minus sign from zero, so readouts never show "-0.0".
+fn no_neg_zero(v: f32) -> f32 {
+    let r = (v * 10.0).round() / 10.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 fn wave_norm(a: f32) -> f32 {
     a.abs().clamp(0.0, 1.0)
 }
@@ -677,7 +661,7 @@ fn meter_green(pal: Palette) -> Color32 {
 pub(super) fn draw_wave_real(p: &egui::Painter, rect: Rect, pal: Palette, blocks: &VecDeque<MeterBlock>, running: bool, muted: bool) {
     let rect = snap_rect(rect);
     p.rect_filled(rect, 0.0, pal.recessed);
-    let ruler_w = if rect.width() > 260.0 { 34.0 } else { 26.0 };
+    let ruler_w = if rect.width() > 260.0 { 38.0 } else { 28.0 };
     let plot = Rect::from_min_max(Pos2::new(rect.left() + ruler_w, rect.top() + 3.0), Pos2::new(rect.right() - 3.0, rect.bottom() - 3.0));
     if plot.width() < 8.0 || plot.height() < 8.0 {
         return;
@@ -703,13 +687,16 @@ pub(super) fn draw_wave_real(p: &egui::Painter, rect: Rect, pal: Palette, blocks
     }
     p.line_segment([Pos2::new(plot.left(), cy), Pos2::new(plot.right(), cy)], Stroke::new(1.0, pal.border.linear_multiply(0.6)));
 
-    // dB ruler: labels from 0 down, skipping any that would overlap.
-    let font = egui::FontId::monospace(8.0);
+    // dB ruler, mirrored on both halves, skipping labels that would overlap.
+    let font = egui::FontId::monospace(if rect.height() >= 110.0 { 9.5 } else { 8.5 });
+    let gap = if rect.height() >= 110.0 { 12.0 } else { 10.0 };
     let mut last_y = f32::NEG_INFINITY;
     for (db, lbl) in [(0.0f32, "0"), (-3.0, "-3"), (-6.0, "-6"), (-12.0, "-12"), (-18.0, "-18"), (-24.0, "-24")] {
         let y = y_up(db);
-        if y - last_y >= 9.0 && cy - y >= 9.0 {
-            p.text(Pos2::new(rect.left() + ruler_w - 4.0, y.max(rect.top() + 6.0)), egui::Align2::RIGHT_CENTER, lbl, font.clone(), if db == -3.0 { pal.accent } else { pal.muted });
+        if y - last_y >= gap && cy - y >= gap {
+            let col = if db == -3.0 { pal.accent } else { pal.muted };
+            p.text(Pos2::new(rect.left() + ruler_w - 4.0, y.max(rect.top() + 6.0)), egui::Align2::RIGHT_CENTER, lbl, font.clone(), col);
+            p.text(Pos2::new(rect.left() + ruler_w - 4.0, y_dn(db).min(rect.bottom() - 6.0)), egui::Align2::RIGHT_CENTER, lbl, font.clone(), col);
             last_y = y;
         }
         p.line_segment([Pos2::new(plot.left() - 3.0, y), Pos2::new(plot.left(), y)], Stroke::new(1.0, pal.muted));
@@ -798,12 +785,12 @@ fn paint_ppm_bar(p: &egui::Painter, bar: Rect, pal: Palette, v: f32, hold: f32) 
 }
 
 fn paint_meter_scale(p: &egui::Painter, l: f32, r: f32, y: f32, pal: Palette, labels: bool) {
-    let font = egui::FontId::monospace(7.5);
+    let font = egui::FontId::monospace(8.5);
     let mut last_x = f32::NEG_INFINITY;
     for db in [-60.0f32, -48.0, -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0] {
         let x = meter_x(db, l, r).round() + 0.5;
         p.line_segment([Pos2::new(x, y - 3.0), Pos2::new(x, y)], Stroke::new(1.0, pal.muted));
-        if labels && x - last_x >= 18.0 {
+        if labels && x - last_x >= 22.0 {
             p.text(Pos2::new(x, y + 1.0), egui::Align2::CENTER_TOP, format!("{}", db as i32), font.clone(), pal.muted);
             last_x = x;
         }
@@ -837,9 +824,9 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
     let rect = snap_rect(raw);
     let lo = if t.is_gate { -80.0f32 } else { -60.0 };
     let hi = 0.0f32;
-    let axis_w = 30.0;
-    let side = (t.height - 20.0).min((w - axis_w - 150.0).max(80.0)).max(40.0);
-    let plot = Rect::from_min_size(Pos2::new(rect.left() + axis_w, rect.top() + 6.0), egui::vec2(side, side));
+    let axis_w = 36.0;
+    let side = (t.height - 30.0).min((w - axis_w - 220.0).max(80.0)).max(40.0);
+    let plot = Rect::from_min_size(Pos2::new(rect.left() + axis_w, rect.top() + 10.0), egui::vec2(side, side));
     let to_x = |db: f32| plot.left() + ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.width();
     let to_y = |db: f32| plot.bottom() - ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.height();
 
@@ -864,7 +851,7 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
     let p = ui.painter();
     p.rect_filled(rect, 0.0, pal.recessed);
     p.rect_filled(plot, 0.0, pal.surface.linear_multiply(0.35));
-    let font = egui::FontId::monospace(8.0);
+    let font = egui::FontId::monospace(9.5);
     let mut db = lo;
     while db <= hi + 0.1 {
         let major = (db as i32) % 20 == 0;
@@ -912,7 +899,7 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
 
     // Gain-reduction meter
     let gr_span = if t.is_gate { 60.0 } else { 24.0 };
-    let gm = Rect::from_min_size(Pos2::new(plot.right() + 14.0, plot.top()), egui::vec2(12.0, plot.height()));
+    let gm = Rect::from_min_size(Pos2::new(plot.right() + 14.0, plot.top()), egui::vec2(16.0, plot.height()));
     p.rect_filled(gm, 0.0, pal.border.linear_multiply(0.28));
     let gr = (-t.gr_db).clamp(0.0, gr_span);
     if gr > 0.05 {
@@ -922,12 +909,12 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
     for &s in steps {
         let y = gm.top() + gm.height() * s / gr_span;
         p.line_segment([Pos2::new(gm.right(), y), Pos2::new(gm.right() + 3.0, y)], Stroke::new(1.0, pal.muted));
-        p.text(Pos2::new(gm.right() + 5.0, y), egui::Align2::LEFT_CENTER, format!("-{}", s as i32), font.clone(), pal.muted);
+        p.text(Pos2::new(gm.right() + 5.0, y), egui::Align2::LEFT_CENTER, if s == 0.0 { "0".to_string() } else { format!("-{}", s as i32) }, font.clone(), pal.muted);
     }
     p.text(Pos2::new(gm.center().x, gm.bottom() + 2.0), egui::Align2::CENTER_TOP, "GR", font.clone(), pal.muted);
 
     // Readouts
-    let tx0 = gm.right() + 34.0;
+    let tx0 = gm.right() + 40.0;
     if rect.right() - tx0 > 70.0 {
         let lines = [
             (format!("THRESH {:.0} dB", thr), th_col),
@@ -937,15 +924,15 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
             ),
             (if t.is_gate { String::new() } else { format!("MAKEUP {:+.1} dB", t.makeup_db) }, pal.ink),
             (if t.in_db > -90.0 { format!("IN {:.1} dB", t.in_db) } else { "IN -inf".into() }, pal.ok),
-            (format!("GR {:.1} dB", -gr), if gr > 0.5 { meter_red(pal) } else { pal.muted }),
+            (format!("GR {:.1} dB", no_neg_zero(-gr)), if gr > 0.5 { meter_red(pal) } else { pal.muted }),
         ];
         let mut y = plot.top() + 6.0;
         for (s, c) in lines {
             if s.is_empty() {
                 continue;
             }
-            p.text(Pos2::new(tx0, y), egui::Align2::LEFT_CENTER, s, egui::FontId::monospace(10.0), c);
-            y += 16.0;
+            p.text(Pos2::new(tx0, y), egui::Align2::LEFT_CENTER, s, egui::FontId::monospace(12.5), c);
+            y += 22.0;
         }
     }
     p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
@@ -956,22 +943,37 @@ pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpe
 // Frequency strip
 // ---------------------------------------------------------------------------
 
-/// Compact smooth spectrum with a labelled log-frequency axis (same size as Blueprint's).
-pub(super) fn draw_freq_strip_real(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) -> Rect {
+/// Smooth spectrum with a labelled log-frequency axis; a dB ruler appears once it is tall enough.
+pub(super) fn draw_freq_strip_real(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS], height: f32) -> Rect {
     let w = ui.available_width().max(180.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::hover());
+    let h = height.max(32.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let rect = snap_rect(rect);
     let p = ui.painter();
     p.rect_filled(rect, 0.0, pal.recessed);
-    let plot = Rect::from_min_max(Pos2::new(rect.left() + 8.0, rect.top() + 2.0), Pos2::new(rect.right() - 8.0, rect.top() + 19.0));
+    let tall = h >= 64.0;
+    let ruler_w = if tall { 34.0 } else { 8.0 };
+    let label_h = if tall { 16.0 } else { 13.0 };
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + ruler_w, rect.top() + if tall { 8.0 } else { 2.0 }),
+        Pos2::new(rect.right() - 8.0, rect.bottom() - label_h),
+    );
     let x_of = |f: f32| plot.left() + freq_to_norm_x(f) * plot.width();
     for &(f, major) in FREQ_GRID {
-        if major {
+        if major || tall {
             let x = x_of(f).round() + 0.5;
-            p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, pal.border.linear_multiply(0.3)));
+            p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, pal.border.linear_multiply(if major { 0.4 } else { 0.15 })));
+        }
+    }
+    let y_of = |db: f32| plot.bottom() - ((db + 64.0) / 56.0).clamp(0.0, 1.0) * plot.height();
+    if tall {
+        for db in [-60.0f32, -48.0, -36.0, -24.0, -12.0] {
+            let y = y_of(db).round() + 0.5;
+            p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, pal.border.linear_multiply(0.18)));
+            p.text(Pos2::new(plot.left() - 5.0, y), egui::Align2::RIGHT_CENTER, format!("{}", db as i32), egui::FontId::monospace(9.5), pal.muted);
         }
     }
     let v = smooth_bins(spec_db);
-    let y_of = |db: f32| plot.bottom() - ((db + 64.0) / 56.0).clamp(0.0, 1.0) * plot.height();
     let mut pts = Vec::with_capacity(SPECTRUM_BINS);
     let (mut best_i, mut best_db) = (0usize, -120.0f32);
     for (b, &db) in v.iter().enumerate() {
@@ -981,19 +983,20 @@ pub(super) fn draw_freq_strip_real(ui: &mut egui::Ui, pal: Palette, spec_db: &[f
             best_i = b;
         }
     }
-    fill_under(p, &pts, plot.bottom(), pal.ok.linear_multiply(0.22));
-    p.add(egui::Shape::line(pts, Stroke::new(1.2, pal.ok)));
+    fill_under(p, &pts, plot.bottom(), pal.ok.linear_multiply(if tall { 0.3 } else { 0.22 }));
+    p.add(egui::Shape::line(pts, Stroke::new(if tall { 1.6 } else { 1.2 }, pal.ok)));
     p.line_segment([Pos2::new(plot.left(), plot.bottom() + 0.5), Pos2::new(plot.right(), plot.bottom() + 0.5)], Stroke::new(1.0, pal.border.linear_multiply(0.6)));
+    let lbl_font = egui::FontId::monospace(if tall { 9.5 } else { 8.5 });
     for &(f, lbl) in FREQ_LABELS {
-        p.text(Pos2::new(x_of(f), plot.bottom() + 1.5), egui::Align2::CENTER_TOP, lbl, egui::FontId::monospace(8.0), pal.muted);
+        p.text(Pos2::new(x_of(f), plot.bottom() + 2.0), egui::Align2::CENTER_TOP, lbl, lbl_font.clone(), pal.muted);
     }
     if best_db > -54.0 {
         let hz = 20.0 * (20_000.0 / 20.0f32).powf((best_i as f32 + 0.5) / SPECTRUM_BINS as f32);
         let x = plot.left() + (best_i as f32 + 0.5) / SPECTRUM_BINS as f32 * plot.width();
         p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, pal.accent.linear_multiply(0.7)));
         let txt = if hz >= 1000.0 { format!("PEAK {:.1} kHz", hz / 1000.0) } else { format!("PEAK {hz:.0} Hz") };
-        let g = p.layout_no_wrap(txt, egui::FontId::monospace(8.5), pal.accent);
-        let pos = Pos2::new(rect.right() - 6.0 - g.size().x, rect.top() + 2.0);
+        let g = p.layout_no_wrap(txt, egui::FontId::monospace(if tall { 10.5 } else { 8.5 }), pal.accent);
+        let pos = Pos2::new(rect.right() - 8.0 - g.size().x, rect.top() + if tall { 6.0 } else { 2.0 });
         p.rect_filled(Rect::from_min_size(pos - egui::vec2(3.0, 0.0), g.size() + egui::vec2(6.0, 0.0)), 0.0, pal.recessed);
         p.galley(pos, g, pal.accent);
     }
@@ -1076,30 +1079,6 @@ fn band_color(i: usize, dark: bool) -> Color32 {
         Color32::from_rgb(220, 90, 150),
     ];
     if dark { DARK[i % 6] } else { LIGHT[i % 6] }
-}
-
-/// Perceptual colour scale (dark violet, magenta, orange, pale yellow) with transparency
-/// at low levels so the grid and curves stay readable on both themes.
-fn spectro_color(v: f32, dark: bool) -> Color32 {
-    const STOPS: [(f32, [u8; 3]); 5] = [
-        (0.0, [20, 12, 60]),
-        (0.3, [110, 30, 130]),
-        (0.55, [200, 60, 100]),
-        (0.8, [250, 140, 50]),
-        (1.0, [252, 240, 160]),
-    ];
-    let v = v.clamp(0.0, 1.0);
-    let mut c = STOPS[STOPS.len() - 1].1;
-    for w in STOPS.windows(2) {
-        if v <= w[1].0 {
-            let t = (v - w[0].0) / (w[1].0 - w[0].0);
-            let l = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-            c = [l(w[0].1[0], w[1].1[0]), l(w[0].1[1], w[1].1[1]), l(w[0].1[2], w[1].1[2])];
-            break;
-        }
-    }
-    let a = ((v - 0.04) * if dark { 0.75 } else { 0.65 }).clamp(0.0, 0.6);
-    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a * 255.0) as u8)
 }
 
 // ---------------------------------------------------------------------------
