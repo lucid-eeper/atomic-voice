@@ -229,11 +229,9 @@ pub struct VoiceApp {
     /// Realistic visual style: peak/RMS waveform, peak meters, R128 loudness.
     rv: real::RealState,
 
-    // Live 48-band voice spectrum + scrolling waterfall
+    // Live 48-band voice spectrum
     spec_pre_db: [f32; SPECTRUM_BINS],
     spec_post_db: [f32; SPECTRUM_BINS],
-    spectrogram: VecDeque<[f32; SPECTRUM_BINS]>,
-    eq_show_waterfall: bool,
     snap_grid: bool,
 
     // Studio takes & ACX mastering
@@ -263,7 +261,7 @@ pub struct VoiceApp {
     models: crate::models::ModelManager,
     model_pending_use: Option<&'static str>,
     model_msg: Option<(String, bool)>,
-    /// The ☰ menu is waiting for the next key press to become the mute shortcut.
+    /// Settings is waiting for the next key press to become the mute shortcut.
     capturing_mute_key: bool,
     /// A monitor device that failed while in use: skipped (so a backup is used) until it
     /// leaves the device list or 30 s pass.
@@ -448,8 +446,6 @@ impl VoiceApp {
             rv: real::RealState::default(),
             spec_pre_db: [-72.0; SPECTRUM_BINS],
             spec_post_db: [-72.0; SPECTRUM_BINS],
-            spectrogram: VecDeque::from(vec![[0.0; SPECTRUM_BINS]; 36]),
-            eq_show_waterfall: true,
             snap_grid: false,
             session_takes: Vec::new(),
             selected_take: None,
@@ -1275,7 +1271,7 @@ impl VoiceApp {
                 }
             }
         }
-        settings_row(ui, pal, row_w, "Check for updates automatically", "Looks for a new version when the app opens and offers to install it. You can always check from the menu.", |ui| {
+        settings_row(ui, pal, row_w, "Check for updates automatically", "Looks for a new version when the app opens and offers to install it. You can always check at the top of this page.", |ui| {
             ink_switch(ui, pal, &mut self.s.auto_check_updates);
         });
     }
@@ -2341,6 +2337,11 @@ fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) ->
     ink_toggle_w(ui, pal, label, value, w, 26.0)
 }
 
+/// One heading style for every panel section, so sections read the same on every tab.
+fn section_title(ui: &mut egui::Ui, pal: Palette, text: &str) {
+    ui.label(RichText::new(text).monospace().strong().size(11.5).color(pal.ink));
+}
+
 /// A small label painted at the vertical centre of a row of the given height, so it lines up with buttons.
 fn row_label(ui: &mut egui::Ui, text: &str, col: Color32, h: f32) {
     let w = measure_mono_text_w(ui, text, 10.5);
@@ -2555,10 +2556,34 @@ fn splitter_h(ui: &mut egui::Ui, pal: Palette, width: f32) -> f32 {
     let p = ui.painter();
     let col = if hot { pal.accent } else { pal.border.linear_multiply(0.8) };
     p.line_segment([Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)], Stroke::new(1.0, col));
-    for i in -2..=2 {
-        p.circle_filled(Pos2::new(rect.center().x + i as f32 * 8.0, rect.center().y), 1.4, col);
+    // A visible pill so the panel reads as resizable.
+    p.rect_filled(Rect::from_center_size(rect.center(), egui::vec2(44.0, 4.0)), 2.0, if hot { pal.accent } else { pal.border });
+    let dy = if resp.dragged() { resp.drag_delta().y } else { 0.0 };
+    let _ = resp.on_hover_text("Drag to resize the panel");
+    dy
+}
+
+/// A grip under (or above, with `invert`) a graph: drag to change `h`, double-click to reset it.
+fn graph_resize_grip(ui: &mut egui::Ui, pal: Palette, h: &mut f32, min: f32, max: f32, default: f32, invert: bool) {
+    let w = ui.available_width();
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, 10.0), egui::Sense::click_and_drag());
+    let rect = snap_rect(raw_rect);
+    let hot = resp.hovered() || resp.dragged();
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
-    if resp.dragged() { resp.drag_delta().y } else { 0.0 }
+    let col = if hot { pal.accent } else { pal.border };
+    let p = ui.painter();
+    let c = rect.center();
+    p.rect_filled(Rect::from_center_size(c, egui::vec2(44.0, 4.0)), 2.0, col);
+    if resp.dragged() {
+        let dy = resp.drag_delta().y;
+        *h = (*h + if invert { -dy } else { dy }).clamp(min, max);
+    }
+    if resp.double_clicked() {
+        *h = default;
+    }
+    let _ = resp.on_hover_text("Drag to resize · double-click to reset");
 }
 
 fn splitter_v(ui: &mut egui::Ui, pal: Palette, height: f32) -> f32 {
@@ -3175,7 +3200,7 @@ impl VoiceApp {
         }
 
         // Pull telemetry on every frame, but advance decay/scroll visuals at fixed 30 Hz wall-clock rate
-        // so rapid mouse movement never accelerates meters, waves, or spectrograms.
+        // so rapid mouse movement never accelerates meters, waves, or spectra.
         const VISUAL_STEP: f32 = 1.0 / 30.0;
         let live_stats = match &self.state {
             EngineState::Running { stats, .. } => Some(stats.clone()),
@@ -3246,7 +3271,6 @@ impl VoiceApp {
                 let lm_gr = stats.limiter_gr_db.get();
                 self.lim_gr_db += (lm_gr - self.lim_gr_db) * 0.35;
 
-                let mut row = [0.0f32; SPECTRUM_BINS];
                 for b in 0..SPECTRUM_BINS {
                     let pre_db = lin_to_db(self.pending_spec_pre[b]).clamp(-72.0, 6.0);
                     let post_db = lin_to_db(self.pending_spec_post[b]).clamp(-72.0, 6.0);
@@ -3262,13 +3286,7 @@ impl VoiceApp {
                     } else {
                         (self.spec_post_db[b] - 2.2).max(post_db).max(-72.0)
                     };
-                    row[b] = ((self.spec_post_db[b] + 66.0) / 56.0).clamp(0.0, 1.0);
                 }
-                if self.spectrogram.len() >= 36 {
-                    self.spectrogram.pop_front();
-                }
-                self.spectrogram.push_back(row);
-
                 let in_norm = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
                 let out_norm = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
                 if self.wave_history.len() >= 140 {
@@ -3493,7 +3511,7 @@ impl VoiceApp {
                     }
 
                     // Update button only while there is something to act on; the version and
-                    // "check for updates" live in the menu.
+                    // "check for updates" live at the top of Settings.
                     ui.add_space(6.0);
                     match self.updater.state() {
                         crate::updater::UpdateState::Available(m) => {
@@ -5068,7 +5086,7 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 ink_scrub_bar(ui, pal, "CUTOFF FREQ", &mut self.s.lowcut_hz, 40.0..=200.0, 80.0, " Hz", self.s.lowcut_on, avail_w * 0.78);
                 ui.add_space(6.0);
-                ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in EQ spectrogram).").monospace().size(11.0).color(pal.muted));
+                ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in the EQ analyser).").monospace().size(11.0).color(pal.muted));
             }
             BlueprintKind::Denoise => {
                 ui.horizontal(|ui| {
@@ -5185,9 +5203,14 @@ impl VoiceApp {
                     });
                 });
                 ui.add_space(4.0);
-                self.dynamics_scope(ui, pal, true, (eq_avail_h - 68.0).max(112.0));
-                ui.add_space(4.0);
-                self.freq_strip(ui, pal, "gate_freq");
+                // Realistic: the transfer graph already shows level, so it takes the strip's room too.
+                if self.is_real(crate::settings::VisualPanel::Dynamics) {
+                    self.dynamics_scope(ui, pal, true, (eq_avail_h - 32.0).max(140.0));
+                } else {
+                    self.dynamics_scope(ui, pal, true, (eq_avail_h - 68.0).max(112.0));
+                    ui.add_space(4.0);
+                    self.freq_strip(ui, pal, "gate_freq", 32.0);
+                }
                 ui.add_space(5.0);
                 let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
                 ui.horizontal(|ui| {
@@ -5213,7 +5236,6 @@ impl VoiceApp {
                     ink_scrub_bar_fmt(ui, pal, "LPF", &mut self.s.highcut_hz, 2_000.0..=20_000.0, 16_000.0, self.s.highcut_on, 118.0, |v| {
                         format!("{:.1}k", v / 1000.0)
                     });
-                    ink_toggle_w(ui, pal, "WATERFALL", &mut self.eq_show_waterfall, 82.0, 22.0);
                     let scale_lbl = if self.eq_scale_18db { "±18dB" } else { "±12dB" };
                     if ink_button_w(ui, pal, scale_lbl, self.eq_scale_18db, true, 50.0, 22.0) {
                         self.eq_scale_18db = !self.eq_scale_18db;
@@ -5306,7 +5328,8 @@ impl VoiceApp {
                     ink_toggle(ui, pal, "ACTIVE", &mut self.s.deesser_on);
                 });
                 ui.add_space(6.0);
-                self.freq_strip(ui, pal, "deess_freq");
+                let deess_h = if self.is_real(crate::settings::VisualPanel::Freq) { (eq_avail_h - 40.0).max(80.0) } else { 32.0 };
+                self.freq_strip(ui, pal, "deess_freq", deess_h);
                 ui.add_space(6.0);
                 let col_w = ((avail_w - 10.0) * 0.5).max(160.0);
                 ui.horizontal(|ui| {
@@ -5338,9 +5361,13 @@ impl VoiceApp {
                     });
                 });
                 ui.add_space(4.0);
-                self.dynamics_scope(ui, pal, false, (eq_avail_h - 98.0).max(88.0));
-                ui.add_space(4.0);
-                self.freq_strip(ui, pal, "comp_freq");
+                if self.is_real(crate::settings::VisualPanel::Dynamics) {
+                    self.dynamics_scope(ui, pal, false, (eq_avail_h - 62.0).max(130.0));
+                } else {
+                    self.dynamics_scope(ui, pal, false, (eq_avail_h - 98.0).max(88.0));
+                    ui.add_space(4.0);
+                    self.freq_strip(ui, pal, "comp_freq", 32.0);
+                }
                 ui.add_space(5.0);
                 let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
                 let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
@@ -5743,33 +5770,7 @@ impl VoiceApp {
             return;
         }
 
-        // Layer 1: Scrolling Halftone Waterfall Spectrogram
-        if self.eq_show_waterfall && !self.spectrogram.is_empty() {
-            let rows = self.spectrogram.len();
-            let row_h = (rect.height() - 18.0) / rows as f32;
-            let bin_w = inner_w / SPECTRUM_BINS as f32;
-            for (r_idx, row) in self.spectrogram.iter().enumerate() {
-                let y = rect.top() + 4.0 + (rows - 1 - r_idx) as f32 * row_h + row_h * 0.5;
-                let age_fade = (0.28 + 0.72 * (r_idx as f32 / rows as f32)).clamp(0.2, 1.0);
-                for b in 0..SPECTRUM_BINS {
-                    let e = row[b];
-                    if e > 0.09 {
-                        let x = rect.left() + pad_left + (b as f32 + 0.5) * bin_w;
-                        let rad = (0.7 + e * 2.1).min(bin_w * 0.44);
-                        let col = if e > 0.72 {
-                            pal.accent.linear_multiply(0.38 * age_fade)
-                        } else if e > 0.42 {
-                            pal.ok.linear_multiply(0.30 * age_fade)
-                        } else {
-                            pal.ink.linear_multiply(0.16 * age_fade)
-                        };
-                        p.circle_filled(Pos2::new(x, y), rad, col);
-                    }
-                }
-            }
-        }
-
-        // Layer 2: Live Pre-EQ vs Post-EQ Voice Spectrum & Delta Shading
+        // Live Pre-EQ vs Post-EQ Voice Spectrum: Live Pre-EQ vs Post-EQ Voice Spectrum & Delta Shading
         let bin_w = inner_w / SPECTRUM_BINS as f32;
         let base_y = rect.bottom() - 16.0;
         let mut pre_pts = Vec::with_capacity(SPECTRUM_BINS);
@@ -6012,7 +6013,7 @@ impl VoiceApp {
                 self.confirm_delete_preset = None;
             }
         }
-        ui.label(RichText::new("CHAIN PRESETS").monospace().strong().size(10.5).color(pal.muted));
+        section_title(ui, pal, "CHAIN PRESETS");
         ui.add_space(3.0);
 
         if let Some((old_name, mut draft)) = self.renaming_preset.take() {
@@ -6223,7 +6224,7 @@ impl VoiceApp {
                                         ink_frame(pal, pal.surface).show(ui, |ui| {
                                             ui.set_width(chap_w - 14.0);
                                             ui.set_min_height(total_h - 42.0);
-                                            ui.label(RichText::new("CHAPTERS").monospace().strong().size(10.0).color(pal.muted));
+                                            section_title(ui, pal, "CHAPTERS");
                                             ui.add_space(4.0);
                                             egui::ScrollArea::vertical().max_height((total_h - 76.0).max(120.0)).show(ui, |ui| {
                                                 if self.reader_doc.chapters.is_empty() {
@@ -6312,7 +6313,7 @@ impl VoiceApp {
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("AUDIOBOOK // ACX").monospace().strong().size(11.0).color(pal.ink));
+                        section_title(ui, pal, "AUDIOBOOK // ACX");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format!("{} CH", self.reader_doc.chapters.len()))
@@ -6338,10 +6339,12 @@ impl VoiceApp {
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
                     let w = inner_w;
-                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(w, 64.0), egui::Sense::hover());
+                    let wave_h = self.s.ab_wave_h.clamp(64.0, 420.0);
+                    let (w_rect, _) = ui.allocate_exact_size(egui::vec2(w, wave_h), egui::Sense::hover());
                     self.live_wave(ui, w_rect, pal, running, "ab_wave");
+                    graph_resize_grip(ui, pal, &mut self.s.ab_wave_h, 64.0, 420.0, 120.0, false);
 
-                    ui.add_space(6.0);
+                    ui.add_space(2.0);
                     self.transport_ui(ui, pal, w, "RECORD", true);
 
                     ui.add_space(5.0);
@@ -6457,7 +6460,7 @@ impl VoiceApp {
                             ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(10.5).color(pal.ok));
                         }
                     } else {
-                        ui.label(RichText::new("ACX COMPLIANCE").monospace().strong());
+                        section_title(ui, pal, "ACX COMPLIANCE");
                         ui.label(RichText::new("Record a take to inspect RMS, Peak, Noise Floor & master for ACX.").size(11.0).color(pal.muted));
                     }
                 });
@@ -6475,7 +6478,7 @@ impl VoiceApp {
                         ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("SESSION TAKES").monospace().strong().size(10.0).color(pal.muted));
+                    section_title(ui, pal, "SESSION TAKES");
                     self.session_takes_list_ui(ui, pal, inner_w, 88.0, true);
                 });
             });
@@ -6490,6 +6493,7 @@ impl VoiceApp {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().item_spacing.y = 4.0;
             ink_toggle_w(ui, pal, "CHAPTERS", &mut self.book_show_chapters, 78.0, 22.0);
+            ui.add_space(8.0);
             ui.label(RichText::new("SAMPLE SCRIPTS:").monospace().size(11.0).color(pal.muted));
             for &(short_lbl, title, body) in reader::EXAMPLES {
                 let active = self.reader_doc.title == title;
@@ -7006,7 +7010,10 @@ impl VoiceApp {
                         ui.add_space(6.0);
 
                         let inner_h = (total_h - 58.0).max(240.0);
-                        let strip_h = 84.0;
+                        // The analyser under the waveform: Realistic is resizable, Blueprint is a fixed strip.
+                        let real_freq = self.is_real(crate::settings::VisualPanel::Freq);
+                        let freq_h = if real_freq { self.s.booth_freq_h.clamp(48.0, (inner_h * 0.6).max(60.0)) } else { 32.0 };
+                        let strip_h = freq_h + if real_freq { 12.0 } else { 0.0 };
                         if self.booth_show_lyrics {
                             let pad_h = (inner_h * 0.54).max(120.0);
                             let wave_h = (inner_h - pad_h - strip_h - 14.0).max(80.0);
@@ -7033,8 +7040,15 @@ impl VoiceApp {
                             self.live_wave(ui, w_rect, pal, running, "booth_wave");
                             self.booth_wave_hint(ui.painter(), w_rect, pal, running);
                         }
-                        ui.add_space(6.0);
-                        self.freq_strip(ui, pal, "booth_freq");
+                        if real_freq {
+                            ui.add_space(1.0);
+                            let max_f = (inner_h * 0.6).max(60.0);
+                            graph_resize_grip(ui, pal, &mut self.s.booth_freq_h, 48.0, max_f, 96.0, true);
+                            ui.add_space(1.0);
+                        } else {
+                            ui.add_space(6.0);
+                        }
+                        self.freq_strip(ui, pal, "booth_freq", freq_h);
                     });
                 },
             );
@@ -7057,7 +7071,7 @@ impl VoiceApp {
                         ui.set_width(inner_w);
                         ui.set_max_width(inner_w);
                         let w = inner_w;
-                        ui.label(RichText::new("VOCAL TRANSPORT").monospace().strong().size(10.5).color(pal.muted));
+                        section_title(ui, pal, "VOCAL TRANSPORT");
                         ui.add_space(6.0);
 
                         self.transport_ui(ui, pal, w, "RECORD TAKE", false);
@@ -7119,7 +7133,7 @@ impl VoiceApp {
                             ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
                         });
                         ui.add_space(6.0);
-                        ui.label(RichText::new("SESSION TAKES").monospace().strong().size(10.0).color(pal.muted));
+                        section_title(ui, pal, "SESSION TAKES");
                         self.session_takes_list_ui(ui, pal, inner_w, (total_h - 270.0).max(110.0), false);
                     });
                 },
