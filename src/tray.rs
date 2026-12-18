@@ -900,7 +900,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                 let muted = st.params.muted.load(Ordering::Relaxed);
                 let mon = st.params.monitor_on.load(Ordering::Relaxed);
                 let mute_s = wide_z(if muted { "Unmute Mic" } else { "Mute Mic" });
-                let hear_s = wide_z(if mon { "Hear (Monitor): ON" } else { "Hear (Monitor): OFF" });
+                let hear_s = wide_z(if mon { "Monitor: ON" } else { "Monitor: OFF" });
                 let upd_s = wide_z("Check for Updates");
                 let quit_s = wide_z("Quit Atomic Voice");
 

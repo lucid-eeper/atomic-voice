@@ -1049,7 +1049,7 @@ impl VoiceApp {
                             if self.s.muted {
                                 ui.label(RichText::new("Your mic is muted. Press MUTE in the top bar to unmute.").monospace().size(11.0).color(pal.amber));
                             }
-                            body(ui, "To hear yourself, wear headphones and turn on HEAR in the top bar.");
+                            body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar.");
                         }
                     }
                 }
@@ -3589,7 +3589,7 @@ impl VoiceApp {
                     }
 
                     ink_toggle_w(ui, pal, "MUTE", &mut self.s.muted, 60.0, 24.0);
-                    if ink_toggle_w(ui, pal, "HEAR", &mut self.s.monitor_on, 60.0, 24.0)
+                    if ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 84.0, 24.0)
                         && self.s.monitor_on
                         && self.active_monitor().is_empty()
                     {
@@ -5559,7 +5559,7 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
                     ui.add_space(12.0);
-                    ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 22.0);
+                    ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 86.0, 20.0);
                     combo(ui, "p_mon", "", &mut self.s.monitor_device, &outputs, true);
                 });
                 self.monitor_backups_ui(ui, pal, &outputs);
