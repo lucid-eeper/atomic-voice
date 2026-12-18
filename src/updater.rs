@@ -111,6 +111,12 @@ impl Updater {
     }
 }
 
+impl Default for Updater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
     let trimmed = s.trim().trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next()?;
@@ -129,62 +135,42 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
 }
 
 pub fn parse_manifest(json: &str) -> Result<ReleaseManifest, String> {
-    let version = extract_json_str(json, "version")
-        .ok_or_else(|| "Manifest missing version".to_string())?;
-    let sha256 = extract_json_str(json, "sha256")
-        .ok_or_else(|| "Manifest missing sha256".to_string())?
-        .to_ascii_lowercase();
-    let url = extract_json_str(json, "url")
+    #[derive(serde::Deserialize)]
+    struct Raw {
+        version: String,
+        sha256: String,
+        #[serde(default)]
+        size: u64,
+        url: Option<String>,
+        #[serde(default)]
+        notes: String,
+    }
+    let raw: Raw = serde_json::from_str(json).map_err(|e| format!("Bad update manifest: {e}"))?;
+    let sha256 = raw.sha256.trim().to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Update manifest has an invalid SHA-256".into());
+    }
+    let url = raw
+        .url
+        .filter(|u| !u.trim().is_empty())
         .unwrap_or_else(|| format!("{UPDATE_BASE_URL}/download/AtomicVoiceSetup.exe"));
-    let notes = extract_json_str(json, "notes").unwrap_or_default();
-    let size = extract_json_u64(json, "size").unwrap_or(0);
+    // The installer is run with the user's rights, so only ever fetch it from our own site
+    // over HTTPS, whatever the manifest says.
+    if !is_trusted_download_url(&url) {
+        return Err(format!("Update manifest points outside {UPDATE_BASE_URL}"));
+    }
     Ok(ReleaseManifest {
-        version,
+        version: raw.version,
         sha256,
-        size,
+        size: raw.size,
         url,
-        notes,
+        notes: raw.notes,
     })
 }
 
-fn extract_json_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let after_key = &json[pos + needle.len()..];
-    let colon = after_key.find(':')?;
-    let rest = after_key[colon + 1..].trim_start();
-    if !rest.starts_with('"') {
-        return None;
-    }
-    let mut out = String::new();
-    let mut chars = rest[1..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => {}
-                Some('t') => out.push('\t'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some('/') => out.push('/'),
-                Some(other) => out.push(other),
-                None => return None,
-            },
-            other => out.push(other),
-        }
-    }
-    None
-}
-
-fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let after_key = &json[pos + needle.len()..];
-    let colon = after_key.find(':')?;
-    let rest = after_key[colon + 1..].trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u64>().ok()
+fn is_trusted_download_url(url: &str) -> bool {
+    url.strip_prefix(UPDATE_BASE_URL)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn hidden_cmd(exe: &str) -> Command {
@@ -311,16 +297,34 @@ mod tests {
     fn parse_manifest_extracts_all_fields() {
         let raw = r#"{
   "version": "0.2.1",
-  "sha256": "ABCDEF0123456789",
+  "sha256": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
   "size": 31457280,
+  "chunks": ["v0.2.1-part00"],
   "url": "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-  "notes": "Bug fixes & \"faster\" RVC"
+  "notes": "Bug fixes & \"faster\" RVC, it's \"version\" 2"
 }"#;
         let m = parse_manifest(raw).unwrap();
         assert_eq!(m.version, "0.2.1");
-        assert_eq!(m.sha256, "abcdef0123456789");
+        assert_eq!(m.sha256, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
         assert_eq!(m.size, 31_457_280);
-        assert_eq!(m.notes, "Bug fixes & \"faster\" RVC");
+        assert_eq!(m.notes, "Bug fixes & \"faster\" RVC, it's \"version\" 2");
+    }
+
+    #[test]
+    fn parse_manifest_rejects_untrusted_url_and_bad_hash() {
+        let hash = "0".repeat(64);
+        for url in [
+            "http://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
+            "https://voice.lucideeper.com.evil.example/x.exe",
+            "https://example.com/AtomicVoiceSetup.exe",
+        ] {
+            let raw = format!(r#"{{"version":"9.9.9","sha256":"{hash}","url":"{url}"}}"#);
+            assert!(parse_manifest(&raw).is_err(), "accepted {url}");
+        }
+        assert!(parse_manifest(r#"{"version":"9.9.9","sha256":"abc"}"#).is_err());
+        // No url: falls back to our own download link.
+        let m = parse_manifest(&format!(r#"{{"version":"9.9.9","sha256":"{hash}"}}"#)).unwrap();
+        assert!(m.url.starts_with(UPDATE_BASE_URL));
     }
 
     #[test]
