@@ -58,6 +58,9 @@ pub struct WordToken {
     pub para_end: bool,
     pub sentence_id: usize,
     pub page_idx: usize,
+    /// Not read aloud (Read/Skip: running header, page number, footnote…). Follow and the
+    /// sentence lists pass over it; it is still shown, dimmed.
+    pub skip: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +89,8 @@ pub struct ReaderDoc {
     pub tokens: Vec<WordToken>,
     pub pages: Vec<PageSpan>,
     pub chapters: Vec<ChapterSpan>,
+    /// Chapters as found in the text, before skipped headings were merged away.
+    base_chapters: Vec<ChapterSpan>,
 }
 
 fn is_chapter_heading(para: &str) -> bool {
@@ -130,6 +135,7 @@ impl ReaderDoc {
                     para_end,
                     sentence_id,
                     page_idx: 0,
+                    skip: false,
                 });
                 if ends_sentence(w) || para_end {
                     sentence_id += 1;
@@ -206,6 +212,7 @@ impl ReaderDoc {
             raw_text,
             tokens,
             pages,
+            base_chapters: chapters.clone(),
             chapters,
         }
     }
@@ -240,16 +247,55 @@ impl ReaderDoc {
         (sentence_id < c.first_sentence + c.sentence_total).then_some(ci)
     }
 
-    /// `(sentence_id, first_word_index)` for each sentence that starts or continues on `page`.
+    /// `(sentence_id, first_word_index)` for each sentence that starts or continues on `page`
+    /// (skipped words left out, so a skipped header or page number is no sentence).
     pub fn page_sentences(&self, page: usize) -> Vec<(usize, usize)> {
         let off = self.page_offset(page);
         let mut out: Vec<(usize, usize)> = Vec::new();
         for (i, tok) in self.page_tokens(page).iter().enumerate() {
+            if tok.skip {
+                continue;
+            }
             if out.last().is_none_or(|(sid, _)| *sid != tok.sentence_id) {
                 out.push((tok.sentence_id, off + i));
             }
         }
         out
+    }
+
+    /// Mark words that are not read aloud (one flag per token; shorter = the rest are read).
+    /// A chapter whose heading is skipped (a running header that looks like one) is merged
+    /// into the chapter before it. Returns true when the chapter list changed.
+    pub fn apply_skip(&mut self, skip: &[bool]) -> bool {
+        for (i, t) in self.tokens.iter_mut().enumerate() {
+            t.skip = skip.get(i).copied().unwrap_or(false);
+        }
+        let before = self.chapters.len();
+        let mut merged: Vec<ChapterSpan> = Vec::with_capacity(before);
+        for ch in self.base_chapters.iter().cloned() {
+            let heading_skipped = self.tokens.get(ch.start_word).is_some_and(|t| t.skip);
+            match merged.last_mut() {
+                Some(prev) if heading_skipped => {
+                    prev.end_word = ch.end_word;
+                    prev.end_page = ch.end_page;
+                }
+                _ => merged.push(ch),
+            }
+        }
+        for ch in &mut merged {
+            let first = self.tokens[ch.start_word].sentence_id;
+            let last = self.tokens[ch.end_word - 1].sentence_id;
+            ch.first_sentence = first;
+            ch.sentence_total = last - first + 1;
+        }
+        let changed = merged.len() != before || merged.iter().zip(&self.chapters).any(|(a, b)| a.start_word != b.start_word);
+        self.chapters = merged;
+        changed
+    }
+
+    /// The first word at or after `i` that is read aloud (`i` itself when none is).
+    pub fn next_readable(&self, i: usize) -> usize {
+        (i..self.tokens.len()).find(|&k| !self.tokens[k].skip).unwrap_or(i)
     }
 
     pub fn sentence_first_word(&self, sentence_id: usize) -> Option<usize> {
@@ -462,12 +508,22 @@ impl VoiceFollower {
 
         let mut moved = false;
         for w in tail {
-            // Check immediate next word first (+1), then current (0), then +2/+3 for distinctive words
+            // Check immediate next word first (+1), then current (0), then +2/+3 for distinctive
+            // words. Offsets count words that are read aloud: skipped text is stepped over.
+            let mut ahead = [self.cursor; 4];
+            let mut k = self.cursor;
+            for slot in ahead.iter_mut().skip(1) {
+                k += 1;
+                while k < doc.tokens.len() && doc.tokens[k].skip {
+                    k += 1;
+                }
+                *slot = k;
+            }
             let mut matched_idx = None;
             let candidates: &[usize] = if w.len() >= 3 { &[1, 0, 2, 3] } else { &[1, 0] };
             for &off in candidates {
-                let idx = self.cursor + off;
-                if idx < doc.tokens.len() && words_match(w, &doc.tokens[idx].norm) {
+                let idx = ahead[off];
+                if idx < doc.tokens.len() && !doc.tokens[idx].skip && words_match(w, &doc.tokens[idx].norm) {
                     matched_idx = Some(idx);
                     break;
                 }
@@ -482,8 +538,12 @@ impl VoiceFollower {
         if !moved && spoken.len() >= 2 {
             let win_lo = self.cursor.saturating_sub(18);
             let win_hi = (self.cursor + 45).min(doc.tokens.len());
-            if let Some(target_end) = find_phrase_match(&doc.tokens[win_lo..win_hi], &spoken, self.cursor - win_lo) {
-                self.advance_to_matched(doc, win_lo + target_end);
+            // Match against the words read aloud only, then map back to token indices.
+            let idx: Vec<usize> = (win_lo..win_hi).filter(|&i| !doc.tokens[i].skip).collect();
+            let window: Vec<WordToken> = idx.iter().map(|&i| doc.tokens[i].clone()).collect();
+            let rel = idx.partition_point(|&i| i < self.cursor);
+            if let Some(target_end) = find_phrase_match(&window, &spoken, rel) {
+                self.advance_to_matched(doc, idx[target_end]);
                 moved = true;
             }
         }
@@ -500,9 +560,11 @@ impl VoiceFollower {
     fn advance_to_matched(&mut self, doc: &ReaderDoc, k: usize) {
         let cur_page = doc.tokens[k].page_idx;
         // If speaker just said the final word on the current page, turn page immediately
-        if k + 1 < doc.tokens.len() && doc.tokens[k + 1].page_idx != cur_page {
-            self.cursor = k + 1;
-            self.current_page = doc.tokens[k + 1].page_idx;
+        // (to the next word read aloud, past a skipped page number or header).
+        let next = doc.next_readable(k + 1);
+        if next < doc.tokens.len() && next > k && doc.tokens[next].page_idx != cur_page {
+            self.cursor = next;
+            self.current_page = doc.tokens[next].page_idx;
         } else {
             self.cursor = k;
             self.current_page = cur_page;
@@ -1687,6 +1749,33 @@ mod tests {
         vf.retake_sentence(&doc);
         assert_eq!(doc.tokens[vf.cursor].sentence_id, sid);
         assert_eq!(vf.cursor, doc.sentence_start(sid).unwrap());
+    }
+
+    #[test]
+    fn follow_and_sentence_lists_pass_over_skipped_words() {
+        let text = "Chapter One\nHe climbed the stairs\nTHE KEEPER\n41\nand lit the lamp.\nChapter One\nThe sea was calm.";
+        let mut doc = ReaderDoc::from_text("Book", text);
+        assert_eq!(doc.chapters.len(), 2);
+        // Skip the running header "THE KEEPER", the page number and the repeated chapter title.
+        let skip: Vec<bool> = doc
+            .tokens
+            .iter()
+            .enumerate()
+            .map(|(i, t)| ["THE", "KEEPER", "41"].contains(&t.word.as_str()) || (13..=14).contains(&i))
+            .collect();
+        assert!(doc.apply_skip(&skip));
+        assert_eq!(doc.chapters.len(), 1, "a skipped heading joins the chapter before it");
+        let sents = doc.page_sentences(0);
+        assert!(sents.iter().all(|&(_, w)| !doc.tokens[w].skip));
+        let mut vf = VoiceFollower::default();
+        vf.jump_to(&doc, 5); // "stairs"
+        assert!(vf.ingest_speech(&doc, 1, false, "and"));
+        assert_eq!(doc.tokens[vf.cursor].word, "and");
+        assert!(vf.ingest_speech(&doc, 1, false, "and lit the lamp"));
+        assert_eq!(doc.tokens[vf.cursor].word, "lamp.");
+        // Saying a skipped word does not move the cursor onto it.
+        vf.jump_to(&doc, 5);
+        assert!(!vf.ingest_speech(&doc, 2, true, "keeper"));
     }
 
     #[test]

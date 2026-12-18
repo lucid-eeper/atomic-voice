@@ -47,6 +47,8 @@ enum Req {
     Render { path: PathBuf, page: u32, width_px: u32 },
     /// Drop queued renders (the view moved on).
     ClearRenders,
+    /// A render for a background job (OCR), answered on its own channel.
+    RenderFor { path: PathBuf, page: u32, width_px: u32, reply: Sender<Option<Rendered>> },
 }
 
 /// Handle to the PDF thread. Cheap to keep; the thread starts on first use.
@@ -90,6 +92,20 @@ impl PdfService {
         let _ = self.sender().send(Req::Render { path: path.to_path_buf(), page, width_px });
     }
 
+    /// Render a page for a background job; the answer comes on the returned channel.
+    pub fn render_for(&mut self, path: &Path, page: u32, width_px: u32) -> Receiver<Option<Rendered>> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self.sender().send(Req::RenderFor { path: path.to_path_buf(), page, width_px, reply: tx });
+        rx
+    }
+
+    /// A second handle on the same PDF thread, for background jobs.
+    pub fn job_handle(&mut self) -> PdfService {
+        let tx = self.sender();
+        let (rendered_tx, rendered) = unbounded();
+        PdfService { tx: Some(tx), rendered_tx, rendered }
+    }
+
     pub fn clear_renders(&mut self) {
         if let Some(t) = &self.tx {
             let _ = t.send(Req::ClearRenders);
@@ -128,11 +144,19 @@ fn pdf_thread(rx: Receiver<Req>, out: Sender<Rendered>) {
             queue.splice(0..0, keep);
         }
         let opens: Vec<Req> = {
-            let (o, rest): (Vec<Req>, Vec<Req>) = queue.drain(..).partition(|r| matches!(r, Req::Open(..)));
+            let (o, rest): (Vec<Req>, Vec<Req>) = queue.drain(..).partition(|r| matches!(r, Req::Open(..) | Req::RenderFor { .. }));
             queue = rest;
             o
         };
         for r in opens {
+            if let Req::RenderFor { path, page, width_px, reply } = r {
+                if doc.as_ref().is_none_or(|(p, _)| *p != path) {
+                    doc = pdfium.load_pdf_from_file(&path, None).ok().map(|d| (path.clone(), d));
+                }
+                let img = doc.as_ref().and_then(|(_, d)| render_page(d, page, width_px));
+                let _ = reply.send(img.map(|image| Rendered { path: path.clone(), page, width_px, image }));
+                continue;
+            }
             if let Req::Open(path, reply) = r {
                 let res = (|| {
                     let d = pdfium.load_pdf_from_file(&path, None).map_err(|e| format!("Could not open PDF: {e}"))?;
@@ -291,10 +315,11 @@ fn build_text(layout: &mut PdfLayout, pages_lines: Vec<Vec<Line>>) {
     let mut text = String::new();
     let mut words: Vec<PdfWord> = Vec::new();
     for (pi, lines) in pages_lines.into_iter().enumerate() {
-        // Typical line pitch on this page.
+        // Typical line pitch on this page: the lower quartile, so paragraph gaps, headings and
+        // footers on a short page do not pass for normal line spacing.
         let mut pitches: Vec<f32> = lines.windows(2).map(|w| w[1].top - w[0].top).filter(|d| *d > 0.0).collect();
         pitches.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let pitch = pitches.get(pitches.len().saturating_sub(1) / 2).copied().unwrap_or(0.03);
+        let pitch = pitches.get(pitches.len().saturating_sub(1) / 4).copied().unwrap_or(0.03);
         let mut prev: Option<(f32, f32)> = None;
         for line in lines {
             let new_para = match prev {
@@ -303,7 +328,12 @@ fn build_text(layout: &mut PdfLayout, pages_lines: Vec<Vec<Line>>) {
                     let t = text.trim_end();
                     t.is_empty() || t.ends_with(['.', '!', '?', '"', '\u{201d}', ':'])
                 }
-                Some((ptop, _)) => line.top - ptop > pitch * 1.45,
+                Some((ptop, pbottom)) => {
+                    // A bigger gap than usual, or a change of type size (heading, running
+                    // header, footnote) starts a new paragraph.
+                    let (h, ph) = (line.bottom - line.top, pbottom - ptop);
+                    line.top - ptop > pitch * 1.45 || (h > 0.0 && ph > 0.0 && (h / ph > 1.3 || ph / h > 1.3))
+                }
             };
             if new_para {
                 if !text.is_empty() && !text.ends_with('\n') {
@@ -346,6 +376,53 @@ fn build_text(layout: &mut PdfLayout, pages_lines: Vec<Vec<Line>>) {
     }
     layout.text = text;
     layout.words = words;
+}
+
+/// Rebuild the reading text from word boxes (text layer plus OCR words for scanned pages):
+/// words are grouped back into lines by their boxes, then joined as in `build_text`.
+pub fn rebuild_with_words(layout: &PdfLayout, extra: &[(u32, Vec<crate::ocr::OcrWord>)]) -> PdfLayout {
+    let pages = layout.page_sizes.len();
+    let mut per_page: Vec<Vec<(String, NormRect)>> = vec![Vec::new(); pages];
+    for w in &layout.words {
+        if let Some(v) = per_page.get_mut(w.page as usize) {
+            v.push((w.text.clone(), w.rect));
+        }
+    }
+    for (pg, ws) in extra {
+        if let Some(v) = per_page.get_mut(*pg as usize) {
+            if v.is_empty() {
+                v.extend(ws.iter().map(|o| (o.text.clone(), o.rect)));
+            }
+        }
+    }
+    let mut pages_lines: Vec<Vec<Line>> = Vec::with_capacity(pages);
+    let mut image_only = Vec::new();
+    for (pi, ws) in per_page.into_iter().enumerate() {
+        let mut lines: Vec<Line> = Vec::new();
+        for (text, r) in ws {
+            let h = (r[3] - r[1]).max(0.002);
+            let same = lines.last().is_some_and(|l: &Line| {
+                let lh = (l.bottom - l.top).max(0.002);
+                let mid = (r[1] + r[3]) * 0.5;
+                mid > l.top && mid < l.bottom && l.words.last().is_none_or(|lw| r[0] >= lw.rect[0] - h) && h < lh * 2.5
+            });
+            if same {
+                let l = lines.last_mut().expect("line");
+                l.top = l.top.min(r[1]);
+                l.bottom = l.bottom.max(r[3]);
+                l.words.push(RawWord { text, rect: r });
+            } else {
+                lines.push(Line { words: vec![RawWord { text, rect: r }], top: r[1], bottom: r[3] });
+            }
+        }
+        if lines.is_empty() {
+            image_only.push(pi as u32);
+        }
+        pages_lines.push(lines);
+    }
+    let mut out = PdfLayout { path: layout.path.clone(), page_sizes: layout.page_sizes.clone(), image_only_pages: image_only, ..Default::default() };
+    build_text(&mut out, pages_lines);
+    out
 }
 
 /// Letters and digits only, lowercased: what two spellings of a word have in common.

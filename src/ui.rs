@@ -1444,11 +1444,8 @@ impl VoiceApp {
         trim_working_set();
     }
 
-    /// Rebuild the script view after the Audiobook workspace is reopened.
-    fn reload_reader_doc(&mut self) {
-        self.reader_doc = ReaderDoc::from_text(self.s.reader_title.clone(), self.s.reader_text.clone());
-        self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
-        self.reader_layout = None;
+    /// Recorded sentences per chapter (after the chapter list changed).
+    fn recount_chapters(&mut self) {
         let mut counts = vec![0; self.reader_doc.chapters.len()];
         for &sid in &self.recorded_sentences {
             if let Some(c) = self.reader_doc.chapter_of_sentence(sid).and_then(|ci| counts.get_mut(ci)) {
@@ -1456,6 +1453,14 @@ impl VoiceApp {
             }
         }
         self.chapter_rec_counts = counts;
+    }
+
+    /// Rebuild the script view after the Audiobook workspace is reopened.
+    fn reload_reader_doc(&mut self) {
+        self.reader_doc = ReaderDoc::from_text(self.s.reader_title.clone(), self.s.reader_text.clone());
+        self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
+        self.reader_layout = None;
+        self.recount_chapters();
         self.sync_takes_with_doc();
         self.restore_pdf_view();
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
@@ -6445,6 +6450,7 @@ impl VoiceApp {
         if let Some((msg, is_err)) = &self.reader_status {
             ui.label(RichText::new(msg).monospace().size(10.0).color(if *is_err { pal.accent } else { pal.ok }));
         }
+        self.read_skip_bar_ui(ui, pal);
 
         ui.add_space(4.0);
         // Size the book sheet from the space actually left, reserving room below it for the
@@ -6565,6 +6571,7 @@ impl VoiceApp {
                     let mut jump_target: Option<usize> = None;
                     let mut play_sentence: Option<usize> = None;
                     let mut active_rect: Option<Rect> = None;
+                    let mut skip_act: Option<pdfui::SkipAct> = None;
 
                     for (local_i, (tok, &(lx, ly, w_px))) in page_tokens.iter().zip(positions.iter()).enumerate() {
                         let g_idx = page_offset + local_i;
@@ -6578,6 +6585,28 @@ impl VoiceApp {
                         }
                         if w_resp.double_clicked() && self.take_book.keeper(sid).is_some() {
                             play_sentence = Some(sid);
+                        }
+                        // PDF books: right-click a word to read or skip its part of the page.
+                        if !self.pdfv.blocks.is_empty() {
+                            if w_resp.secondary_clicked() {
+                                self.pdfv.menu_block = self.block_of_token(g_idx);
+                            }
+                            if self.pdfv.menu_block.is_some() {
+                                w_resp.context_menu(|ui| self.read_skip_menu(ui, &mut skip_act));
+                            }
+                        }
+                        if tok.skip {
+                            // Not read aloud: dimmed and struck through, no sentence marks.
+                            if g_idx == active_idx {
+                                p.rect_filled(word_rect, 0.0, pal.accent.linear_multiply(0.5));
+                                active_rect = Some(word_rect);
+                            }
+                            let col = pal.muted.linear_multiply(0.45);
+                            let g = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), font.clone(), col));
+                            let mid = wy + 2.0 + g.size().y * 0.55;
+                            p.galley(Pos2::new(wx, wy + 2.0), g, col);
+                            p.line_segment([Pos2::new(wx, mid), Pos2::new(wx + w_px, mid)], Stroke::new(1.0, col));
+                            continue;
                         }
 
                         let is_current = g_idx == active_idx;
@@ -6628,6 +6657,9 @@ impl VoiceApp {
                     }
                     if let Some(sid) = play_sentence {
                         self.play_sentence(sid);
+                    }
+                    if let Some(a) = skip_act {
+                        self.apply_skip_act(a);
                     }
                 });
         });

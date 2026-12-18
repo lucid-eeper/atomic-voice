@@ -36,6 +36,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # PDF pages and text boxes (MIT OR Apache-2.0). Binds to pdfium.dll downloaded on demand.
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+# OCR models run in-process (same tract version DeepFilterNet already uses).
+tract-onnx = "0.21.4"
 # Offline streaming speech recognition for Voice Follow models (Apache-2.0). Links statically.
 sherpa-onnx = "2.0.4"
 

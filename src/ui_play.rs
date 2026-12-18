@@ -53,7 +53,7 @@ impl VoiceApp {
         self.active_monitor()
     }
 
-    fn is_recording_now(&self) -> bool {
+    pub(super) fn is_recording_now(&self) -> bool {
         matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording())
     }
 
