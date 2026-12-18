@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.26",
-    "sha256":  "562daef01384097227bdc51bdfcde2f815830a66975ca2d4656d2ba3d72b0c01",
-    "size":  58867821,
+    "version":  "0.2.27",
+    "sha256":  "7d6b3b5bff49949d660cb0dbd0785950e7c8f3699f03c4151cdc58e453396ddc",
+    "size":  58868528,
     "chunks":  [
-                   "v0.2.26-part00",
-                   "v0.2.26-part01",
-                   "v0.2.26-part02",
-                   "v0.2.26-part03"
+                   "v0.2.27-part00",
+                   "v0.2.27-part01",
+                   "v0.2.27-part02",
+                   "v0.2.27-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "New EDIT tab: open any audio file (WAV, FLAC, MP3, M4A, OGG), then cut, copy, paste, fade, change the level, undo and export WAV or FLAC without touching the original;New Visual style setting: REALISTIC shows standard studio displays (peak and RMS waveform, peak meters, EBU R128 loudness, spectrogram, EQ grid), and BLUEPRINT keeps the print look;Hear your recordings in Audiobook: compare takes of each sentence, keep the best one, and play a sentence or a whole chapter;PDF books: with the free PDF add-on, PDFs open with cleaner text and a PAGE view shows the real pages while Follow highlights where you are;Scanned books: with the free SCANNED PAGES add-on, picture-only pages are read with text recognition and become part of the book;Headers, page numbers, footnotes and similar parts are found and skipped when reading aloud, and you can turn each back on;WHITE PAGE shows the script as black text on white paper;FlexASIO settings in the INPUT panel, and the mic restarts by itself when an ASIO driver asks;The virtual mic reconnects by itself if its device is unplugged or reset;Updates are only downloaded from the Atomic Voice website over a secure connection",
-    "released_at":  "2026-12-18T14:35:40.2152821Z"
+    "notes":  "Fewer dropouts with RTX noise removal on laptops; Big RECORD button in Audiobook and Booth; One way into Settings: version and updates are now at the top of Settings; HEAR is now MONITOR, and the Output node\u0027s monitor controls are on one row; DELETE NODE is a red button that asks once; The EQ waterfall is gone; Realistic displays: bigger text and graphs, and drag to resize the waveform and frequency graph; Text and buttons line up better across the app",
+    "released_at":  "2026-12-18T20:48:04.2861444Z"
 }

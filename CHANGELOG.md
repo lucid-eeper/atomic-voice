@@ -1,7 +1,22 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+
+## v0.2.27 — Cleaner Design & Readable Studio Displays
 - Fewer dropouts with RTX noise removal on laptops: while an RTX mode is chosen, Atomic Voice asks the NVIDIA driver to keep the GPU at full speed for this app only (the "Prefer maximum performance" setting). Before, the GPU could stay at its idle speed and some 10 ms audio frames finished late. Takes effect the next time the app starts; switching to another mode turns it off at the next start, and uninstalling removes it.
+- Audiobook and Booth: a big RECORD button with a small status line above it.
+- One look for selected options everywhere, and outlined secondary buttons.
+- Settings has one way in: the top-bar menu is gone, and version and updates are now the first section of Settings.
+- The top-bar HEAR button is now MONITOR. On the Output node, SEND TO and MONITOR DEVICE sit on one row, and the MONITOR on/off switch sits next to what you hear (PROCESSED / DIRECT).
+- DELETE NODE is a red button at the bottom of the right column and asks once before deleting.
+- Gate and other ACTIVE switches read ON / OFF. The presets panel is now CHAIN PRESETS.
+- Setup guide: a darker background and a quieter "Skip setup" link.
+- EDIT: a clear drop zone when no file is open.
+- Settings descriptions wrap instead of being cut off; light theme grey text is easier to read.
+- The EQ's scrolling waterfall is gone, so the curve and analyser are easier to read.
+- Realistic displays: bigger text, the waveform's dB scale on both halves, a frequency graph with a dB scale, and bigger gate and compressor graphs.
+- Resize the Audiobook waveform and the Booth frequency graph by dragging the bar under or above them (double-click resets). The Chain panel's resize bar is easier to see.
+- Text and buttons line up better across the app.
 
 ## v0.2.26 — Audio Editor, PDF Books & Studio Displays
 - New Visual style setting (Settings > Appearance): BLUEPRINT keeps the app's print look, REALISTIC shows standard studio displays. Hover any meter or graph and click its small BP / REAL chip to change just that one; right-click it to follow the setting again.

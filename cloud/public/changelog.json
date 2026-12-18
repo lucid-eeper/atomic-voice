@@ -1,5 +1,19 @@
 [
     {
+        "version":  "v0.2.27",
+        "title":  "Cleaner Design \u0026 Readable Studio Displays",
+        "items":  [
+                      "Fewer dropouts with RTX noise removal on laptops",
+                      "Big RECORD button in Audiobook and Booth",
+                      "One way into Settings: version and updates are now at the top of Settings",
+                      "HEAR is now MONITOR, and the Output node\u0027s monitor controls are on one row",
+                      "DELETE NODE is a red button that asks once",
+                      "The EQ waterfall is gone",
+                      "Realistic displays: bigger text and graphs, and drag to resize the waveform and frequency graph",
+                      "Text and buttons line up better across the app"
+                  ]
+    },
+    {
         "version":  "v0.2.26",
         "title":  "Audio Editor, PDF Books \u0026 Studio Displays",
         "items":  [
