@@ -154,7 +154,7 @@ impl TakeBook {
     pub fn segment(&self, mark: usize) -> Option<crate::playback::Segment> {
         let m = self.marks.get(mark)?;
         let f = self.files.get(m.file)?;
-        Some(crate::playback::Segment { path: f.path.clone(), start: m.start, end: m.end, tag: m.sentence })
+        Some(crate::playback::Segment::new(f.path.clone(), m.start, m.end, m.sentence))
     }
 }
 

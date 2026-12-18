@@ -166,8 +166,8 @@ impl VoiceApp {
 
     /// "OPEN IN EDIT": hands a file to the editor workspace once it exists.
     pub(super) fn open_in_edit(&mut self, path: PathBuf) {
-        self.edit_request = Some(path);
-        self.reader_status = Some(("The EDIT workspace is coming in a later update.".into(), false));
+        self.stop_playback();
+        self.edit_open(path);
     }
 
     /// Audiobook rack panel: this sentence's takes with A/B play and KEEP, play sentence /
@@ -314,7 +314,7 @@ impl VoiceApp {
                 if let Some(p) = tk.processed_path.clone().or_else(|| tk.raw_path.clone()) {
                     let name = tk.name.to_uppercase();
                     self.selected_take = Some(i);
-                    self.play_segments(vec![Segment { path: p, start: 0.0, end: f64::INFINITY, tag: FILE_TAG_BASE + i }], false, name);
+                    self.play_segments(vec![Segment::new(p, 0.0, f64::INFINITY, FILE_TAG_BASE + i)], false, name);
                 }
             }
         }

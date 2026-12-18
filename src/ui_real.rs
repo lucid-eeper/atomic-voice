@@ -169,12 +169,19 @@ impl VoiceApp {
             }
             Ok("chain") => self.page = AppPage::Chain,
             Ok("settings") => self.page = AppPage::Workspaces,
+            Ok("edit") => self.open_workspace(AppPage::Edit),
             _ => {}
         }
         // AV_BOOK=<file>: load this script as if it was dropped on the window.
         if let Some(book) = std::env::var_os("AV_BOOK") {
             if std::env::var_os("AV_TEST_PROFILE").is_some() {
                 self.load_reader_path(std::path::Path::new(&book));
+            }
+        }
+        // AV_EDIT=<audio file>: open it in the EDIT workspace.
+        if let Some(f) = std::env::var_os("AV_EDIT") {
+            if std::env::var_os("AV_TEST_PROFILE").is_some() {
+                self.edit_open(std::path::PathBuf::from(f));
             }
         }
         self.seed_demo_takes();

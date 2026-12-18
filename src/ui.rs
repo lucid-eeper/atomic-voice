@@ -27,6 +27,8 @@ mod real;
 mod play;
 #[path = "ui_pdf.rs"]
 mod pdfui;
+#[path = "ui_edit.rs"]
+mod edit_ui;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -113,6 +115,7 @@ enum AppPage {
     Chain,
     Audiobook,
     Booth,
+    Edit,
     /// The + tab: lists workspaces to open or close.
     Workspaces,
 }
@@ -124,6 +127,7 @@ impl AppPage {
             AppPage::Chain => 1,
             AppPage::Audiobook => 2,
             AppPage::Booth => 3,
+            AppPage::Edit => 4,
             AppPage::Workspaces => 0,
         }
     }
@@ -133,6 +137,7 @@ impl AppPage {
             AppPage::Chain => "CHAIN",
             AppPage::Audiobook => "AUDIOBOOK",
             AppPage::Booth => "BOOTH",
+            AppPage::Edit => "EDIT",
             AppPage::Workspaces => "SETTINGS",
         }
     }
@@ -312,6 +317,7 @@ pub struct VoiceApp {
     // PDF books (Page view) and optional add-ons
     pdf_svc: crate::pdf::PdfService,
     pdfv: pdfui::PdfView,
+    ed: edit_ui::EditState,
     addons: crate::addons::AddonManager,
 
     // Real-time AI Voice Conversion (RVC on RTX GPU)
@@ -509,6 +515,7 @@ impl VoiceApp {
             edit_request: None,
             pdf_svc: crate::pdf::PdfService::default(),
             pdfv: pdfui::PdfView::default(),
+            ed: edit_ui::EditState::default(),
             addons: crate::addons::AddonManager::default(),
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
@@ -1092,6 +1099,7 @@ impl VoiceApp {
                         for (pg, name, desc, open) in [
                             (AppPage::Audiobook, "AUDIOBOOK", "Script reader, Voice Follow, DROP-IN recording", self.s.ws_audiobook),
                             (AppPage::Booth, "BOOTH", "Singing and vocal takes with a lyrics pad", self.s.ws_booth),
+                            (AppPage::Edit, "EDIT", "Open any audio file: cut, fade, level, export", self.s.ws_edit),
                         ] {
                             if open {
                                 continue;
@@ -1313,12 +1321,13 @@ impl VoiceApp {
             (AppPage::Chain, crate::updater::CURRENT_VERSION, "Live mic chain: Blueprint routing, denoise, EQ, gate, compressor, de-esser and limiter."),
             (AppPage::Audiobook, "1.0", "Script reader with chapters, Voice Follow, DROP-IN recording and ACX checks."),
             (AppPage::Booth, "1.0", "Singing and vocal takes with a lyrics pad, live waveform and vocal transport."),
+            (AppPage::Edit, "1.0", "Open any audio file (WAV, FLAC, MP3, M4A, OGG): cut, copy, paste, fades, level, undo, export WAV or FLAC."),
         ];
-        // Three fixed-size cards laid out by rect, each with its own top-down layout.
+        // Fixed-size cards laid out by rect, each with its own top-down layout.
         let gap = 12.0;
         let card_h = 176.0;
         let full_w = ui.available_width();
-        let cols = if full_w >= 720.0 { 3 } else { 1 };
+        let cols = if full_w >= 1100.0 { cards.len() } else if full_w >= 560.0 { 2 } else { 1 };
         let card_w = ((full_w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0);
         let rows = cards.len().div_ceil(cols);
         let (area, _) = ui.allocate_exact_size(
@@ -1395,6 +1404,9 @@ impl VoiceApp {
         if self.s.ws_booth {
             tabs.push(AppPage::Booth);
         }
+        if self.s.ws_edit {
+            tabs.push(AppPage::Edit);
+        }
         tabs
     }
 
@@ -1402,6 +1414,7 @@ impl VoiceApp {
         match pg {
             AppPage::Audiobook => self.s.ws_audiobook,
             AppPage::Booth => self.s.ws_booth,
+            AppPage::Edit => self.s.ws_edit,
             AppPage::Chain | AppPage::Workspaces => true,
         }
     }
@@ -1413,6 +1426,7 @@ impl VoiceApp {
                 self.reload_reader_doc();
             }
             AppPage::Booth => self.s.ws_booth = true,
+            AppPage::Edit => self.s.ws_edit = true,
             _ => {}
         }
         self.page = pg;
@@ -1436,6 +1450,10 @@ impl VoiceApp {
                 self.reader_follower = VoiceFollower::default();
             }
             AppPage::Booth => self.s.ws_booth = false,
+            AppPage::Edit if self.s.ws_edit => {
+                self.s.ws_edit = false;
+                self.edit_close();
+            }
             _ => return,
         }
         if self.page == pg {
@@ -2820,7 +2838,12 @@ impl VoiceApp {
                 .collect()
         });
         if let Some(path) = dropped.first() {
-            self.load_reader_path(path);
+            // Audio goes to the editor; books and scripts to the Audiobook reader.
+            if crate::edit::is_audio_path(path) {
+                self.edit_open(path.clone());
+            } else {
+                self.load_reader_path(path);
+            }
         }
 
         // Global & Blueprint keyboard shortcuts (zero animation delay)
@@ -2847,7 +2870,7 @@ impl VoiceApp {
             }
             if !cmd && !mods.alt {
                 let tabs = self.open_tabs();
-                for (key, idx) in [(egui::Key::Num1, 0usize), (egui::Key::Num2, 1), (egui::Key::Num3, 2)] {
+                for (key, idx) in [(egui::Key::Num1, 0usize), (egui::Key::Num2, 1), (egui::Key::Num3, 2), (egui::Key::Num4, 3)] {
                     if ctx.input(|i| i.key_pressed(key)) {
                         if let Some(&pg) = tabs.get(idx) {
                             self.page = pg;
@@ -2903,6 +2926,9 @@ impl VoiceApp {
                         self.toggle_recording();
                     }
                 }
+            if self.page == AppPage::Edit && !mods.alt {
+                self.edit_keys(&ctx, cmd, mods.shift);
+            }
             if self.page == AppPage::Audiobook && !cmd && !mods.alt {
                 if ctx.input(|i| i.key_pressed(egui::Key::R)) {
                     self.reader_follower.retake_sentence(&self.reader_doc);
@@ -2948,6 +2974,7 @@ impl VoiceApp {
         self.poll_engine();
         self.tick_playback(&ctx);
         self.tick_pdf(&ctx);
+        self.tick_edit(&ctx);
         self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
         let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.1);
@@ -3274,7 +3301,7 @@ impl VoiceApp {
                         }
                     }
                     // + tab: add a closed workspace. Hidden once every workspace is open.
-                    if !(self.s.ws_audiobook && self.s.ws_booth) {
+                    if !(self.s.ws_audiobook && self.s.ws_booth && self.s.ws_edit) {
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
                         let r = snap_rect(r);
                         let on = self.add_menu_open;
@@ -3539,6 +3566,7 @@ impl VoiceApp {
                 AppPage::Chain => self.patch_page_ui(ui, pal),
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
+                AppPage::Edit => self.edit_page_ui(ui, pal),
                 AppPage::Workspaces => {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.workspaces_page_ui(ui, pal));
                 }
