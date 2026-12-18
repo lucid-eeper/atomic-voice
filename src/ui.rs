@@ -25,6 +25,8 @@ use std::time::Duration;
 mod real;
 #[path = "ui_play.rs"]
 mod play;
+#[path = "ui_pdf.rs"]
+mod pdfui;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -307,6 +309,10 @@ pub struct VoiceApp {
     play_err_shown: Option<String>,
     /// File waiting for the EDIT workspace.
     edit_request: Option<PathBuf>,
+    // PDF books (Page view) and optional add-ons
+    pdf_svc: crate::pdf::PdfService,
+    pdfv: pdfui::PdfView,
+    addons: crate::addons::AddonManager,
 
     // Real-time AI Voice Conversion (RVC on RTX GPU)
     rvc: Arc<crate::rvc::RvcBridge>,
@@ -501,6 +507,9 @@ impl VoiceApp {
             play_what: String::new(),
             play_err_shown: None,
             edit_request: None,
+            pdf_svc: crate::pdf::PdfService::default(),
+            pdfv: pdfui::PdfView::default(),
+            addons: crate::addons::AddonManager::default(),
             rvc: crate::rvc::RvcBridge::start(),
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
@@ -523,6 +532,7 @@ impl VoiceApp {
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
         if app.s.ws_audiobook {
             app.sync_takes_with_doc();
+            app.restore_pdf_view();
         }
         app.apply_speech_engine();
         app.apply_mute_key();
@@ -1372,6 +1382,7 @@ impl VoiceApp {
         }
         self.settings_sections_ui(ui, pal);
         self.speech_models_ui(ui, pal);
+        self.addons_ui(ui, pal);
         ui.add_space(20.0);
     }
 
@@ -1416,6 +1427,7 @@ impl VoiceApp {
                 self.s.ws_audiobook = false;
                 self.speech.stop();
                 self.reader_doc = ReaderDoc::from_text(String::new(), String::new());
+                self.clear_pdf_view();
                 self.reader_layout = None;
                 self.reader_doc_gen = self.reader_doc_gen.wrapping_add(1);
                 self.chapter_rec_counts = Vec::new();
@@ -1445,6 +1457,7 @@ impl VoiceApp {
         }
         self.chapter_rec_counts = counts;
         self.sync_takes_with_doc();
+        self.restore_pdf_view();
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, self.s.reader_word_idx);
     }
@@ -1462,6 +1475,7 @@ impl VoiceApp {
         self.reader_layout = None;
         self.punch_roll_until = None;
         self.stop_playback();
+        self.clear_pdf_view();
         self.sync_takes_with_doc();
         self.speech.update_script_vocabulary(&self.reader_doc.vocabulary_words());
         self.reader_follower.jump_to(&self.reader_doc, 0);
@@ -1479,6 +1493,9 @@ impl VoiceApp {
     }
 
     fn load_reader_path(&mut self, path: &std::path::Path) {
+        if self.try_open_pdf(path, true) {
+            return;
+        }
         match reader::load_file(path) {
             Ok((title, text)) => {
                 self.s.ws_audiobook = true;
@@ -2893,13 +2910,22 @@ impl VoiceApp {
                 if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.toggle_sentence_playback();
                 }
+                let pdf_pg = if self.pdf_page_view_active() { self.pdf_current_page() } else { None };
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)) {
-                    let prev = self.reader_follower.current_page.saturating_sub(1);
-                    self.reader_follower.set_page(&self.reader_doc, prev);
+                    if let Some((pp, _)) = pdf_pg {
+                        self.pdf_goto_page(pp.saturating_sub(1));
+                    } else {
+                        let prev = self.reader_follower.current_page.saturating_sub(1);
+                        self.reader_follower.set_page(&self.reader_doc, prev);
+                    }
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)) {
-                    let next = (self.reader_follower.current_page + 1).min(self.reader_doc.page_count() - 1);
-                    self.reader_follower.set_page(&self.reader_doc, next);
+                    if let Some((pp, pn)) = pdf_pg {
+                        self.pdf_goto_page((pp + 1).min(pn.saturating_sub(1)));
+                    } else {
+                        let next = (self.reader_follower.current_page + 1).min(self.reader_doc.page_count() - 1);
+                        self.reader_follower.set_page(&self.reader_doc, next);
+                    }
                 }
             }
         }
@@ -2917,6 +2943,8 @@ impl VoiceApp {
         self.apply_theme(&ctx);
         self.poll_engine();
         self.tick_playback(&ctx);
+        self.tick_pdf(&ctx);
+        self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
         let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.1);
         self.last_frame = std::time::Instant::now();
@@ -6332,15 +6360,25 @@ impl VoiceApp {
                     self.reader_edit_mode = true;
                 }
             }
+            let page_view = self.pdf_page_view_active();
             if ink_button_w(ui, pal, "A-", false, true, 26.0, 22.0) {
-                self.s.reader_font_size = (self.s.reader_font_size - 1.5).clamp(13.0, 28.0);
+                if page_view {
+                    self.s.pdf_zoom = (self.s.pdf_zoom / 1.2).clamp(0.5, 4.0);
+                } else {
+                    self.s.reader_font_size = (self.s.reader_font_size - 1.5).clamp(13.0, 28.0);
+                }
             }
             if ink_button_w(ui, pal, "A+", false, true, 26.0, 22.0) {
-                self.s.reader_font_size = (self.s.reader_font_size + 1.5).clamp(13.0, 28.0);
+                if page_view {
+                    self.s.pdf_zoom = (self.s.pdf_zoom * 1.2).clamp(0.5, 4.0);
+                } else {
+                    self.s.reader_font_size = (self.s.reader_font_size + 1.5).clamp(13.0, 28.0);
+                }
             }
             if ink_toggle_w(ui, pal, "WHITE PAGE", &mut self.s.reader_white_pages, 92.0, 22.0) {
                 self.reader_layout = None;
             }
+            self.pdf_view_switch_ui(ui, pal);
         });
 
         ui.add_space(4.0);
@@ -6438,6 +6476,9 @@ impl VoiceApp {
             .fill(pal.surface)
             .stroke(Stroke::new(1.5, pal.border))
             .inner_margin(Margin::symmetric(18, 12));
+        if self.pdf_page_view_active() {
+            self.pdf_page_view_ui(ui, pal, avail_w, sheet_h);
+        } else {
         sheet_frame.show(ui, |ui| {
             ui.set_width(avail_w - 38.0);
             ui.set_min_height(sheet_h - 26.0);
@@ -6590,6 +6631,7 @@ impl VoiceApp {
                     }
                 });
         });
+        }
 
         let pal = ui_pal;
         ui.add_space(4.0);
@@ -6670,7 +6712,13 @@ impl VoiceApp {
         // Bottom Pagination & Progress Bar
         ui.horizontal(|ui| {
             let total_pages = self.reader_doc.page_count();
-            if ink_button_w(ui, pal, "◂ PREV PAGE", false, cur_page > 0, 92.0, 24.0) {
+            // In the Page view the bar steps through the PDF's own pages.
+            let pdf_pg = if self.pdf_page_view_active() { self.pdf_current_page() } else { None };
+            if let Some((pp, _)) = pdf_pg {
+                if ink_button_w(ui, pal, "◂ PREV PAGE", false, pp > 0, 92.0, 24.0) {
+                    self.pdf_goto_page(pp.saturating_sub(1));
+                }
+            } else if ink_button_w(ui, pal, "◂ PREV PAGE", false, cur_page > 0, 92.0, 24.0) {
                 self.reader_follower.set_page(&self.reader_doc, cur_page.saturating_sub(1));
                 self.scroll_to_active_word = true;
             }
@@ -6682,9 +6730,14 @@ impl VoiceApp {
             let pp = ui.painter();
             pp.rect_filled(pr, 0.0, pal.surface);
             pp.rect_stroke(pr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            let page_txt = format!("PAGE {:02} / {:02}  ·  WORD {:03} / {:03}  ·  {:>3}%", cur_page + 1, total_pages, active_idx + 1, total_words, pct);
+            let (shown_page, shown_total) = pdf_pg.unwrap_or((cur_page, total_pages));
+            let page_txt = format!("PAGE {:02} / {:02}  ·  WORD {:03} / {:03}  ·  {:>3}%", shown_page + 1, shown_total, active_idx + 1, total_words, pct);
             paint_fitted_text(pp, pr, egui::Align2::CENTER_CENTER, &page_txt, 10.0, 7.5, pal.muted);
-            if ink_button_w(ui, pal, "NEXT PAGE ▸", false, cur_page + 1 < total_pages, 92.0, 24.0) {
+            if let Some((pp, pn)) = pdf_pg {
+                if ink_button_w(ui, pal, "NEXT PAGE ▸", false, pp + 1 < pn, 92.0, 24.0) {
+                    self.pdf_goto_page(pp + 1);
+                }
+            } else if ink_button_w(ui, pal, "NEXT PAGE ▸", false, cur_page + 1 < total_pages, 92.0, 24.0) {
                 self.reader_follower.set_page(&self.reader_doc, (cur_page + 1).min(total_pages - 1));
                 self.scroll_to_active_word = true;
             }

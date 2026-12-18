@@ -288,6 +288,12 @@ pub struct Settings {
     /// Reader page drawn as black ink on white paper, in either theme.
     #[serde(default)]
     pub reader_white_pages: bool,
+    /// PDF books: show the rendered pages instead of the reflowed text.
+    #[serde(default)]
+    pub reader_page_view: bool,
+    /// Page view zoom (1 = page fits the width).
+    #[serde(default = "one_f32")]
+    pub pdf_zoom: f32,
     pub reader_follow_voice: bool,
 
     pub patch_inspector_h: f32,
@@ -411,6 +417,8 @@ impl Settings {
             reader_wpm: 155.0,
             reader_font_size: 18.5,
             reader_white_pages: false,
+            reader_page_view: true,
+            pdf_zoom: 1.0,
             reader_follow_voice: true,
             patch_inspector_h: 286.0,
             patch_presets_w: 250.0,
@@ -962,4 +970,8 @@ pub fn default_rec_dir() -> std::path::PathBuf {
     } else {
         home.join("Voice Recordings")
     }
+}
+
+fn one_f32() -> f32 {
+    1.0
 }

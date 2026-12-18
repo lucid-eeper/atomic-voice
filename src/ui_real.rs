@@ -113,6 +113,40 @@ impl RealState {
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
+    /// Testing aid (test profile only): `AV_SCREENSHOT=<png>` saves the app's own frame after
+    /// `AV_SCREENSHOT_AFTER` seconds (default 4) and quits; `AV_WINDOW=<w>x<h>` sets the size.
+    pub(super) fn tick_self_screenshot(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::AtomicU8;
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        static STEP: AtomicU8 = AtomicU8::new(0);
+        let Some(path) = std::env::var_os("AV_SCREENSHOT") else { return };
+        if std::env::var_os("AV_TEST_PROFILE").is_none() {
+            return;
+        }
+        let start = *START.get_or_init(std::time::Instant::now);
+        if STEP.load(Ordering::Relaxed) == 0 {
+            STEP.store(1, Ordering::Relaxed);
+            if let Some((w, h)) = std::env::var("AV_WINDOW").ok().and_then(|v| {
+                let (a, b) = v.split_once('x')?;
+                Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+            }) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+            }
+        }
+        let after: f32 = std::env::var("AV_SCREENSHOT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(4.0);
+        if STEP.load(Ordering::Relaxed) == 1 && start.elapsed().as_secs_f32() >= after {
+            STEP.store(2, Ordering::Relaxed);
+            let out = std::path::PathBuf::from(&path);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.size();
+                let _ = crate::shot::write_png(&out, w as u32, h as u32, img.as_raw());
+                std::process::exit(0);
+            })));
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
     /// Testing aids: `VOICE_VISUAL=blueprint|realistic`, `AV_PAGE=chain|audiobook|booth`,
     /// `AV_NODE=eq|gate|comp|deess` (selects that Chain node).
     pub(super) fn apply_test_env(&mut self) {
@@ -134,6 +168,7 @@ impl VoiceApp {
                 self.page = AppPage::Booth;
             }
             Ok("chain") => self.page = AppPage::Chain,
+            Ok("settings") => self.page = AppPage::Workspaces,
             _ => {}
         }
         // AV_BOOK=<file>: load this script as if it was dropped on the window.
@@ -143,6 +178,12 @@ impl VoiceApp {
             }
         }
         self.seed_demo_takes();
+        if let Ok(z) = std::env::var("AV_PDF_ZOOM") {
+            self.s.pdf_zoom = z.parse().unwrap_or(1.0);
+        }
+        if std::env::var("AV_READER_VIEW").as_deref() == Ok("reader") {
+            self.s.reader_page_view = false;
+        }
         if std::env::var_os("AV_WHITE_PAGE").is_some() {
             self.s.reader_white_pages = true;
         }

@@ -190,7 +190,7 @@ fn set(states: &Arc<Mutex<HashMap<&'static str, PackState>>>, id: &'static str, 
 }
 
 #[cfg(windows)]
-fn hidden(exe: &str) -> Command {
+pub(crate) fn hidden(exe: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut c = Command::new(exe);
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -198,7 +198,7 @@ fn hidden(exe: &str) -> Command {
 }
 
 #[cfg(not(windows))]
-fn hidden(exe: &str) -> Command {
+pub(crate) fn hidden(exe: &str) -> Command {
     Command::new(exe)
 }
 
@@ -286,7 +286,7 @@ fn install(
 }
 
 /// SHA-256 of a file using Windows' own hashing (no extra crate).
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let out = hidden("powershell.exe")
         .args(["-NoProfile", "-Command"])
         .arg(format!(
