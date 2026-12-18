@@ -136,6 +136,12 @@ impl VoiceApp {
             Ok("chain") => self.page = AppPage::Chain,
             _ => {}
         }
+        // AV_BOOK=<file>: load this script as if it was dropped on the window.
+        if let Some(book) = std::env::var_os("AV_BOOK") {
+            if std::env::var_os("AV_TEST_PROFILE").is_some() {
+                self.load_reader_path(std::path::Path::new(&book));
+            }
+        }
         let kind = match std::env::var("AV_NODE").as_deref() {
             Ok("eq") => Some(BlueprintKind::Eq),
             Ok("gate") => Some(BlueprintKind::Gate),

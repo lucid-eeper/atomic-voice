@@ -2522,6 +2522,10 @@ fn window_spot_visible(_pos: Pos2, _size: egui::Vec2, _ppp: f32) -> bool {
 
 /// Where the loaded script is stored (next to eframe's `app.ron`).
 fn book_cache_path() -> Option<PathBuf> {
+    // A test instance (AV_TEST_PROFILE) keeps its script in its own folder.
+    if let Some(d) = std::env::var_os("AV_TEST_PROFILE") {
+        return Some(PathBuf::from(d).join("reader_book.txt"));
+    }
     eframe::storage_dir("Atomic Voice").map(|d| d.join("reader_book.txt"))
 }
 
@@ -6372,10 +6376,34 @@ impl VoiceApp {
             ui.set_min_height(sheet_h - 26.0);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new(self.reader_doc.title.as_str()).monospace().strong().size(11.0).color(pal.ink));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE").monospace().size(10.5).color(pal.muted));
-                });
+                // The hint gives way to the title: full hint, then a short one, then none.
+                // The title itself is cut with an ellipsis (full name on hover).
+                let row_w = ui.available_width();
+                let title = self.reader_doc.title.as_str();
+                let title_w = measure_mono_text_w(ui, title, 11.0).min(row_w);
+                const HINT_FULL: &str = "CLICK WORD TO JUMP · R = RETAKE · DROP ANY FILE";
+                const HINT_SHORT: &str = "CLICK WORD · R = RETAKE";
+                let gap = 16.0;
+                let hint = [HINT_FULL, HINT_SHORT]
+                    .into_iter()
+                    .map(|h| (h, measure_mono_text_w(ui, h, 10.5)))
+                    .find(|(_, w)| title_w.min(row_w * 0.6) + gap + w <= row_w);
+                let hint_w = hint.map(|(_, w)| w + gap).unwrap_or(0.0);
+                let title_max = (row_w - hint_w).max(24.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_max, 16.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(title_max);
+                        ui.add(egui::Label::new(RichText::new(title).monospace().strong().size(11.0).color(pal.ink)).truncate())
+                            .on_hover_text(title);
+                    },
+                );
+                if let Some((h, _)) = hint {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(h).monospace().size(10.5).color(pal.muted));
+                    });
+                }
             });
             ui.separator();
 

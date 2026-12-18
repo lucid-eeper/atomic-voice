@@ -6,6 +6,7 @@
 - Realistic meters: peak meters with a 1.5 s hold and 20 dB/s fall-back, plus EBU R128 loudness of what apps hear: momentary, short-term, integrated (resets when you start recording, or click it), loudness range and true peak.
 - Realistic Chain displays: smooth analyser and EQ curve on a labelled Hz / dB grid with coloured numbered band handles, a colour spectrogram, input/output transfer curves with a gain-reduction meter for the gate and compressor, and a clean frequency strip.
 - Works in Dark and Light themes. The Blueprint look is unchanged.
+- Audiobook: a long script title no longer runs into the hint above the page. The title ends in … (full name on hover) and the hint shortens or hides when there is no room.
 
 ## v0.2.25 — Input Modes, Fewer Dropouts & Updates In The Menu
 - Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks exclusive use of your mic, the app switches to LOW LATENCY and explains why.
