@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.25",
-    "sha256":  "771373798194f7dbfb0e2fa7120c5f2d186ca535a725f0687b7bdef5037a0555",
-    "size":  57925482,
+    "version":  "0.2.26",
+    "sha256":  "562daef01384097227bdc51bdfcde2f815830a66975ca2d4656d2ba3d72b0c01",
+    "size":  58867821,
     "chunks":  [
-                   "v0.2.25-part00",
-                   "v0.2.25-part01",
-                   "v0.2.25-part02",
-                   "v0.2.25-part03"
+                   "v0.2.26-part00",
+                   "v0.2.26-part01",
+                   "v0.2.26-part02",
+                   "v0.2.26-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks it, the app switches to LOW LATENCY and explains why;Picking another input mode after an error tries again right away;Each input mode has a short explanation under its button;Far fewer dropouts with RTX noise removal;Check for updates shows what\u0027s new with an UPDATE NOW button in the menu, and the top bar button opens the same notes;Uses less CPU while the window is in the background",
-    "released_at":  "2026-12-18T10:51:17.2020068Z"
+    "notes":  "New EDIT tab: open any audio file (WAV, FLAC, MP3, M4A, OGG), then cut, copy, paste, fade, change the level, undo and export WAV or FLAC without touching the original;New Visual style setting: REALISTIC shows standard studio displays (peak and RMS waveform, peak meters, EBU R128 loudness, spectrogram, EQ grid), and BLUEPRINT keeps the print look;Hear your recordings in Audiobook: compare takes of each sentence, keep the best one, and play a sentence or a whole chapter;PDF books: with the free PDF add-on, PDFs open with cleaner text and a PAGE view shows the real pages while Follow highlights where you are;Scanned books: with the free SCANNED PAGES add-on, picture-only pages are read with text recognition and become part of the book;Headers, page numbers, footnotes and similar parts are found and skipped when reading aloud, and you can turn each back on;WHITE PAGE shows the script as black text on white paper;FlexASIO settings in the INPUT panel, and the mic restarts by itself when an ASIO driver asks;The virtual mic reconnects by itself if its device is unplugged or reset;Updates are only downloaded from the Atomic Voice website over a secure connection",
+    "released_at":  "2026-12-18T14:35:40.2152821Z"
 }

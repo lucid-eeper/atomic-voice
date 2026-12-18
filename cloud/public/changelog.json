@@ -1,5 +1,21 @@
 [
     {
+        "version":  "v0.2.26",
+        "title":  "Audio Editor, PDF Books \u0026 Studio Displays",
+        "items":  [
+                      "New EDIT tab: open any audio file (WAV, FLAC, MP3, M4A, OGG), then cut, copy, paste, fade, change the level, undo and export WAV or FLAC without touching the original",
+                      "New Visual style setting: REALISTIC shows standard studio displays (peak and RMS waveform, peak meters, EBU R128 loudness, spectrogram, EQ grid), and BLUEPRINT keeps the print look",
+                      "Hear your recordings in Audiobook: compare takes of each sentence, keep the best one, and play a sentence or a whole chapter",
+                      "PDF books: with the free PDF add-on, PDFs open with cleaner text and a PAGE view shows the real pages while Follow highlights where you are",
+                      "Scanned books: with the free SCANNED PAGES add-on, picture-only pages are read with text recognition and become part of the book",
+                      "Headers, page numbers, footnotes and similar parts are found and skipped when reading aloud, and you can turn each back on",
+                      "WHITE PAGE shows the script as black text on white paper",
+                      "FlexASIO settings in the INPUT panel, and the mic restarts by itself when an ASIO driver asks",
+                      "The virtual mic reconnects by itself if its device is unplugged or reset",
+                      "Updates are only downloaded from the Atomic Voice website over a secure connection"
+                  ]
+    },
+    {
         "version":  "v0.2.25",
         "title":  "Input Modes, Fewer Dropouts \u0026 Updates In The Menu",
         "items":  [
