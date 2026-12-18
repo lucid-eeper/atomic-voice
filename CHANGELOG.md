@@ -7,6 +7,14 @@
 - Realistic Chain displays: smooth analyser and EQ curve on a labelled Hz / dB grid with coloured numbered band handles, a colour spectrogram, input/output transfer curves with a gain-reduction meter for the gate and compressor, and a clean frequency strip.
 - Works in Dark and Light themes. The Blueprint look is unchanged.
 
+## v0.2.25 — Input Modes, Fewer Dropouts & Updates In The Menu
+- Choosing EXCLUSIVE no longer breaks the other modes. If Windows blocks exclusive use of your mic, the app switches to LOW LATENCY and explains why.
+- After an error, picking another input mode tries again right away.
+- Each input mode (ASIO, LOW LATENCY, EXCLUSIVE, STANDARD) has a short explanation under its button.
+- Far fewer dropouts with RTX noise removal: the virtual mic keeps a little more sound in reserve after a dropout.
+- Check for updates now shows what's new, with an UPDATE NOW button right in the menu. The top bar button opens the same notes.
+- Uses less CPU: the window redraws less often while it is behind other windows, and the audio thread wakes far less often.
+
 ## v0.2.24 — Setup Guide & Clearer Labels
 - New setup guide on first launch: pick your mic, pick your virtual mic, then test. Run it again any time from Settings.
 - SETTINGS has its own button in the top bar. The + tab now only opens workspaces, and disappears once all three are open.

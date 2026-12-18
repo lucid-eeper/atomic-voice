@@ -2561,7 +2561,67 @@ impl eframe::App for VoiceApp {
         eframe::set_value(storage, SETTINGS_KEY, &self.s);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t0 = std::time::Instant::now();
+        if std::env::var_os("AV_PROF").is_some() {
+            for c in ui.ctx().repaint_causes() {
+                prof::cause(format!("{c}"));
+            }
+        }
+        self.ui_frame(ui, frame);
+        prof::record("ui", t0.elapsed(), frame.info().cpu_usage);
+    }
+}
+
+/// Opt-in frame timing (set AV_PROF=1), printed to stderr every 3 s.
+mod prof {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static ACC: RefCell<(Option<Instant>, std::collections::BTreeMap<&'static str, (u32, Duration)>, u32, f32)> =
+            RefCell::new((None, Default::default(), 0, 0.0));
+    }
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("AV_PROF").is_some())
+    }
+    thread_local! { static CAUSES: RefCell<std::collections::BTreeMap<String, u32>> = RefCell::new(Default::default()); }
+    pub fn cause(c: String) {
+        CAUSES.with(|m| *m.borrow_mut().entry(c).or_default() += 1);
+    }
+    pub fn add(label: &'static str, d: Duration) {
+        if !on() { return; }
+        ACC.with(|a| { let mut a = a.borrow_mut(); let e = a.1.entry(label).or_default(); e.0 += 1; e.1 += d; });
+    }
+    pub fn record(label: &'static str, d: Duration, cpu: Option<f32>) {
+        if !on() { return; }
+        add(label, d);
+        ACC.with(|a| {
+            let mut a = a.borrow_mut();
+            a.2 += 1;
+            a.3 += cpu.unwrap_or(0.0);
+            let start = *a.0.get_or_insert_with(Instant::now);
+            if start.elapsed() >= Duration::from_secs(3) {
+                let secs = start.elapsed().as_secs_f32();
+                let mut line = format!("[prof] {:.1} fps, eframe cpu {:.2} ms/frame", a.2 as f32 / secs, a.3 * 1000.0 / a.2.max(1) as f32);
+                for (k, (n, t)) in a.1.iter() {
+                    line += &format!(" | {k} {:.2} ms", t.as_secs_f32() * 1000.0 / (*n).max(1) as f32);
+                }
+                eprintln!("{line}");
+                CAUSES.with(|m| {
+                    let mut v: Vec<_> = m.borrow().iter().map(|(k, n)| (*n, k.clone())).collect();
+                    v.sort_by(|x, y| y.0.cmp(&x.0));
+                    for (n, k) in v.iter().take(6) { eprintln!("    repaint x{n}: {k}"); }
+                    m.borrow_mut().clear();
+                });
+                *a = (Some(Instant::now()), Default::default(), 0, 0.0);
+            }
+        });
+    }
+}
+
+impl VoiceApp {
+    fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
         if self.window_restored {
@@ -2807,7 +2867,11 @@ impl eframe::App for VoiceApp {
             || self.file_pick_rx.is_some()
             || self.rv.demo.is_some()
         {
-            ctx.request_repaint_after(Duration::from_millis(33));
+            // Live meters: 30 fps while the window is in use, 10 fps while it sits
+            // behind other windows (drawing to the screen is most of the window's cost).
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            let busy = self.punch_roll_until.is_some() || self.master_rx.is_some();
+            ctx.request_repaint_after(Duration::from_millis(if focused || busy { 33 } else { 100 }));
         }
 
         self.anim_t += dt;
@@ -3368,6 +3432,7 @@ impl eframe::App for VoiceApp {
         }
 
         // --- Active Page -----------------------------------------------------
+        let t_page = std::time::Instant::now();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(10)))
             .show(ui, |ui| match self.page {
@@ -3378,6 +3443,7 @@ impl eframe::App for VoiceApp {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.workspaces_page_ui(ui, pal));
                 }
             });
+        prof::add("page", t_page.elapsed());
 
         // Bottom-right resize grip + crisp 1.5px outer frame
         let vp_rect = ctx.content_rect();

@@ -582,7 +582,11 @@ impl InputState {
         }
         self.stats.input_cb_frames.store(frames as u64, Ordering::Relaxed);
         self.stats.input_callbacks.fetch_add(1, Ordering::Relaxed);
-        self.worker.unpark();
+        // Wake the processing thread only once a whole 10 ms frame is waiting: with
+        // tiny driver buffers (32 samples) this saves well over a thousand wake-ups a second.
+        if self.proc_tx.buffer().capacity() - self.proc_tx.slots() >= FRAME {
+            self.worker.unpark();
+        }
     }
 }
 
