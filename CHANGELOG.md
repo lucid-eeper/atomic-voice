@@ -1,6 +1,7 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+- Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons. A plain letter or number works too; the app notes that the key then mutes instead of typing in other apps.
 
 ## v0.2.27 — Cleaner Design & Readable Studio Displays
 - Fewer dropouts with RTX noise removal on laptops: while an RTX mode is chosen, Atomic Voice asks the NVIDIA driver to keep the GPU at full speed for this app only (the "Prefer maximum performance" setting). Before, the GPU could stay at its idle speed and some 10 ms audio frames finished late. Takes effect the next time the app starts; switching to another mode turns it off at the next start, and uninstalling removes it.
