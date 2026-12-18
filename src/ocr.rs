@@ -6,7 +6,7 @@
 //! word's characters fall along the line.
 
 use anyhow::{anyhow, Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tract_onnx::pb;
 use tract_onnx::prelude::*;
 
@@ -337,6 +337,130 @@ fn sort_reading_order(b: &mut [[f32; 4]]) {
         }
         b[i..j].sort_by(|p, q| p[0].partial_cmp(&q[0]).unwrap_or(std::cmp::Ordering::Equal));
         i = j;
+    }
+}
+
+/// What a background OCR job reports.
+pub enum OcrEvent {
+    /// A page was read (or came from the cache).
+    Page(u32, Vec<OcrWord>),
+    /// The models could not be loaded; no more pages will come.
+    Failed(String),
+    /// Every page is done.
+    Done,
+}
+
+/// Reads the scanned pages of one PDF on a background thread, a page at a time, caching each
+/// page's words on disk so a book is only ever read once. Dropping the job stops it after the
+/// page in progress.
+pub struct OcrJob {
+    pub rx: crossbeam_channel::Receiver<OcrEvent>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for OcrJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Page images are rendered this wide for OCR (about 150 dpi on a book page).
+const OCR_RENDER_W: u32 = 1240;
+
+/// Cache folder for one PDF: changes when the file changes (size or modified time).
+pub fn cache_dir_for(root: &Path, pdf: &Path) -> PathBuf {
+    let meta = std::fs::metadata(pdf).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = format!("{}|{size}|{mtime}", pdf.display().to_string().to_lowercase());
+    root.join("ocr").join(format!("{:016x}", crate::takebook::hash_text(&key)))
+}
+
+fn page_cache(dir: &Path, page: u32) -> PathBuf {
+    dir.join(format!("p{page}.json"))
+}
+
+/// Words of a page read earlier, if cached.
+pub fn cached_page(dir: &Path, page: u32) -> Option<Vec<OcrWord>> {
+    serde_json::from_str(&std::fs::read_to_string(page_cache(dir, page)).ok()?).ok()
+}
+
+impl OcrJob {
+    /// `models` = (detection, recognition, alphabet) files of the OCR add-on.
+    pub fn start(mut pdf: crate::pdf::PdfService, path: PathBuf, pages: Vec<u32>, cache: PathBuf, models: (PathBuf, PathBuf, PathBuf)) -> OcrJob {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
+        let _ = std::thread::Builder::new().name("voice-ocr".into()).spawn(move || {
+            lower_thread_priority();
+            let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+            // Cached pages first: instant.
+            let mut todo = Vec::new();
+            for p in pages {
+                match cached_page(&cache, p) {
+                    Some(w) => {
+                        let _ = tx.send(OcrEvent::Page(p, w));
+                    }
+                    None => todo.push(p),
+                }
+            }
+            if !todo.is_empty() && !stopped() {
+                let ocr = match Ocr::load(&models.0, &models.1, &models.2) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let _ = tx.send(OcrEvent::Failed(format!("{e:#}")));
+                        return;
+                    }
+                };
+                let _ = std::fs::create_dir_all(&cache);
+                for p in todo {
+                    if stopped() {
+                        return;
+                    }
+                    let img = pdf.render_for(&path, p, OCR_RENDER_W).recv().ok().flatten();
+                    let words = match img {
+                        Some(r) => {
+                            let [w, h] = r.image.size();
+                            let rgb: Vec<u8> = r.image.as_raw().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+                            ocr.read_page(&Rgb { w, h, px: &rgb }).unwrap_or_default()
+                        }
+                        None => Vec::new(),
+                    };
+                    if let Ok(js) = serde_json::to_string(&words) {
+                        let f = page_cache(&cache, p);
+                        let tmp = f.with_extension("json.tmp");
+                        if std::fs::write(&tmp, js).is_ok() {
+                            let _ = std::fs::rename(tmp, f);
+                        }
+                    }
+                    if tx.send(OcrEvent::Page(p, words)).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(OcrEvent::Done);
+        });
+        OcrJob { rx, cancel }
+    }
+}
+
+/// OCR is background work: keep it from competing with the audio and the UI.
+fn lower_thread_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(h: isize, p: i32) -> i32;
+        }
+        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
     }
 }
 

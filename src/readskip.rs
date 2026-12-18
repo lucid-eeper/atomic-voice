@@ -251,6 +251,43 @@ pub fn classify(layout: &PdfLayout, page_first_word: &[usize]) -> Vec<Block> {
     blocks
 }
 
+/// The block holding word `w` (blocks are in word order).
+pub fn block_of_word(blocks: &[Block], w: usize) -> Option<usize> {
+    let i = blocks.partition_point(|b| b.end <= w);
+    blocks.get(i).filter(|b| b.first <= w).map(|_| i)
+}
+
+/// How many blocks of each kind the book has.
+pub fn kind_counts(blocks: &[Block]) -> BTreeMap<Kind, usize> {
+    let mut m = BTreeMap::new();
+    for b in blocks {
+        *m.entry(b.kind).or_insert(0) += 1;
+    }
+    m
+}
+
+impl BookRules {
+    /// Flip one block against its kind.
+    pub fn flip(&mut self, b: &Block) {
+        if !self.flips.remove(&(b.page, b.index)) {
+            self.flips.insert((b.page, b.index));
+        }
+    }
+
+    /// Read or skip every block of a kind ("everything like this"); single flips of that kind
+    /// are cleared so the choice covers them all.
+    pub fn set_kind(&mut self, k: Kind, read: bool, blocks: &[Block]) {
+        if read == k.read_by_default() {
+            self.kinds.remove(&k);
+        } else {
+            self.kinds.insert(k, read);
+        }
+        for b in blocks.iter().filter(|b| b.kind == k) {
+            self.flips.remove(&(b.page, b.index));
+        }
+    }
+}
+
 /// Per-word "skip" from blocks and the reader's choices.
 pub fn word_skip(n_words: usize, blocks: &[Block], rules: &BookRules) -> Vec<bool> {
     let mut skip = vec![false; n_words];
@@ -312,6 +349,11 @@ mod tests {
         assert!(!skip[hdr.first]);
         let fnote = blocks.iter().find(|b| b.kind == Kind::Footnote).unwrap();
         assert!(!skip[fnote.first]);
+        // "Skip everything like this" clears the single flip; looking up blocks by word works.
+        rules.set_kind(Kind::Header, false, &blocks);
+        assert!(rules.flips.is_empty() && rules.kinds.get(&Kind::Header).is_none());
+        assert_eq!(block_of_word(&blocks, hdr.first), blocks.iter().position(|b| b == hdr));
+        assert_eq!(kind_counts(&blocks).get(&Kind::Header), Some(&6));
     }
 
     #[test]

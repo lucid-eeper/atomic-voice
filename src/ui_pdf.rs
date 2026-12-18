@@ -5,8 +5,11 @@
 use super::*;
 use crate::addons::{self, Addon};
 use crate::models::PackState;
+use crate::ocr::{self, OcrEvent, OcrJob, OcrWord};
 use crate::pdf::{self, PdfLayout};
+use crate::readskip::{self, Block, BookRules, Kind};
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Rendered pages kept as textures (each is a few MB).
 const PAGE_CACHE: usize = 8;
@@ -28,6 +31,33 @@ pub(super) struct PdfView {
     pub pending: Vec<(u32, u32)>,
     /// Doc generation the maps were built for.
     pub doc_gen: u64,
+    /// The PDF as PDFium read it, before OCR words were added.
+    pub base: Option<Arc<PdfLayout>>,
+    pub ocr_job: Option<OcrJob>,
+    /// Words read from scanned pages so far.
+    pub ocr_words: Vec<(u32, Vec<OcrWord>)>,
+    /// Scanned pages in the book.
+    pub ocr_total: usize,
+    /// All scanned pages are read (or there is nothing to read).
+    pub ocr_done: bool,
+    /// Read but not yet put into the script (waits while recording).
+    pub ocr_ready: bool,
+    pub ocr_note: Option<String>,
+    pub ocr_checked: Option<Instant>,
+    /// Read/Skip blocks of the current layout, the reader's choices and the per-word result.
+    pub blocks: Vec<Block>,
+    pub rules: BookRules,
+    pub rules_key: String,
+    pub word_skip: Vec<bool>,
+    /// Block the right-click menu is about.
+    pub menu_block: Option<usize>,
+}
+
+/// A change picked from the Read/Skip menu or bar.
+#[derive(Clone, Copy)]
+pub(super) enum SkipAct {
+    Flip(usize),
+    Kind(Kind, bool),
 }
 
 fn is_pdf_path(p: &str) -> bool {
@@ -88,6 +118,256 @@ impl VoiceApp {
         self.pdfv.tex.clear();
         self.pdfv.tex_used.clear();
         self.pdfv.pending.clear();
+        self.refresh_read_skip(true);
+    }
+
+    /// Work out which words are read aloud and tell the reader. `reclassify` re-finds the
+    /// blocks (new layout); otherwise only the reader's choices changed.
+    pub(super) fn refresh_read_skip(&mut self, reclassify: bool) {
+        let Some(layout) = self.pdfv.layout.clone() else { return };
+        if reclassify {
+            self.pdfv.blocks = readskip::classify(&layout, &self.pdfv.page_first_word);
+            let key = layout.path.display().to_string().to_lowercase();
+            if key != self.pdfv.rules_key {
+                self.pdfv.rules = play::app_data_dir().map(|d| BookRules::load(&d, &key)).unwrap_or_default();
+                self.pdfv.rules_key = key;
+            }
+        }
+        self.pdfv.word_skip = readskip::word_skip(layout.words.len(), &self.pdfv.blocks, &self.pdfv.rules);
+        let tok_skip: Vec<bool> = self
+            .pdfv
+            .tok_word
+            .iter()
+            .map(|&w| self.pdfv.word_skip.get(w as usize).copied().unwrap_or(false))
+            .collect();
+        if self.reader_doc.apply_skip(&tok_skip) {
+            self.recount_chapters();
+        }
+        // A new book should not start on a running header or page number.
+        if reclassify && self.reader_doc.tokens.get(self.reader_follower.cursor).is_some_and(|t| t.skip) {
+            let t = self.reader_doc.next_readable(self.reader_follower.cursor);
+            self.reader_follower.jump_to(&self.reader_doc, t);
+        }
+        self.reader_layout = None;
+    }
+
+    pub(super) fn apply_skip_act(&mut self, act: SkipAct) {
+        match act {
+            SkipAct::Flip(bi) => {
+                if let Some(b) = self.pdfv.blocks.get(bi).cloned() {
+                    self.pdfv.rules.flip(&b);
+                }
+            }
+            SkipAct::Kind(k, read) => {
+                let blocks = std::mem::take(&mut self.pdfv.blocks);
+                self.pdfv.rules.set_kind(k, read, &blocks);
+                self.pdfv.blocks = blocks;
+            }
+        }
+        if let Some(d) = play::app_data_dir() {
+            let _ = self.pdfv.rules.save(&d, &self.pdfv.rules_key);
+        }
+        self.refresh_read_skip(false);
+    }
+
+    /// Block of a reader word, if the book is a PDF.
+    pub(super) fn block_of_token(&self, tok: usize) -> Option<usize> {
+        let w = self.pdfv.tok_word.get(tok).copied().filter(|&w| w != u32::MAX)?;
+        readskip::block_of_word(&self.pdfv.blocks, w as usize)
+    }
+
+    /// Right-click menu for one block: read/skip it, or everything like it.
+    pub(super) fn read_skip_menu(&self, ui: &mut egui::Ui, act: &mut Option<SkipAct>) {
+        let Some(bi) = self.pdfv.menu_block else {
+            ui.close();
+            return;
+        };
+        let Some(b) = self.pdfv.blocks.get(bi) else { return };
+        let read = self.pdfv.rules.block_read(b);
+        let kind_read = self.pdfv.rules.kind_read(b.kind);
+        ui.label(RichText::new(format!("{} · {}", b.kind.label(), if read { "READ ALOUD" } else { "SKIPPED" })).monospace().size(10.5).strong());
+        ui.separator();
+        if ui.button(if read { "Skip this part" } else { "Read this part" }).clicked() {
+            *act = Some(SkipAct::Flip(bi));
+            ui.close();
+        }
+        if b.kind != Kind::Body {
+            let what = b.kind.label().to_lowercase();
+            let all = if kind_read { format!("Skip all {what}") } else { format!("Read all {what}") };
+            if ui.button(all).clicked() {
+                *act = Some(SkipAct::Kind(b.kind, !kind_read));
+                ui.close();
+            }
+        }
+    }
+
+    /// Row above the book: which kinds of text are read aloud, and OCR progress.
+    pub(super) fn read_skip_bar_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        if self.pdfv.layout.is_none() {
+            return;
+        }
+        let counts = readskip::kind_counts(&self.pdfv.blocks);
+        let kinds: Vec<(Kind, usize)> = Kind::ALL.iter().filter(|k| **k != Kind::Body).filter_map(|k| counts.get(k).map(|n| (*k, *n))).collect();
+        let ocr_line = if let Some(n) = &self.pdfv.ocr_note {
+            Some((n.clone(), true))
+        } else if self.pdfv.ocr_job.is_some() {
+            Some((format!("READING SCANNED PAGES {} / {}", self.pdfv.ocr_words.len(), self.pdfv.ocr_total), false))
+        } else if self.pdfv.ocr_ready {
+            Some(("SCANNED PAGES READ · ADDED WHEN RECORDING STOPS".to_string(), false))
+        } else {
+            None
+        };
+        if kinds.is_empty() && ocr_line.is_none() {
+            return;
+        }
+        let mut act = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+            if !kinds.is_empty() {
+                let mut found: Vec<String> = Vec::new();
+                ui.label(RichText::new("READ ALOUD").monospace().size(10.0).color(pal.muted)).on_hover_text(
+                    "Parts of the book that are usually not read aloud. Lit = read aloud, dark = skipped.\nRight-click any part of the page to change just that one.",
+                );
+                for (k, n) in kinds {
+                    let mut on = self.pdfv.rules.kind_read(k);
+                    let label = k.label();
+                    let w = measure_mono_text_w(ui, label, 10.0) + 30.0;
+                    if ink_toggle_w(ui, pal, label, &mut on, w, 22.0) {
+                        act = Some(SkipAct::Kind(k, on));
+                    }
+                    found.push(format!("{label}: {n}"));
+                }
+                ui.label(RichText::new("?").monospace().size(10.0).color(pal.muted)).on_hover_text(format!("Found in this book · {}", found.join(" · ")));
+            }
+            if let Some((msg, warn)) = ocr_line {
+                if self.pdfv.ocr_job.is_some() {
+                    ui.spinner();
+                }
+                ui.label(RichText::new(msg).monospace().size(10.0).color(if warn { pal.amber } else { pal.muted }));
+            }
+        });
+        if let Some(a) = act {
+            self.apply_skip_act(a);
+        }
+    }
+
+    /// Read the scanned pages of the open PDF in the background (needs the OCR add-on).
+    pub(super) fn start_ocr(&mut self) {
+        let Some(base) = self.pdfv.base.clone() else { return };
+        let n = base.image_only_pages.len();
+        self.pdfv.ocr_total = n;
+        if n == 0 {
+            self.pdfv.ocr_done = true;
+            return;
+        }
+        let models = (addons::file(&addons::OCR, "det.onnx"), addons::file(&addons::OCR, "rec.onnx"), addons::file(&addons::OCR, "rec.yml"));
+        let (Some(det), Some(rec), Some(yml)) = models else {
+            self.pdfv.ocr_note = Some(format!(
+                "{n} SCANNED PAGE(S) HAVE NO TEXT · DOWNLOAD THE SCANNED PAGES ADD-ON IN SETTINGS > ADD-ONS TO READ THEM"
+            ));
+            return;
+        };
+        let Some(root) = play::app_data_dir() else { return };
+        self.pdfv.ocr_note = None;
+        self.pdfv.ocr_words.clear();
+        let cache = ocr::cache_dir_for(&root, &base.path);
+        let handle = self.pdf_svc.job_handle();
+        self.pdfv.ocr_job = Some(OcrJob::start(handle, base.path.clone(), base.image_only_pages.clone(), cache, (det, rec, yml)));
+    }
+
+    fn tick_ocr(&mut self, ctx: &egui::Context) {
+        // The add-on was installed while a book with scans is open: start now.
+        if self.pdfv.ocr_job.is_none() && !self.pdfv.ocr_done && self.pdfv.ocr_note.is_some() {
+            let due = self.pdfv.ocr_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+            if due {
+                self.pdfv.ocr_checked = Some(Instant::now());
+                if addons::is_installed(&addons::OCR) {
+                    self.start_ocr();
+                }
+            }
+        }
+        if let Some(job) = &self.pdfv.ocr_job {
+            let mut finished = false;
+            while let Ok(ev) = job.rx.try_recv() {
+                match ev {
+                    OcrEvent::Page(p, w) => self.pdfv.ocr_words.push((p, w)),
+                    OcrEvent::Failed(e) => {
+                        self.pdfv.ocr_note = Some(format!("TEXT RECOGNITION COULD NOT START: {e}"));
+                        self.pdfv.ocr_done = true;
+                        finished = true;
+                        break;
+                    }
+                    OcrEvent::Done => {
+                        self.pdfv.ocr_done = true;
+                        self.pdfv.ocr_ready = true;
+                        finished = true;
+                        break;
+                    }
+                }
+            }
+            if finished {
+                self.pdfv.ocr_job = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        if self.pdfv.ocr_ready && !self.is_recording_now() {
+            self.apply_ocr();
+        }
+    }
+
+    /// Put the words read from scanned pages into the book, keeping the reading position.
+    fn apply_ocr(&mut self) {
+        self.pdfv.ocr_ready = false;
+        let Some(base) = self.pdfv.base.clone() else { return };
+        let found: usize = self.pdfv.ocr_words.iter().map(|(_, w)| w.len()).sum();
+        if found == 0 {
+            self.pdfv.ocr_note = Some("NO TEXT FOUND ON THE SCANNED PAGES".into());
+            return;
+        }
+        let new = Arc::new(pdf::rebuild_with_words(&base, &self.pdfv.ocr_words));
+        let script_is_pdf_text = self.s.reader_text == base.text;
+        if !script_is_pdf_text {
+            // Already the OCR'd text (reopened book) or the reader edited it: only re-map.
+            self.set_pdf_layout(new);
+            return;
+        }
+        // Where the reader is, as a place on the page, to find it again in the new text.
+        let here = self
+            .pdfv
+            .tok_word
+            .get(self.reader_follower.cursor)
+            .copied()
+            .and_then(|w| self.pdfv.layout.as_ref()?.words.get(w as usize).map(|w| (w.page, w.rect)));
+        let keep = (
+            self.pdfv.base.take(),
+            std::mem::take(&mut self.pdfv.ocr_words),
+            self.pdfv.ocr_total,
+            self.pdfv.rules_key.clone(),
+            std::mem::take(&mut self.pdfv.rules),
+        );
+        let title = self.s.reader_title.clone();
+        let path = self.s.reader_path.clone();
+        let page_view = self.s.reader_page_view;
+        self.load_reader_text(title, new.text.clone(), path);
+        self.s.reader_page_view = page_view;
+        (self.pdfv.base, self.pdfv.ocr_words, self.pdfv.ocr_total, self.pdfv.rules_key, self.pdfv.rules) = keep;
+        self.pdfv.ocr_done = true;
+        self.set_pdf_layout(new.clone());
+        if let Some((pg, r)) = here {
+            if let Some(t) = new
+                .words
+                .iter()
+                .position(|w| w.page == pg && w.rect == r)
+                .and_then(|w| self.pdfv.word_tok.get(w).copied())
+                .filter(|&t| t != u32::MAX)
+            {
+                self.reader_follower.jump_to(&self.reader_doc, t as usize);
+            }
+        }
+        self.scroll_to_active_word = true;
+        let pages = self.pdfv.ocr_words.len();
+        self.reader_status = Some((format!("Read {pages} scanned page(s) with text recognition; they are part of the book now."), false));
     }
 
     /// Each frame: finish a PDF open, take rendered pages.
@@ -104,14 +384,10 @@ impl VoiceApp {
                                 self.load_reader_text(title, layout.text.clone(), path);
                                 self.s.ws_audiobook = true;
                                 self.page = AppPage::Audiobook;
-                                if !layout.image_only_pages.is_empty() {
-                                    self.reader_status = Some((
-                                        format!("{} page(s) are scans with no text; they are skipped for now.", layout.image_only_pages.len()),
-                                        false,
-                                    ));
-                                }
                             }
+                            self.pdfv.base = Some(layout.clone());
                             self.set_pdf_layout(layout);
+                            self.start_ocr();
                         }
                         Err(e) => {
                             if as_script {
@@ -133,6 +409,7 @@ impl VoiceApp {
                 Err(_) => self.pdfv.open_rx = None,
             }
         }
+        self.tick_ocr(ctx);
         // The script was re-parsed (edited): rebuild the word map.
         if self.pdfv.layout.is_some() && self.pdfv.doc_gen != self.reader_doc_gen {
             if let Some(l) = self.pdfv.layout.clone() {
@@ -223,6 +500,8 @@ impl VoiceApp {
         let active_word = self.pdfv.tok_word.get(active_tok).copied().filter(|&w| w != u32::MAX);
         let mut jump: Option<usize> = None;
         let mut scroll_target: Option<Rect> = None;
+        let mut skip_act: Option<SkipAct> = None;
+        let mut hover_block: Option<(usize, bool)> = None;
         frame.show(ui, |ui| {
             ui.set_width(avail_w - 20.0);
             let view_w = (avail_w - 40.0).max(200.0);
@@ -243,6 +522,9 @@ impl VoiceApp {
                     let content_w = page_w.max(ui.available_width());
                     let (content, resp) = ui.allocate_exact_size(egui::vec2(content_w, total_h), egui::Sense::click());
                     let left = content.left() + ((content_w - page_w) * 0.5).max(0.0);
+                    if resp.secondary_clicked() {
+                        self.pdfv.menu_block = None; // set again below if a part of a page was hit
+                    }
                     let vis = viewport.translate(content.min.to_vec2());
                     let p = ui.painter();
                     let want_px = ((page_w * ppp / 128.0).ceil() * 128.0) as u32;
@@ -282,16 +564,37 @@ impl VoiceApp {
                         if !r.intersects(vis) {
                             continue;
                         }
+                        // Skipped parts: shaded, with what they are on hover; right-click to change.
+                        let hover = resp.hover_pos().filter(|hp| r.contains(*hp));
+                        let bs = self.pdfv.blocks.partition_point(|b| (b.page as usize) < pi);
+                        let be = self.pdfv.blocks.partition_point(|b| (b.page as usize) <= pi);
+                        for bi in bs..be {
+                            let blk = &self.pdfv.blocks[bi];
+                            let br = word_rect(r, blk.rect).expand(3.0);
+                            let read = self.pdfv.rules.block_read(blk);
+                            let hovered = hover.is_some_and(|hp| br.contains(hp));
+                            if !read {
+                                p.rect_filled(br, 0.0, Color32::from_rgba_unmultiplied(110, 110, 120, 70));
+                                p.line_segment([br.left_top(), br.left_bottom()], Stroke::new(2.0, pal.amber));
+                            }
+                            if hovered && (!read || blk.kind != Kind::Body) {
+                                p.rect_stroke(br, 0.0, Stroke::new(1.0, pal.amber), egui::StrokeKind::Outside);
+                                hover_block = Some((bi, read));
+                            }
+                            if resp.secondary_clicked() && resp.interact_pointer_pos().is_some_and(|hp| br.contains(hp)) {
+                                self.pdfv.menu_block = Some(bi);
+                            }
+                        }
                         // Highlights: current word, its sentence, recorded sentences.
                         let (a, b) = (self.pdfv.page_first_word[pi], self.pdfv.page_first_word[pi + 1]);
-                        let hover = resp.hover_pos().filter(|hp| r.contains(*hp));
                         for wi in a..b {
                             let wd = &layout.words[wi];
                             let tok = self.pdfv.word_tok[wi];
                             if tok == u32::MAX {
                                 continue;
                             }
-                            let sid = self.reader_doc.tokens.get(tok as usize).map(|t| t.sentence_id);
+                            let skipped = self.pdfv.word_skip.get(wi).copied().unwrap_or(false);
+                            let sid = self.reader_doc.tokens.get(tok as usize).filter(|_| !skipped).map(|t| t.sentence_id);
                             for nr in std::iter::once(wd.rect).chain(wd.rect2) {
                                 let wr = word_rect(r, nr);
                                 if Some(wi as u32) == active_word {
@@ -314,6 +617,12 @@ impl VoiceApp {
                             }
                         }
                     }
+                    if self.pdfv.menu_block.is_some() {
+                        resp.context_menu(|ui| self.read_skip_menu(ui, &mut skip_act));
+                    } else if let Some((bi, read)) = hover_block {
+                        let b = &self.pdfv.blocks[bi];
+                        resp.clone().on_hover_text(format!("{} · {} · right-click to change", b.kind.label(), if read { "read aloud" } else { "skipped" }));
+                    }
                     if self.scroll_to_active_word {
                         if let Some(t) = scroll_target {
                             ui.scroll_to_rect(t, Some(egui::Align::Center));
@@ -324,6 +633,9 @@ impl VoiceApp {
         });
         if let Some(t) = jump {
             self.reader_follower.jump_to(&self.reader_doc, t);
+        }
+        if let Some(a) = skip_act {
+            self.apply_skip_act(a);
         }
     }
 

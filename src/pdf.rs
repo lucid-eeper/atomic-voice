@@ -315,10 +315,11 @@ fn build_text(layout: &mut PdfLayout, pages_lines: Vec<Vec<Line>>) {
     let mut text = String::new();
     let mut words: Vec<PdfWord> = Vec::new();
     for (pi, lines) in pages_lines.into_iter().enumerate() {
-        // Typical line pitch on this page.
+        // Typical line pitch on this page: the lower quartile, so paragraph gaps, headings and
+        // footers on a short page do not pass for normal line spacing.
         let mut pitches: Vec<f32> = lines.windows(2).map(|w| w[1].top - w[0].top).filter(|d| *d > 0.0).collect();
         pitches.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let pitch = pitches.get(pitches.len().saturating_sub(1) / 2).copied().unwrap_or(0.03);
+        let pitch = pitches.get(pitches.len().saturating_sub(1) / 4).copied().unwrap_or(0.03);
         let mut prev: Option<(f32, f32)> = None;
         for line in lines {
             let new_para = match prev {
@@ -327,7 +328,12 @@ fn build_text(layout: &mut PdfLayout, pages_lines: Vec<Vec<Line>>) {
                     let t = text.trim_end();
                     t.is_empty() || t.ends_with(['.', '!', '?', '"', '\u{201d}', ':'])
                 }
-                Some((ptop, _)) => line.top - ptop > pitch * 1.45,
+                Some((ptop, pbottom)) => {
+                    // A bigger gap than usual, or a change of type size (heading, running
+                    // header, footnote) starts a new paragraph.
+                    let (h, ph) = (line.bottom - line.top, pbottom - ptop);
+                    line.top - ptop > pitch * 1.45 || (h > 0.0 && ph > 0.0 && (h / ph > 1.3 || ph / h > 1.3))
+                }
             };
             if new_para {
                 if !text.is_empty() && !text.ends_with('\n') {
