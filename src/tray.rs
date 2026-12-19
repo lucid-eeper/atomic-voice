@@ -1194,6 +1194,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                         std::thread::spawn(|| {
                             std::thread::sleep(std::time::Duration::from_millis(600));
+                            crate::applog::end_session("quit from the tray");
                             std::process::exit(0);
                         });
                     }

@@ -29,6 +29,8 @@ mod play;
 mod pdfui;
 #[path = "ui_edit.rs"]
 mod edit_ui;
+#[path = "ui_log.rs"]
+mod ui_log;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -336,6 +338,8 @@ pub struct VoiceApp {
     last_reconnect_try: std::time::Instant,
     /// Zoom factor last handed to egui, to tell a Ctrl +/- change from a settings change.
     applied_zoom: f32,
+    /// What the troubleshooting log last wrote (settings, devices, audio state).
+    logw: ui_log::LogWatch,
 }
 
 impl VoiceApp {
@@ -377,6 +381,10 @@ impl VoiceApp {
         }
         let params = Arc::new(Params::default());
         s.apply_to(&params);
+        // On the first run the setup guide asks first; nothing is written until it closes.
+        if !first_run {
+            crate::applog::set_enabled(s.log_enabled);
+        }
 
         let speech = SpeechRecognizer::start();
         let reader_doc = if s.ws_audiobook {
@@ -526,6 +534,7 @@ impl VoiceApp {
             auto_reconnect: false,
             last_reconnect_try: std::time::Instant::now(),
             applied_zoom: 0.0,
+            logw: ui_log::LogWatch::default(),
         };
         if app.s.auto_check_updates {
             app.updater.check_now();
@@ -917,7 +926,8 @@ impl VoiceApp {
 
     /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
     fn setup_guide_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let step = self.setup_step.unwrap_or(0).min(3);
+        const STEPS: u8 = 5;
+        let step = self.setup_step.unwrap_or(0).min(STEPS - 1);
         let mut next: Option<Option<u8>> = None;
         let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
         egui::Modal::new(egui::Id::unique("setup_guide"))
@@ -930,17 +940,18 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("SETUP GUIDE").monospace().strong().size(14.0).color(pal.ink));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("STEP {} OF 4", step + 1)).monospace().size(11.0).color(pal.muted));
+                        ui.label(RichText::new(format!("STEP {} OF {STEPS}", step + 1)).monospace().size(11.0).color(pal.muted));
                     });
                 });
                 // Step bar
                 let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 4.0), egui::Sense::hover());
-                for k in 0..4 {
+                let seg_w = w / STEPS as f32;
+                for k in 0..STEPS {
                     let seg = Rect::from_min_size(
-                        Pos2::new(bar.left() + k as f32 * (w / 4.0), bar.top()),
-                        egui::vec2(w / 4.0 - 4.0, 4.0),
+                        Pos2::new(bar.left() + k as f32 * seg_w, bar.top()),
+                        egui::vec2(seg_w - 4.0, 4.0),
                     );
-                    ui.painter().rect_filled(seg, 0.0, if k as u8 <= step { pal.accent } else { pal.recessed });
+                    ui.painter().rect_filled(seg, 0.0, if k <= step { pal.accent } else { pal.recessed });
                 }
                 ui.add_space(6.0);
                 let body = |ui: &mut egui::Ui, t: &str| {
@@ -1005,7 +1016,7 @@ impl VoiceApp {
                             }
                         }
                     }
-                    _ => {
+                    3 => {
                         ui.label(RichText::new("4. TEST IT").monospace().strong().size(13.0).color(pal.ink));
                         let running = matches!(self.state, EngineState::Running { .. });
                         if !running {
@@ -1036,6 +1047,34 @@ impl VoiceApp {
                             body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar.");
                         }
                     }
+                    _ => {
+                        ui.label(RichText::new("5. TROUBLESHOOTING LOG").monospace().strong().size(13.0).color(pal.ink));
+                        body(ui, "Atomic Voice keeps a plain-text log on this PC of what it does, so if something goes wrong it can be found and fixed. It is never uploaded; it only leaves your PC if you send it to someone yourself.");
+                        body(ui, "It records versions, your hardware, audio device names, settings, errors and dropouts. It never records your audio, what you say, your scripts, file names, or your user name.");
+                        let mut on = self.s.log_enabled;
+                        ui.horizontal(|ui| {
+                            ink_switch(ui, pal, &mut on);
+                            ui.label(RichText::new(if on { "KEEP A TROUBLESHOOTING LOG" } else { "NO LOG (TURNED OFF)" }).monospace().size(11.5).color(pal.ink));
+                        });
+                        // Applied when the guide closes, so turning it off here means nothing is written.
+                        self.s.log_enabled = on;
+                        let mut show = self.logw.show_details;
+                        let link = ui.add(
+                            egui::Label::new(RichText::new(if show { "Hide the full list" } else { "See exactly what is recorded" }).monospace().size(11.0).underline().color(pal.ink))
+                                .sense(egui::Sense::click()),
+                        );
+                        if link.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if link.clicked() {
+                            show = !show;
+                        }
+                        self.logw.show_details = show;
+                        if show {
+                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| ui_log::log_details_ui(ui, pal, w));
+                        }
+                        body(ui, "You can turn it on or off, open it or delete it any time in SETTINGS > TROUBLESHOOTING LOG.");
+                    }
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -1053,7 +1092,7 @@ impl VoiceApp {
                         next = Some(None);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let last = step == 3;
+                        let last = step == STEPS - 1;
                         if ink_button_w(ui, pal, if last { "FINISH" } else { "NEXT" }, true, true, 110.0, 28.0) {
                             next = Some(if last { None } else { Some(step + 1) });
                         }
@@ -1066,6 +1105,9 @@ impl VoiceApp {
             });
         if let Some(n) = next {
             self.setup_step = n;
+            if n.is_none() {
+                crate::applog::set_enabled(self.s.log_enabled);
+            }
         }
     }
 
@@ -1328,6 +1370,9 @@ impl VoiceApp {
         settings_row(ui, pal, row_w, "Check for updates automatically", "Looks for a new version when the app opens and offers to install it. You can always check at the top of this page.", |ui| {
             ink_switch(ui, pal, &mut self.s.auto_check_updates);
         });
+
+        settings_heading(ui, pal, "TROUBLESHOOTING LOG");
+        self.log_settings_ui(ui, pal, row_w);
     }
 
     /// The + tab: one card per workspace, to open or close it.
@@ -1896,6 +1941,7 @@ impl VoiceApp {
 
     fn poll_engine(&mut self) {
         self.poll_hotplug_devices();
+        self.tick_log();
         if let EngineState::Starting { rx, .. } = &self.state {
             if let Ok(res) = rx.try_recv() {
                 let old = std::mem::replace(&mut self.state, EngineState::Stopped);
@@ -2901,6 +2947,7 @@ impl eframe::App for VoiceApp {
             }
         }
         self.ui_frame(ui, frame);
+        self.logw.frame(t0.elapsed());
         prof::record("ui", t0.elapsed(), frame.info().cpu_usage);
     }
 }
@@ -3036,6 +3083,7 @@ impl VoiceApp {
                 crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.stop();
+                    crate::applog::end_session("quit from the tray or another copy");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -3044,6 +3092,7 @@ impl VoiceApp {
             self.stop();
             if !self.update_launched {
                 self.update_launched = true;
+                crate::applog::end_session("restarting to install an update");
                 let _ = crate::updater::launch_installer_after_exit(&installer_path);
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_millis(1200));
@@ -3250,6 +3299,7 @@ impl VoiceApp {
 
         self.apply_theme(&ctx);
         self.poll_engine();
+        self.log_window(&ctx);
         self.tick_playback(&ctx);
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
@@ -7439,6 +7489,7 @@ fn beta_badge(ui: &mut egui::Ui, pal: Palette) {
 }
 
 pub fn run() -> eframe::Result {
+    crate::applog::init();
     let storage_file = std::env::var_os("AV_TEST_PROFILE")
         .map(|d| PathBuf::from(d).join("app.ron"))
         .or_else(|| eframe::storage_dir("Atomic Voice").map(|d| d.join("app.ron")));
@@ -7467,7 +7518,9 @@ pub fn run() -> eframe::Result {
         persistence_path: storage_file,
         ..Default::default()
     };
-    eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))))
+    let res = eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))));
+    crate::applog::end_session("window closed");
+    res
 }
 
 fn open_folder(dir: &std::path::Path) {

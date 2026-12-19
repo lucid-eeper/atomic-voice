@@ -141,6 +141,7 @@ impl VoiceApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.resolution();
                 let _ = crate::shot::write_png(&out, w as u32, h as u32, img.as_raw());
+                crate::applog::end_session("test screenshot taken");
                 std::process::exit(0);
             })));
         }

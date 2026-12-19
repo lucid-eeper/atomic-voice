@@ -269,6 +269,7 @@ impl Engine {
                     Ok(m) => Some(m),
                     Err(e) => {
                         eprintln!("[monitor] {name}: {e}; running without a monitor");
+                        crate::applog::event("error", format!("Monitor device {name} could not open: {e}; running without a monitor"));
                         monitor_open_failed = true;
                         None
                     }
@@ -355,6 +356,7 @@ impl Engine {
                 }
                 Err((e, rx_back)) => {
                     eprintln!("[cable] exclusive unavailable ({e:#}), falling back to shared");
+                    crate::applog::event("audio", format!("Exclusive virtual mic output unavailable ({e:#}); using shared mode"));
                     cable_desc = format!("{cable_desc} (shared fallback)");
                     Some(rx_back)
                 }
@@ -386,6 +388,7 @@ impl Engine {
                 }
                 Err(e) => {
                     eprintln!("[monitor] could not start: {e}; running without a monitor");
+                    crate::applog::event("error", format!("Monitor could not start: {e}; running without a monitor"));
                     stats.monitor_lost.store(true, Ordering::Relaxed);
                     None
                 }
@@ -660,6 +663,7 @@ where
         },
         move |e| {
             eprintln!("[input] stream error: {e}");
+            crate::applog::once("error", format!("Mic stream error: {e}"));
             if let Ok(mut guard) = err_stats.stream_error.lock() {
                 *guard = Some(format!("Mic stream error: {e}"));
             }
@@ -719,6 +723,7 @@ where
         move |e| {
             let label = if is_cable { "cable" } else { "monitor" };
             eprintln!("[{label}] stream error: {e}");
+            crate::applog::once("error", format!("{label} stream error: {e}"));
             if let Ok(mut guard) = err_stats.stream_error.lock() {
                 *guard = Some(format!("{label} stream error: {e}"));
             }
@@ -778,6 +783,7 @@ where
         move |e| {
             // Only the monitor is affected: keep the mic and virtual mic running.
             eprintln!("[monitor] stream error: {e}");
+            crate::applog::once("error", format!("Monitor stream error: {e}"));
             err_stats.monitor_lost.store(true, Ordering::Relaxed);
         },
         None,
