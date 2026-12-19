@@ -155,10 +155,11 @@ enum SettingsSection {
     Workspaces,
     Models,
     Addons,
+    Troubleshooting,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 7] = [
+    const ALL: [SettingsSection; 8] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Audio,
@@ -166,6 +167,7 @@ impl SettingsSection {
         SettingsSection::Workspaces,
         SettingsSection::Models,
         SettingsSection::Addons,
+        SettingsSection::Troubleshooting,
     ];
 
     fn name(self) -> &'static str {
@@ -177,6 +179,7 @@ impl SettingsSection {
             SettingsSection::Workspaces => "WORKSPACES",
             SettingsSection::Models => "SPEECH MODELS",
             SettingsSection::Addons => "ADD-ONS",
+            SettingsSection::Troubleshooting => "TROUBLESHOOTING",
         }
     }
 
@@ -190,6 +193,7 @@ impl SettingsSection {
             SettingsSection::Workspaces => "Close a workspace tab to free its memory. Its settings and your loaded script are kept.",
             SettingsSection::Models => "Voice Follow in the AUDIOBOOK tab uses one of these to hear where you are in your script.",
             SettingsSection::Addons => "Optional parts that add features. Nothing here is needed for the mic chain.",
+            SettingsSection::Troubleshooting => "A log on this PC that helps find problems. It is never uploaded.",
         }
     }
 }
@@ -1127,7 +1131,7 @@ impl VoiceApp {
                         if show {
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| ui_log::log_details_ui(ui, pal, w));
                         }
-                        body(ui, "You can turn it on or off, open it or delete it any time in SETTINGS > TROUBLESHOOTING LOG.");
+                        body(ui, "You can turn it on or off, open it or delete it any time in SETTINGS > TROUBLESHOOTING.");
                     }
                 }
                 ui.add_space(10.0);
@@ -1381,6 +1385,7 @@ impl VoiceApp {
             SettingsSection::Workspaces => self.workspace_cards_ui(ui, pal),
             SettingsSection::Models => settings_group(ui, pal, w, |ui, _| self.speech_models_ui(ui, pal)),
             SettingsSection::Addons => settings_group(ui, pal, w, |ui, _| self.addons_ui(ui, pal)),
+            SettingsSection::Troubleshooting => settings_group(ui, pal, w, |ui, rw| self.log_settings_ui(ui, pal, rw)),
         }
     }
 
@@ -1414,9 +1419,6 @@ impl VoiceApp {
                 self.setup_step = Some(0);
             }
         });
-
-        settings_heading(ui, pal, "TROUBLESHOOTING LOG");
-        self.log_settings_ui(ui, pal, row_w);
     }
 
     fn appearance_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
@@ -8065,6 +8067,9 @@ fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str
         ui.spacing_mut().item_spacing.x = 6.0;
         control(ui);
     });
+    // The control's scope moves the cursor to the bottom of what it drew; a short control
+    // (one row of buttons) would pull the next row up over this one. Continue below the row.
+    ui.advance_cursor_after_rect(r);
 }
 
 /// On/off switch in the print style: a square knob that slides in a flat track.
