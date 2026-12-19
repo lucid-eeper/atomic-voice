@@ -644,8 +644,6 @@ impl VoiceApp {
         if addons::ALL.iter().any(|a| self.addons.busy(a.id)) {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
-        ui.add_space(14.0);
-        settings_heading(ui, pal, "ADD-ONS");
         ui.label(
             RichText::new("Optional parts downloaded from their makers' official releases and checked before use. Kept outside the app.")
                 .monospace()

@@ -143,6 +143,60 @@ impl AppPage {
     }
 }
 
+/// The sections listed down the left side of the Settings page; one shows at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    General,
+    Appearance,
+    Audio,
+    Mute,
+    Workspaces,
+    Models,
+    Addons,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 7] = [
+        SettingsSection::General,
+        SettingsSection::Appearance,
+        SettingsSection::Audio,
+        SettingsSection::Mute,
+        SettingsSection::Workspaces,
+        SettingsSection::Models,
+        SettingsSection::Addons,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            SettingsSection::General => "GENERAL",
+            SettingsSection::Appearance => "APPEARANCE",
+            SettingsSection::Audio => "AUDIO",
+            SettingsSection::Mute => "MUTE & INDICATOR",
+            SettingsSection::Workspaces => "WORKSPACES",
+            SettingsSection::Models => "SPEECH MODELS",
+            SettingsSection::Addons => "ADD-ONS",
+        }
+    }
+
+    /// One line under the section's title saying what is in it.
+    fn lead(self) -> &'static str {
+        match self {
+            SettingsSection::General => "Version, updates, and what happens when Windows starts.",
+            SettingsSection::Appearance => "How Atomic Voice looks. Changes apply right away.",
+            SettingsSection::Audio => "How the app starts and sends your processed mic to other apps.",
+            SettingsSection::Mute => "Mute from any app with a shortcut, and see at a glance when your mic is muted.",
+            SettingsSection::Workspaces => "Close a workspace tab to free its memory. Its settings and your loaded script are kept.",
+            SettingsSection::Models => "Voice Follow in the AUDIOBOOK tab uses one of these to hear where you are in your script.",
+            SettingsSection::Addons => "Optional parts that add features. Nothing here is needed for the mic chain.",
+        }
+    }
+}
+
+thread_local! {
+    /// Set by `settings_group` so its first row does not draw a divider right under the box's top edge.
+    static SKIP_ROW_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveWire {
     FromOut(u32),
@@ -263,6 +317,7 @@ pub struct VoiceApp {
     model_msg: Option<(String, bool)>,
     /// Settings is waiting for the next key press to become the mute shortcut.
     capturing_mute_key: bool,
+    settings_section: SettingsSection,
     /// Keys and mouse buttons already down when capture started or seen last frame.
     capture_prev: [bool; 256],
     /// A lone modifier (e.g. Right Ctrl) pressed during capture; it becomes the shortcut
@@ -470,6 +525,7 @@ impl VoiceApp {
             model_pending_use: None,
             model_msg: None,
             capturing_mute_key: false,
+            settings_section: SettingsSection::General,
             capture_prev: [false; 256],
             capture_lone_mod: None,
             monitor_skip: None,
@@ -734,8 +790,6 @@ impl VoiceApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
-        ui.add_space(14.0);
-        settings_heading(ui, pal, "AUDIOBOOK · VOICE FOLLOW SPEECH MODELS");
         ui.label(
             RichText::new("Downloaded from the official sherpa-onnx release and checked before use. Kept outside the app, so updates never re-download them.")
                 .monospace()
@@ -871,7 +925,6 @@ impl VoiceApp {
     fn updates_section_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
         use crate::updater::UpdateState;
         let state = self.updater.state();
-        settings_heading(ui, pal, "VERSION & UPDATES");
         let ver = crate::updater::CURRENT_VERSION;
         let (desc, desc_col) = match &state {
             UpdateState::Checking => ("Checking for a new version…".to_string(), pal.muted),
@@ -903,6 +956,7 @@ impl VoiceApp {
             for item in m.notes.split(';').map(str::trim).filter(|t| !t.is_empty()) {
                 ui.add(egui::Label::new(RichText::new(format!("• {item}")).monospace().size(11.0).color(pal.muted)).wrap());
             }
+            ui.add_space(12.0);
             if act.1 {
                 self.updater.download_and_install(m.clone());
             }
@@ -1051,7 +1105,7 @@ impl VoiceApp {
                         }
                     });
                 });
-                ui.label(RichText::new("You can run this again any time from SETTINGS.").monospace().size(10.5).color(pal.muted));
+                ui.label(RichText::new("You can run this again any time from SETTINGS > GENERAL.").monospace().size(10.5).color(pal.muted));
             });
         if let Some(n) = next {
             self.setup_step = n;
@@ -1164,168 +1218,289 @@ impl VoiceApp {
         }
     }
 
-    /// Settings page sections below the workspace cards: one full-width row per setting,
-    /// with its full name, what it does, and a switch or choice on the right.
-    fn settings_sections_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let row_w = ui.available_width().min(1300.0);
-
-        settings_heading(ui, pal, "APPEARANCE");
-        settings_row(ui, pal, row_w, "Theme", "Dark mode, light mode, or follow your Windows setting.", |ui| {
-            for (t, lbl) in [(Theme::Auto, "AUTO"), (Theme::Light, "LIGHT"), (Theme::Dark, "DARK")] {
-                if ink_button_w(ui, pal, lbl, self.s.theme == t, true, 70.0, 26.0) {
-                    self.s.theme = t;
-                }
-            }
-        });
-        self.visual_style_settings_ui(ui, pal, row_w);
-
-        settings_heading(ui, pal, "MUTE SHORTCUT & ON-SCREEN INDICATOR");
-        let key_lbl = if self.capturing_mute_key {
-            "PRESS ANY KEY OR BUTTON (ESC CANCELS)".to_string()
-        } else {
-            mute_key_label(self.s.mute_key_mods, self.s.mute_key_vk)
-        };
-        let mut key_click = (false, false);
-        settings_row(
-            ui,
-            pal,
-            row_w,
-            "Mute shortcut",
-            "Mutes or unmutes your mic from any app, even when Atomic Voice is hidden. Click the button, then press any key, key combination, or the middle or side mouse button. Choose None to have no shortcut.",
-            |ui| {
-                key_click.1 = ink_button_w(ui, pal, "NONE", false, self.s.mute_key_vk != 0, 70.0, 26.0);
-                key_click.0 = ink_button_w(ui, pal, &key_lbl, self.capturing_mute_key, true, 300.0, 26.0);
-            },
+    /// Settings: the section list on the left, the chosen section's settings on the right.
+    fn workspaces_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let full = ui.available_rect_before_wrap();
+        let nav_w = 236.0;
+        let nav_r = Rect::from_min_size(full.min, egui::vec2(nav_w, full.height()));
+        let div_x = nav_r.right().round() + 0.5;
+        ui.painter().line_segment(
+            [Pos2::new(div_x, full.top() - 10.0), Pos2::new(div_x, full.bottom() + 10.0)],
+            Stroke::new(1.0, pal.border.gamma_multiply(0.7)),
         );
-        if key_click.0 {
-            if self.capturing_mute_key {
-                self.capturing_mute_key = false;
-            } else {
-                self.start_mute_key_capture();
-            }
-        }
-        if key_click.1 {
-            self.s.mute_key_mods = 0;
-            self.s.mute_key_vk = 0;
-            self.capturing_mute_key = false;
-            self.apply_mute_key();
-        }
-        #[cfg(windows)]
-        if !self.tray.mute_key_ok() {
-            ui.label(RichText::new("Another app already uses this shortcut. Pick a different one.").monospace().size(10.5).color(pal.accent));
-        }
-        if !self.capturing_mute_key && mute_key_blocks_typing(self.s.mute_key_mods, self.s.mute_key_vk) {
-            ui.label(RichText::new("While this is your mute shortcut, that key mutes instead of typing in other apps.").monospace().size(10.5).color(pal.amber));
-        }
-        let mut changed = false;
-        settings_row(ui, pal, row_w, "Show muted indicator", "A bright red marker stays on top of everything while your mic is muted. Clicks go straight through it.", |ui| {
-            changed |= ink_switch(ui, pal, &mut self.s.mute_overlay);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(nav_r.shrink2(egui::vec2(10.0, 0.0))), |ui| self.settings_nav_ui(ui, pal));
+        let pane_r = Rect::from_min_max(Pos2::new(div_x + 1.0, full.top()), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(pane_r), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("settings_pane", self.settings_section.name()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin { left: 44, right: 36, top: 26, bottom: 36 })
+                        .show(ui, |ui| self.settings_pane_ui(ui, pal));
+                });
         });
-        settings_row(ui, pal, row_w, "Indicator style", "A red box that says MIC MUTED, or just a small crossed-out mic icon.", |ui| {
-            for (icon, lbl) in [(true, "ICON"), (false, "TEXT BOX")] {
-                if ink_button_w(ui, pal, lbl, self.s.mute_overlay_icon == icon, true, 96.0, 26.0) {
-                    self.s.mute_overlay_icon = icon;
-                    changed = true;
-                }
-            }
-        });
-        settings_row(ui, pal, row_w, "Flash while muted", "The dot (text box) or the icon blinks so it catches your eye. Turn off for a steady marker.", |ui| {
-            changed |= ink_switch(ui, pal, &mut self.s.mute_overlay_flash);
-        });
-        let mut adjust_click = (false, false);
-        settings_row(
-            ui,
-            pal,
-            row_w,
-            "Indicator position & size",
-            if self.adjusting_overlay {
-                "Drag the red marker to move it. Drag a corner or edge to resize it; it keeps its shape. Then press DONE."
-            } else {
-                "Shows the marker so you can drag it where you want it and resize it from a corner or edge."
-            },
-            |ui| {
-                adjust_click.1 = ink_button_w(ui, pal, "RESET", false, true, 70.0, 26.0);
-                adjust_click.0 = ink_button_w(ui, pal, if self.adjusting_overlay { "DONE" } else { "MOVE / RESIZE" }, self.adjusting_overlay, true, 130.0, 26.0);
-            },
-        );
-        if adjust_click.0 {
-            if self.adjusting_overlay {
-                self.finish_overlay_adjust();
-            } else {
-                self.adjusting_overlay = true;
-            }
-            changed = true;
-        }
-        if adjust_click.1 {
-            self.s.mute_overlay_pos = None;
-            self.s.mute_overlay_scale = 100;
-            changed = true;
-        }
-        if changed {
-            self.apply_mute_key();
-        }
+        ui.advance_cursor_after_rect(full);
+    }
 
-        settings_heading(ui, pal, "APP");
-        let mut guide = false;
-        settings_row(ui, pal, row_w, "Setup guide", "Walks you through picking your mic and your virtual mic, then testing them. It opens by itself the first time.", |ui| {
-            guide = ink_button_w(ui, pal, "RUN SETUP GUIDE AGAIN", false, true, 190.0, 26.0);
-        });
-        if guide {
-            self.setup_step = Some(0);
+    /// The Settings section list, with the version and update status pinned at the bottom.
+    fn settings_nav_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        use crate::updater::UpdateState;
+        let r = ui.max_rect();
+        let (x0, w) = (r.left(), r.width());
+        let p = ui.painter().clone();
+        let mut y = r.top() + 16.0;
+        p.text(Pos2::new(x0 + 14.0, y + 9.0), egui::Align2::LEFT_CENTER, "SETTINGS", egui::FontId::monospace(16.0), pal.ink);
+        y += 42.0;
+        let open_ws = 1 + [self.s.ws_audiobook, self.s.ws_booth, self.s.ws_edit].iter().filter(|o| **o).count();
+        for sec in SettingsSection::ALL {
+            // Everyday settings first; the workspace and download sections form a second group.
+            if sec == SettingsSection::Workspaces {
+                y += 18.0;
+            }
+            let item = snap_rect(Rect::from_min_size(Pos2::new(x0, y), egui::vec2(w, 36.0)));
+            let resp = ui.interact(item, egui::Id::unique(("settings_nav", sec.name())), egui::Sense::click());
+            let on = self.settings_section == sec;
+            if on {
+                p.rect_filled(item, 0.0, pal.ink);
+            } else if resp.hovered() {
+                p.rect_stroke(item, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let col = if on { pal.bg } else if resp.hovered() { pal.ink } else { pal.muted };
+            p.text(Pos2::new(item.left() + 14.0, item.center().y), egui::Align2::LEFT_CENTER, sec.name(), egui::FontId::monospace(12.0), col);
+            if sec == SettingsSection::Workspaces {
+                p.text(Pos2::new(item.right() - 14.0, item.center().y), egui::Align2::RIGHT_CENTER, format!("{open_ws} OPEN"), egui::FontId::monospace(10.0), col);
+            }
+            if resp.clicked() {
+                self.settings_section = sec;
+            }
+            y += 38.0;
         }
-        settings_row(ui, pal, row_w, "Start audio when the app opens", "Starts your mic chain automatically every time Atomic Voice opens, so you never have to press START.", |ui| {
-            ink_switch(ui, pal, &mut self.s.start_on_launch);
-        });
-        #[cfg(windows)]
-        {
-            let before = self.start_with_windows;
-            let mut sw = self.start_with_windows;
-            settings_row(ui, pal, row_w, "Start with Windows", "Opens Atomic Voice in the tray when you sign in to Windows.", |ui| {
-                ink_switch(ui, pal, &mut sw);
+        // Version and update status, pinned to the bottom when there is room for it.
+        let foot_top = r.bottom() - 66.0;
+        if foot_top > y + 16.0 {
+            p.line_segment([Pos2::new(x0, foot_top + 0.5), Pos2::new(x0 + w, foot_top + 0.5)], Stroke::new(1.0, pal.border.gamma_multiply(0.7)));
+            let ver = crate::updater::CURRENT_VERSION;
+            p.text(Pos2::new(x0 + 14.0, foot_top + 22.0), egui::Align2::LEFT_CENTER, format!("Atomic Voice v{ver} BETA"), egui::FontId::monospace(11.0), pal.muted);
+            let (status, col) = match self.updater.state() {
+                UpdateState::UpToDate => ("Up to date", pal.ok),
+                UpdateState::Available(_) => ("Update ready", pal.accent),
+                UpdateState::Checking => ("Checking…", pal.muted),
+                UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_) => ("Installing…", pal.muted),
+                UpdateState::Error(_) => ("Update failed", pal.accent),
+                _ => ("Not checked yet", pal.muted),
+            };
+            let sy = foot_top + 44.0;
+            let st = p.text(Pos2::new(x0 + 14.0, sy), egui::Align2::LEFT_CENTER, status, egui::FontId::monospace(11.0), col);
+            // "Details" opens GENERAL, where the version row and its button are.
+            let link = p.text(Pos2::new(st.right() + 12.0, sy), egui::Align2::LEFT_CENTER, "Details", egui::FontId::monospace(11.0), pal.ink);
+            p.line_segment([Pos2::new(link.left(), link.bottom()), Pos2::new(link.right(), link.bottom())], Stroke::new(1.0, pal.ink));
+            let lr = ui.interact(link.expand(4.0), egui::Id::unique("settings_nav_details"), egui::Sense::click());
+            if lr.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if lr.clicked() {
+                self.settings_section = SettingsSection::General;
+            }
+        }
+    }
+
+    /// The chosen Settings section: its title, one line on what it holds, then its settings.
+    fn settings_pane_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let sec = self.settings_section;
+        // The model and add-on tables have fixed columns and need the room; rows of
+        // settings read better at a narrower width.
+        let wide = matches!(sec, SettingsSection::Models | SettingsSection::Addons | SettingsSection::Workspaces);
+        let w = ui.available_width().min(if wide { 1300.0 } else { 1000.0 });
+        ui.set_max_width(w);
+        ui.label(RichText::new(sec.name()).monospace().strong().size(14.0).color(pal.ink));
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(sec.lead()).monospace().size(11.5).color(pal.muted)).wrap());
+        ui.add_space(22.0);
+        match sec {
+            SettingsSection::General => self.general_settings_ui(ui, pal, w),
+            SettingsSection::Appearance => self.appearance_settings_ui(ui, pal, w),
+            SettingsSection::Audio => self.audio_settings_ui(ui, pal, w),
+            SettingsSection::Mute => self.mute_settings_ui(ui, pal, w),
+            SettingsSection::Workspaces => self.workspace_cards_ui(ui, pal),
+            SettingsSection::Models => settings_group(ui, pal, w, |ui, _| self.speech_models_ui(ui, pal)),
+            SettingsSection::Addons => settings_group(ui, pal, w, |ui, _| self.addons_ui(ui, pal)),
+        }
+    }
+
+    fn general_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
+        settings_group(ui, pal, w, |ui, rw| {
+            self.updates_section_ui(ui, pal, rw);
+            settings_row(ui, pal, rw, "Check for updates automatically", "Looks for a new version when the app opens and offers to install it.", |ui| {
+                ink_switch(ui, pal, &mut self.s.auto_check_updates);
             });
-            if sw != before {
-                self.start_with_windows = sw;
-                if crate::startup::set_enabled(sw).is_err() {
-                    self.start_with_windows = before;
+        });
+        settings_group(ui, pal, w, |ui, rw| {
+            #[cfg(windows)]
+            {
+                let before = self.start_with_windows;
+                let mut sw = self.start_with_windows;
+                settings_row(ui, pal, rw, "Start with Windows", "Opens Atomic Voice in the tray when you sign in to Windows.", |ui| {
+                    ink_switch(ui, pal, &mut sw);
+                });
+                if sw != before {
+                    self.start_with_windows = sw;
+                    if crate::startup::set_enabled(sw).is_err() {
+                        self.start_with_windows = before;
+                    }
                 }
             }
-            let mut ex = self.s.cable_exclusive;
-            settings_row(
-                ui,
-                pal,
-                row_w,
-                "Exclusive virtual mic output",
-                "Takes sole control of the virtual mic device for the lowest delay. Turn off if another app also needs to send audio to it.",
-                |ui| {
-                    ink_switch(ui, pal, &mut ex);
-                },
-            );
-            if ex != self.s.cable_exclusive {
-                self.s.cable_exclusive = ex;
-                if matches!(self.state, EngineState::Running { .. }) {
-                    self.start();
-                }
+            let mut guide = false;
+            settings_row(ui, pal, rw, "Setup guide", "Walks you through picking your mic and your virtual mic, then testing them. It opens by itself the first time.", |ui| {
+                guide = ink_button_w(ui, pal, "RUN SETUP GUIDE AGAIN", false, true, 190.0, 26.0);
+            });
+            if guide {
+                self.setup_step = Some(0);
             }
-        }
-        settings_row(ui, pal, row_w, "Check for updates automatically", "Looks for a new version when the app opens and offers to install it. You can always check at the top of this page.", |ui| {
-            ink_switch(ui, pal, &mut self.s.auto_check_updates);
         });
     }
 
-    /// The + tab: one card per workspace, to open or close it.
-    fn workspaces_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        ui.label(RichText::new("SETTINGS").monospace().strong().size(16.0).color(pal.ink));
-        ui.add_space(6.0);
-        let row_w = ui.available_width().min(1300.0);
-        self.updates_section_ui(ui, pal, row_w);
-        settings_heading(ui, pal, "WORKSPACES");
-        ui.label(
-            RichText::new("Close a workspace tab to free its memory. Its settings and your loaded script are kept.")
-                .monospace()
-                .size(11.0)
-                .color(pal.muted),
-        );
-        ui.add_space(10.0);
+    fn appearance_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
+        settings_group(ui, pal, w, |ui, rw| {
+            // Interface size (UI scale) belongs first in this box.
+            settings_row(ui, pal, rw, "Theme", "Dark mode, light mode, or follow your Windows setting.", |ui| {
+                for (t, lbl) in [(Theme::Auto, "AUTO"), (Theme::Light, "LIGHT"), (Theme::Dark, "DARK")] {
+                    if ink_button_w(ui, pal, lbl, self.s.theme == t, true, 70.0, 26.0) {
+                        self.s.theme = t;
+                    }
+                }
+            });
+        });
+        settings_group(ui, pal, w, |ui, rw| self.visual_style_settings_ui(ui, pal, rw));
+    }
+
+    fn audio_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
+        settings_group(ui, pal, w, |ui, rw| {
+            settings_row(ui, pal, rw, "Start audio when the app opens", "Starts your mic chain automatically every time Atomic Voice opens, so you never have to press START.", |ui| {
+                ink_switch(ui, pal, &mut self.s.start_on_launch);
+            });
+            #[cfg(windows)]
+            {
+                let mut ex = self.s.cable_exclusive;
+                settings_row(
+                    ui,
+                    pal,
+                    rw,
+                    "Exclusive virtual mic output",
+                    "Takes sole control of the virtual mic device for the lowest delay. Turn off if another app also needs to send audio to it.",
+                    |ui| {
+                        ink_switch(ui, pal, &mut ex);
+                    },
+                );
+                if ex != self.s.cable_exclusive {
+                    self.s.cable_exclusive = ex;
+                    if matches!(self.state, EngineState::Running { .. }) {
+                        self.start();
+                    }
+                }
+            }
+        });
+    }
+
+    fn mute_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
+        settings_group(ui, pal, w, |ui, rw| {
+            let key_lbl = if self.capturing_mute_key {
+                "PRESS ANY KEY OR BUTTON (ESC CANCELS)".to_string()
+            } else {
+                mute_key_label(self.s.mute_key_mods, self.s.mute_key_vk)
+            };
+            let mut key_click = (false, false);
+            settings_row(
+                ui,
+                pal,
+                rw,
+                "Mute shortcut",
+                "Mutes or unmutes your mic from any app, even when Atomic Voice is hidden. Click the button, then press any key, key combination, or the middle or side mouse button. Choose None to have no shortcut.",
+                |ui| {
+                    key_click.1 = ink_button_w(ui, pal, "NONE", false, self.s.mute_key_vk != 0, 70.0, 26.0);
+                    // Narrower in a small window, so it never runs over the description.
+                    let kw = (ui.available_width() - 4.0).clamp(160.0, 300.0);
+                    key_click.0 = ink_button_w(ui, pal, &key_lbl, self.capturing_mute_key, true, kw, 26.0);
+                },
+            );
+            if key_click.0 {
+                if self.capturing_mute_key {
+                    self.capturing_mute_key = false;
+                } else {
+                    self.start_mute_key_capture();
+                }
+            }
+            if key_click.1 {
+                self.s.mute_key_mods = 0;
+                self.s.mute_key_vk = 0;
+                self.capturing_mute_key = false;
+                self.apply_mute_key();
+            }
+            #[cfg(windows)]
+            if !self.tray.mute_key_ok() {
+                ui.label(RichText::new("Another app already uses this shortcut. Pick a different one.").monospace().size(10.5).color(pal.accent));
+            }
+            if !self.capturing_mute_key && mute_key_blocks_typing(self.s.mute_key_mods, self.s.mute_key_vk) {
+                ui.label(RichText::new("While this is your mute shortcut, that key mutes instead of typing in other apps.").monospace().size(10.5).color(pal.amber));
+            }
+        });
+        settings_group(ui, pal, w, |ui, rw| {
+            let mut changed = false;
+            settings_row(ui, pal, rw, "Show muted indicator", "A bright red marker stays on top of everything while your mic is muted. Clicks go straight through it.", |ui| {
+                changed |= ink_switch(ui, pal, &mut self.s.mute_overlay);
+            });
+            settings_row(ui, pal, rw, "Indicator style", "A red box that says MIC MUTED, or just a small crossed-out mic icon.", |ui| {
+                for (icon, lbl) in [(true, "ICON"), (false, "TEXT BOX")] {
+                    if ink_button_w(ui, pal, lbl, self.s.mute_overlay_icon == icon, true, 96.0, 26.0) {
+                        self.s.mute_overlay_icon = icon;
+                        changed = true;
+                    }
+                }
+            });
+            settings_row(ui, pal, rw, "Flash while muted", "The dot (text box) or the icon blinks so it catches your eye. Turn off for a steady marker.", |ui| {
+                changed |= ink_switch(ui, pal, &mut self.s.mute_overlay_flash);
+            });
+            let mut adjust_click = (false, false);
+            settings_row(
+                ui,
+                pal,
+                rw,
+                "Indicator position & size",
+                if self.adjusting_overlay {
+                    "Drag the red marker to move it. Drag a corner or edge to resize it; it keeps its shape. Then press DONE."
+                } else {
+                    "Shows the marker so you can drag it where you want it and resize it from a corner or edge."
+                },
+                |ui| {
+                    adjust_click.1 = ink_button_w(ui, pal, "RESET", false, true, 70.0, 26.0);
+                    adjust_click.0 = ink_button_w(ui, pal, if self.adjusting_overlay { "DONE" } else { "MOVE / RESIZE" }, self.adjusting_overlay, true, 130.0, 26.0);
+                },
+            );
+            if adjust_click.0 {
+                if self.adjusting_overlay {
+                    self.finish_overlay_adjust();
+                } else {
+                    self.adjusting_overlay = true;
+                }
+                changed = true;
+            }
+            if adjust_click.1 {
+                self.s.mute_overlay_pos = None;
+                self.s.mute_overlay_scale = 100;
+                changed = true;
+            }
+            if changed {
+                self.apply_mute_key();
+            }
+
+        });
+    }
+
+    /// One card per workspace, to open or close it.
+    fn workspace_cards_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
         let cards = [
             (AppPage::Chain, crate::updater::CURRENT_VERSION, "Live mic chain: Blueprint routing, denoise, EQ, gate, compressor, de-esser and limiter."),
@@ -1335,7 +1510,7 @@ impl VoiceApp {
         ];
         // Fixed-size cards laid out by rect, each with its own top-down layout.
         let gap = 12.0;
-        let card_h = 176.0;
+        let card_h = 164.0;
         let full_w = ui.available_width();
         let cols = if full_w >= 1100.0 { cards.len() } else if full_w >= 560.0 { 2 } else { 1 };
         let card_w = ((full_w - gap * (cols as f32 - 1.0)) / cols as f32).min(420.0);
@@ -1362,10 +1537,11 @@ impl VoiceApp {
                 let hp = ui.painter();
                 hp.text(head.left_center(), egui::Align2::LEFT_CENTER, pg.tab_name(), egui::FontId::monospace(13.0), pal.ink);
                 hp.text(head.right_center(), egui::Align2::RIGHT_CENTER, format!("v{ver}"), egui::FontId::monospace(10.5), pal.muted);
-                ui.add_sized(
-                    egui::vec2(inner.width(), 48.0),
-                    egui::Label::new(RichText::new(desc).size(11.5).color(pal.ink)).wrap().halign(egui::Align::Min),
-                );
+                // Plain left-aligned text in a fixed-height slot (add_sized stretched the words apart).
+                let (desc_r, _) = ui.allocate_exact_size(egui::vec2(inner.width(), 48.0), egui::Sense::hover());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(desc_r).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                    ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(pal.ink)).wrap());
+                });
                 let (status, col) = match (pg, open) {
                     (AppPage::Chain, _) => ("CORE · ALWAYS OPEN", pal.ok),
                     (_, true) => ("OPEN IN A TAB", pal.ok),
@@ -1399,10 +1575,6 @@ impl VoiceApp {
             Some((pg, false)) => self.close_workspace(pg),
             None => {}
         }
-        self.settings_sections_ui(ui, pal);
-        self.speech_models_ui(ui, pal);
-        self.addons_ui(ui, pal);
-        ui.add_space(20.0);
     }
 
     /// Tabs shown in the top bar, in order. Chain is always first.
@@ -3556,6 +3728,7 @@ impl VoiceApp {
                             if ink_button(ui, pal, &lbl, true, true, 24.0) {
                                 // Show what's in it first; the install button is at the top of Settings.
                                 self.page = AppPage::Workspaces;
+                                self.settings_section = SettingsSection::General;
                             }
                         }
                         crate::updater::UpdateState::Downloading(_) => {
@@ -3765,9 +3938,7 @@ impl VoiceApp {
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
                 AppPage::Edit => self.edit_page_ui(ui, pal),
-                AppPage::Workspaces => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.workspaces_page_ui(ui, pal));
-                }
+                AppPage::Workspaces => self.workspaces_page_ui(ui, pal),
             });
         prof::add("page", t_page.elapsed());
 
@@ -7690,15 +7861,26 @@ fn mute_key_blocks_typing(mods: u32, vk: u32) -> bool {
     typing && mods & (crate::tray::MOD_CONTROL | crate::tray::MOD_ALT | crate::tray::MOD_WIN) == 0
 }
 
-fn settings_heading(ui: &mut egui::Ui, pal: Palette, title: &str) {
-    ui.add_space(16.0);
-    ui.label(RichText::new(title).monospace().strong().size(12.0).color(pal.ink));
-    ui.add_space(4.0);
+/// A box of related settings rows on the Settings page, with room around the text.
+/// `add` gets the width its rows should use.
+fn settings_group(ui: &mut egui::Ui, pal: Palette, w: f32, add: impl FnOnce(&mut egui::Ui, f32)) {
+    let inner_w = (w - 58.0).max(240.0);
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border.gamma_multiply(0.7)))
+        .inner_margin(Margin { left: 28, right: 28, top: 10, bottom: 10 })
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            SKIP_ROW_LINE.with(|c| c.set(true));
+            add(ui, inner_w);
+            SKIP_ROW_LINE.with(|c| c.set(false));
+        });
+    ui.add_space(20.0);
 }
 
 /// One setting: full name and a one-line explanation on the left, its control on the right.
 fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
-    let ctl_w = 340.0_f32.min(w * 0.45);
+    let ctl_w = 400.0_f32.min(w * 0.45);
     // The row grows with its wrapped description, so long help text never runs into the next row.
     let desc_h = ui
         .painter()
@@ -7708,7 +7890,9 @@ fn settings_row(ui: &mut egui::Ui, pal: Palette, w: f32, title: &str, desc: &str
     let row_h = (desc_h + 34.0).max(56.0);
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, row_h), egui::Sense::hover());
     let r = snap_rect(r);
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
+    if !SKIP_ROW_LINE.with(|c| c.replace(false)) {
+        ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border.gamma_multiply(0.55)));
+    }
     let text_r = Rect::from_min_max(r.min + egui::vec2(0.0, 6.0), Pos2::new(r.right() - ctl_w - 12.0, r.bottom() - 4.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(text_r).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;

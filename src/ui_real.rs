@@ -170,7 +170,15 @@ impl VoiceApp {
                 self.page = AppPage::Booth;
             }
             Ok("chain") => self.page = AppPage::Chain,
-            Ok("settings") => self.page = AppPage::Workspaces,
+            Ok("settings") => {
+                self.page = AppPage::Workspaces;
+                // AV_SETTINGS=<section name, e.g. MUTE>: show that Settings section.
+                if let Ok(want) = std::env::var("AV_SETTINGS") {
+                    if let Some(sec) = SettingsSection::ALL.into_iter().find(|s| s.name().starts_with(&want.to_ascii_uppercase())) {
+                        self.settings_section = sec;
+                    }
+                }
+            }
             Ok("edit") => self.open_workspace(AppPage::Edit),
             _ => {}
         }
