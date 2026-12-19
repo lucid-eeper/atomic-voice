@@ -1,6 +1,7 @@
 # Atomic Voice — Changelog
 
-## [Unreleased]
+## v0.2.30 — Mic Comes Back On Its Own & Built-in Voice Effects
+- 8 new built-in voice effects for the chain (right-click the canvas, second column): Auto Leveler, Plosive Tamer, Breath Reducer, Click Remover, Dynamic EQ, Warmth, Reverb & Echo and Pitch Correction. Each has its own panel with a live readout and presets you can save.
 - A mic that drops out comes back on its own, usually in under a second: unplugged and replugged, reset by Windows, taken by another app, or silent after the PC wakes from sleep. Only the mic is reopened, so noise removal, the virtual mic and a take that is recording keep going. The top bar shows MIC LOST · RECONNECTING meanwhile, and MIC MUTED IN WINDOWS when Windows itself has the mic muted.
 - If the app starts with Windows before a USB mic is ready, it keeps trying and starts as soon as the mic appears, instead of staying off until you press START.
 - A mic that Windows renames after it is plugged into another USB port ("2- Yeti ...") is still found.
