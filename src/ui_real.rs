@@ -217,8 +217,31 @@ impl VoiceApp {
             Ok("studio") => Some(BlueprintKind::Studio),
             Ok("voicefx") => Some(BlueprintKind::VoiceFx),
             Ok("aivoice") => Some(BlueprintKind::AiVoice),
+            Ok("leveler") => Some(BlueprintKind::Leveler),
+            Ok("plosive") => Some(BlueprintKind::Plosive),
+            Ok("breath") => Some(BlueprintKind::Breath),
+            Ok("warmth") => Some(BlueprintKind::Warmth),
+            Ok("space") => Some(BlueprintKind::Space),
+            Ok("declick") => Some(BlueprintKind::DeClick),
+            Ok("dyneq") => Some(BlueprintKind::DynEq),
+            Ok("tune") => Some(BlueprintKind::Tune),
             _ => None,
         };
+        if std::env::var_os("AV_SPAWN_MENU").is_some() {
+            self.spawn_menu_pos = Some(Pos2::new(700.0, 300.0));
+        }
+        // Test aid: a built-in effect that is not in the graph yet is spliced in before Output.
+        if let Some(k) = kind.filter(|k| super::fxui::is_native_fx(*k)) {
+            if !self.s.graph_nodes.iter().any(|n| n.kind == k) {
+                let splice = self
+                    .s
+                    .graph_nodes
+                    .iter()
+                    .find(|n| n.kind == BlueprintKind::Output)
+                    .and_then(|out| self.s.graph_wires.iter().find(|w| w.to == out.id).copied());
+                self.spawn_node(k, 0.62, 0.88, splice);
+            }
+        }
         if let Some(id) = kind.and_then(|k| self.s.graph_nodes.iter().find(|n| n.kind == k)).map(|n| n.id) {
             self.selected_node_id = id;
             self.selected_nodes = vec![id];
@@ -1104,6 +1127,26 @@ pub(super) struct Demo {
     lp: f32,
     seed: u32,
     phase: [f32; 24],
+    /// `AV_DEMO_WAV=<48 kHz wav>`: loop a real recording instead of the synthetic voice.
+    wav: Option<Vec<f32>>,
+    /// The built-in effects, run on the demo signal so their live readouts move.
+    fx: crate::fx::NativeFx,
+}
+
+fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
+    let mut r = hound::WavReader::open(path).ok()?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>().filter_map(Result::ok).map(|v| v as f32 / scale).collect()
+        }
+    };
+    let mono: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+    let pk = mono.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
+    Some(mono.into_iter().map(|v| v * 0.5 / pk).collect())
 }
 
 impl Demo {
@@ -1117,6 +1160,8 @@ impl Demo {
             lp: 0.0,
             seed: 0x1234_5678,
             phase: [0.0; 24],
+            wav: std::env::var("AV_DEMO_WAV").ok().and_then(|p| load_demo_wav(&p)),
+            fx: crate::fx::NativeFx::new(48_000.0),
         }
     }
 
@@ -1151,7 +1196,19 @@ impl Demo {
             let noise = (self.seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
             // Peaks reach about -3 dBFS, with an occasional hot syllable.
             let hot = if (t % 11.0) < 0.25 { 1.6 } else { 1.0 };
-            let x = (v * env * 0.33 * hot + noise * 0.0016).clamp(-1.0, 1.0);
+            let mut x = (v * env * 0.33 * hot + noise * 0.0016).clamp(-1.0, 1.0);
+            if let Some(w) = &self.wav {
+                x = w[(self.n as usize) % w.len()];
+            }
+            {
+                let fx = &mut self.fx;
+                fx.leveler.process(x);
+                fx.plosive.process(x);
+                fx.breath.process(x);
+                fx.clicks.process(x);
+                fx.dyn_eq.process(x);
+                fx.pitch.process(x);
+            }
             self.lp += 0.02 * (x - self.lp);
             let y = x - 0.5 * self.lp;
             pin = pin.max(x.abs());
@@ -1174,6 +1231,17 @@ impl Demo {
         self.stats.gate_gain.set(if env_last > 0.05 { 1.0 } else { 0.05 });
         self.stats.voice_vad.set(env_last);
         self.stats.comp_gr_db.set(-(env_last * 5.0));
+        use crate::engine::*;
+        let fx = &self.fx;
+        let l = &self.stats.fx_live;
+        l[FX_LIVE_LEVEL_DB].set(fx.leveler.live_gain_db);
+        l[FX_LIVE_POP_DB].set(fx.plosive.live_cut_db);
+        l[FX_LIVE_BREATH_DB].set(fx.breath.live_cut_db);
+        l[FX_LIVE_CLICKS].set(fx.clicks.live_count as f32);
+        l[FX_LIVE_DEQ_LO_DB].set(fx.dyn_eq.live_lo_db);
+        l[FX_LIVE_DEQ_HI_DB].set(fx.dyn_eq.live_hi_db);
+        l[FX_LIVE_PITCH_HZ].set(fx.pitch.live_hz);
+        l[FX_LIVE_PITCH_CENTS].set(fx.pitch.live_cents);
     }
 }
 

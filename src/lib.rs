@@ -10,6 +10,9 @@ pub mod edit;
 pub mod engine;
 pub mod flexasio;
 pub mod file;
+pub mod fx;
+#[cfg(test)]
+mod fx_eval;
 pub mod logo;
 pub mod measure;
 pub mod meters;

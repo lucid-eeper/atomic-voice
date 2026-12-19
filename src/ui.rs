@@ -31,6 +31,8 @@ mod pdfui;
 mod edit_ui;
 #[path = "ui_log.rs"]
 mod ui_log;
+#[path = "ui_fx.rs"]
+mod fxui;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -281,6 +283,9 @@ pub struct VoiceApp {
     voice_vad: f32,
     kb_guard_gain: f32,
     deess_gr_db: f32,
+    /// Live readouts of the built-in effects and their last 8 s (see `ui_fx.rs`).
+    fx_live: [f32; crate::engine::FX_LIVE_N],
+    fx_hist: std::collections::VecDeque<[f32; crate::engine::FX_LIVE_N]>,
     comp_gr_db: f32,
     lim_gr_db: f32,
     clip_hold_until: f32,
@@ -512,6 +517,8 @@ impl VoiceApp {
             voice_vad: 0.0,
             kb_guard_gain: 1.0,
             deess_gr_db: 0.0,
+            fx_live: [0.0; crate::engine::FX_LIVE_N],
+            fx_hist: std::collections::VecDeque::with_capacity(fxui::FX_HIST),
             comp_gr_db: 0.0,
             lim_gr_db: 0.0,
             clip_hold_until: -10.0,
@@ -3648,6 +3655,7 @@ impl VoiceApp {
                     self.ch_meters[c] = if cp > self.ch_meters[c] { cp } else { (self.ch_meters[c] - 1.8).max(cp) };
                 }
 
+                self.fx_live_step(&stats);
                 let ds_gr = stats.deesser_gr_db.get();
                 self.deess_gr_db += (ds_gr - self.deess_gr_db) * 0.35;
                 let cp_gr = stats.comp_gr_db.get();
@@ -4573,6 +4581,7 @@ impl VoiceApp {
                 };
                 ("AI VOICE", txt, self.s.ai_on)
             }
+            k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.native_fx_meta(k),
             BlueprintKind::Output => ("OUTPUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
             BlueprintKind::Studio => (
                 "STUDIO REC",
@@ -4942,6 +4951,14 @@ impl VoiceApp {
                         prev = Some(pt);
                     }
                 }
+                k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => {
+                    let fill = self.native_fx_bar(k);
+                    p.rect_filled(bar_rect, 0.0, pal.recessed);
+                    if fill > 0.01 {
+                        let w = bar_rect.width() * fill;
+                        p.rect_filled(Rect::from_min_size(Pos2::new(bar_rect.right() - w, bar_rect.top()), egui::vec2(w, bar_rect.height())), 0.0, pal.accent);
+                    }
+                }
                 _ => {}
             }
 
@@ -5028,6 +5045,7 @@ impl VoiceApp {
                     BlueprintKind::VoiceFx => self.s.fx_on = !self.s.fx_on,
                     BlueprintKind::AiVoice => self.s.ai_on = !self.s.ai_on,
                     BlueprintKind::Output => self.s.muted = !self.s.muted,
+                    k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.toggle_native_fx(k),
                     _ => {}
                 }
             }
@@ -5295,12 +5313,12 @@ impl VoiceApp {
             egui::Area::new(egui::Id::unique("bp_spawn_menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(Pos2::new(
-                    pos.x.min(canvas_rect.right() - 188.0).max(canvas_rect.left() + 8.0),
+                    pos.x.min(canvas_rect.right() - 362.0).max(canvas_rect.left() + 8.0),
                     pos.y.min(canvas_rect.bottom() - 275.0).max(canvas_rect.top() + 8.0),
                 ))
                 .show(ui.ctx(), |ui| {
                     ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(168.0);
+                        ui.set_width(342.0);
                         if let Some(w) = near_wire {
                             if ink_button_w(ui, pal, "CUT THIS WIRE", true, true, 166.0, 22.0) {
                                 self.s.graph_wires.retain(|x| *x != w);
@@ -5312,6 +5330,9 @@ impl VoiceApp {
                             ui.label(RichText::new("SPAWN NODE HERE").monospace().strong().size(10.0).color(pal.accent));
                         }
                         ui.add_space(4.0);
+                        ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                        ui.set_width(168.0);
                         for (kind, lbl) in [
                             (BlueprintKind::Denoise, "Denoise (DFN3)"),
                             (BlueprintKind::Gate, "Noise Gate"),
@@ -5327,6 +5348,16 @@ impl VoiceApp {
                                 self.spawn_node(kind, nx, ny, near_wire);
                             }
                         }
+                        });
+                        ui.vertical(|ui| {
+                        ui.set_width(168.0);
+                        for (kind, lbl) in fxui::FX_MENU {
+                            if ink_button_w(ui, pal, lbl, false, true, 166.0, 22.0) {
+                                self.spawn_node(kind, nx, ny, near_wire);
+                            }
+                        }
+                        });
+                        });
                     });
                 });
         }
@@ -5396,6 +5427,7 @@ impl VoiceApp {
             .unwrap_or(BlueprintKind::Denoise);
 
         match sel_kind {
+            k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.native_fx_inspector(ui, pal, k, avail_w, eq_avail_h),
             BlueprintKind::Input => {
                 ui.label(RichText::new("INPUT // MICROPHONE & GAIN").monospace().strong());
                 ui.add_space(4.0);
@@ -7706,7 +7738,9 @@ fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32
         BlueprintKind::VoiceFx | BlueprintKind::AiVoice => pal.accent,
         BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
         BlueprintKind::Denoise => pal.amber,
-        BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter => {
+        BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::DeClick | BlueprintKind::DynEq => pal.ok,
+        BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::Tune => pal.accent,
+        BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter | BlueprintKind::Leveler => {
             if pal.dark { Color32::from_rgb(56, 62, 74) } else { Color32::from_rgb(38, 42, 48) }
         }
     }

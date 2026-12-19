@@ -132,6 +132,14 @@ pub enum StageKind {
     Limiter = 7,
     VoiceFx = 8,
     AiVoice = 9,
+    Leveler = 10,
+    Plosive = 11,
+    Breath = 12,
+    Warmth = 13,
+    Space = 14,
+    DeClick = 15,
+    DynEq = 16,
+    Tune = 17,
 }
 
 impl StageKind {
@@ -146,12 +154,20 @@ impl StageKind {
             7 => Some(StageKind::Limiter),
             8 => Some(StageKind::VoiceFx),
             9 => Some(StageKind::AiVoice),
+            10 => Some(StageKind::Leveler),
+            11 => Some(StageKind::Plosive),
+            12 => Some(StageKind::Breath),
+            13 => Some(StageKind::Warmth),
+            14 => Some(StageKind::Space),
+            15 => Some(StageKind::DeClick),
+            16 => Some(StageKind::DynEq),
+            17 => Some(StageKind::Tune),
             _ => None,
         }
     }
 }
 
-pub const MAX_CHAIN_STAGES: usize = 12;
+pub const MAX_CHAIN_STAGES: usize = 20;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -383,6 +399,9 @@ pub struct Params {
     pub ai_mix: AtomicF32,
     pub ai_protect: AtomicF32,
 
+    /// Settings of the built-in effects in `fx.rs`, packed by `FxSettings::to_words`.
+    pub fx2: [AtomicF32; crate::fx::FX_WORDS],
+
     pub ui_visible: AtomicBool,
     pub stt_active: AtomicBool,
 }
@@ -445,20 +464,11 @@ impl Default for Params {
             monitor_on: AtomicBool::new(false),
             monitor_gain_db: AtomicF32::new(0.0),
             monitor_processed: AtomicBool::new(true),
-            chain_order: [
-                AtomicU32::new(StageKind::Hpf as u32),
-                AtomicU32::new(StageKind::Denoise as u32),
-                AtomicU32::new(StageKind::Gate as u32),
-                AtomicU32::new(StageKind::Eq as u32),
-                AtomicU32::new(StageKind::DeEss as u32),
-                AtomicU32::new(StageKind::Comp as u32),
-                AtomicU32::new(StageKind::Limiter as u32),
-                AtomicU32::new(0),
-                AtomicU32::new(0),
-                AtomicU32::new(0),
-                AtomicU32::new(0),
-                AtomicU32::new(0),
-            ],
+            chain_order: std::array::from_fn(|i| {
+                const DEFAULT: [StageKind; 7] =
+                    [StageKind::Hpf, StageKind::Denoise, StageKind::Gate, StageKind::Eq, StageKind::DeEss, StageKind::Comp, StageKind::Limiter];
+                AtomicU32::new(DEFAULT.get(i).map(|s| *s as u32).unwrap_or(0))
+            }),
             chain_len: AtomicU32::new(7),
             chain_connected: AtomicBool::new(true),
             fx_on: AtomicBool::new(false),
@@ -475,6 +485,10 @@ impl Default for Params {
             ai_chunk_ms: AtomicF32::new(140.0),
             ai_mix: AtomicF32::new(1.0),
             ai_protect: AtomicF32::new(0.33),
+            fx2: {
+                let w = crate::fx::FxSettings::default().to_words();
+                std::array::from_fn(|i| AtomicF32::new(w[i]))
+            },
             ui_visible: AtomicBool::new(true),
             stt_active: AtomicBool::new(false),
         }
@@ -487,6 +501,17 @@ impl Params {
     }
     pub fn set_ns_mode(&self, m: NsMode) {
         self.ns_mode.store(m as u32, Ordering::Relaxed)
+    }
+
+    pub fn set_fx2(&self, fx: &crate::fx::FxSettings) {
+        for (a, v) in self.fx2.iter().zip(fx.to_words()) {
+            a.set(v);
+        }
+    }
+
+    pub fn read_fx2(&self) -> crate::fx::FxSettings {
+        let w: [f32; crate::fx::FX_WORDS] = std::array::from_fn(|i| self.fx2[i].get());
+        crate::fx::FxSettings::from_words(&w)
     }
 
     pub fn set_chain(&self, stages: &[StageKind]) {

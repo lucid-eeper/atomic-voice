@@ -20,6 +20,14 @@ pub enum BlueprintKind {
     AiVoice,
     Output,
     Studio,
+    Leveler,
+    Plosive,
+    Breath,
+    Warmth,
+    Space,
+    DeClick,
+    DynEq,
+    Tune,
 }
 
 impl BlueprintKind {
@@ -34,6 +42,14 @@ impl BlueprintKind {
             BlueprintKind::Limiter => Some(StageKind::Limiter),
             BlueprintKind::VoiceFx => Some(StageKind::VoiceFx),
             BlueprintKind::AiVoice => Some(StageKind::AiVoice),
+            BlueprintKind::Leveler => Some(StageKind::Leveler),
+            BlueprintKind::Plosive => Some(StageKind::Plosive),
+            BlueprintKind::Breath => Some(StageKind::Breath),
+            BlueprintKind::Warmth => Some(StageKind::Warmth),
+            BlueprintKind::Space => Some(StageKind::Space),
+            BlueprintKind::DeClick => Some(StageKind::DeClick),
+            BlueprintKind::DynEq => Some(StageKind::DynEq),
+            BlueprintKind::Tune => Some(StageKind::Tune),
             BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => None,
         }
     }
@@ -89,6 +105,8 @@ pub struct CustomPreset {
     pub limiter_ceiling_db: f32,
     pub output_gain_db: f32,
     pub eq_bands: Vec<EqBandCfg>,
+    /// Built-in effects (leveler, warmth, space...). None in presets saved before they existed.
+    pub fx2: Option<crate::fx::FxSettings>,
 }
 
 impl Default for CustomPreset {
@@ -118,6 +136,7 @@ impl Default for CustomPreset {
             limiter_ceiling_db: -1.0,
             output_gain_db: 0.0,
             eq_bands: Vec::new(),
+            fx2: None,
         }
     }
 }
@@ -315,6 +334,8 @@ pub struct Settings {
     pub fx_radio: f32,
     pub fx_reverb: f32,
     pub fx_mix: f32,
+    /// Built-in effects from `fx.rs` (leveler, plosive, breath, warmth, space, clicks, dynamic EQ, tune).
+    pub fx2: crate::fx::FxSettings,
 
     pub ai_on: bool,
     pub ai_model: String,
@@ -447,6 +468,7 @@ impl Settings {
             fx_radio: p.fx_radio.get(),
             fx_reverb: p.fx_reverb.get(),
             fx_mix: p.fx_mix.get(),
+            fx2: p.read_fx2(),
             ai_on: r(&p.ai_on),
             ai_model: String::new(),
             ai_pitch_st: p.ai_pitch_st.get(),
@@ -616,6 +638,7 @@ impl Settings {
         p.fx_radio.set(self.fx_radio.clamp(0.0, 1.0));
         p.fx_reverb.set(self.fx_reverb.clamp(0.0, 1.0));
         p.fx_mix.set(self.fx_mix.clamp(0.0, 1.0));
+        p.set_fx2(&self.fx2.clamped());
         w(&p.ai_on, self.ai_on);
         p.ai_pitch_st.set(self.ai_pitch_st.clamp(-12.0, 12.0));
         p.ai_index_rate.set(self.ai_index_rate.clamp(0.0, 1.0));
@@ -720,6 +743,7 @@ impl Settings {
                         limiter_ceiling_db: fresh.limiter_ceiling_db,
                         output_gain_db: fresh.output_gain_db,
                         eq_bands: fresh.eq_bands,
+                        fx2: None,
                     });
                 }
             }
@@ -770,6 +794,7 @@ impl Settings {
             limiter_ceiling_db: self.limiter_ceiling_db,
             output_gain_db: self.output_gain_db,
             eq_bands: self.eq_bands.clone(),
+            fx2: Some(self.fx2.clone()),
         };
         if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
             *existing = cp;
@@ -817,6 +842,9 @@ impl Settings {
         self.comp_makeup_db = cp.comp_makeup_db;
         self.limiter_ceiling_db = cp.limiter_ceiling_db;
         self.output_gain_db = cp.output_gain_db;
+        if let Some(fx) = cp.fx2 {
+            self.fx2 = fx;
+        }
         self.preset = format!("custom:{}", cp.name);
         true
     }
