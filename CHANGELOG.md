@@ -1,8 +1,15 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+- New APP SIZE setting (Settings > Appearance): make the whole app 75% to 150% of normal, on top of Windows display scaling. Ctrl + and Ctrl - also change it, Ctrl 0 resets, and your choice is remembered.
+- The setup guide starts with picking a comfortable size.
+- With two or more workspace tabs open in a smaller window, the tabs no longer slide under the level meter: the meter hides until there is room.
+
+## v0.2.28 — Beta Tag, Any-Key Mute & Privacy Page
 - A BETA tag next to the app name and the version (hover it for what it means), and on the website.
+- The buttons in the top bar sit in the middle of the bar, with even space above and below.
 - Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons. A plain letter or number works too; the app notes that the key then mutes instead of typing in other apps.
+- New privacy page on the website, and updated credits and trademark notices in the app and on the website.
 
 ## v0.2.27 — Cleaner Design & Readable Studio Displays
 - Fewer dropouts with RTX noise removal on laptops: while an RTX mode is chosen, Atomic Voice asks the NVIDIA driver to keep the GPU at full speed for this app only (the "Prefer maximum performance" setting). Before, the GPU could stay at its idle speed and some 10 ms audio frames finished late. Takes effect the next time the app starts; switching to another mode turns it off at the next start, and uninstalling removes it.

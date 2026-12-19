@@ -1,5 +1,15 @@
 [
     {
+        "version":  "v0.2.28",
+        "title":  "Beta Tag, Any-Key Mute \u0026 Privacy Page",
+        "items":  [
+                      "A BETA tag next to the app name and version, and on the website",
+                      "The top bar buttons sit in the middle of the bar",
+                      "Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons",
+                      "New privacy page on the website, and updated credits and trademark notices"
+                  ]
+    },
+    {
         "version":  "v0.2.27",
         "title":  "Cleaner Design \u0026 Readable Studio Displays",
         "items":  [

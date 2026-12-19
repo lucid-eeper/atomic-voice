@@ -324,6 +324,8 @@ pub struct Settings {
     pub ai_mix: f32,
     pub ai_protect: f32,
     pub auto_check_updates: bool,
+    /// App size on top of Windows display scaling (1 = 100%). Ctrl +/- change it too.
+    pub ui_scale: f32,
 }
 
 impl Default for Settings {
@@ -449,6 +451,7 @@ impl Settings {
             ai_mix: p.ai_mix.get(),
             ai_protect: p.ai_protect.get(),
             auto_check_updates: true,
+            ui_scale: 1.0,
         }
     }
 

@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.27",
-    "sha256":  "7d6b3b5bff49949d660cb0dbd0785950e7c8f3699f03c4151cdc58e453396ddc",
-    "size":  58868528,
+    "version":  "0.2.28",
+    "sha256":  "24f5f112eec7bde3dfe6643c089a84eb3a825d5b81e08c58b58c219a7f3bcfc2",
+    "size":  58875635,
     "chunks":  [
-                   "v0.2.27-part00",
-                   "v0.2.27-part01",
-                   "v0.2.27-part02",
-                   "v0.2.27-part03"
+                   "v0.2.28-part00",
+                   "v0.2.28-part01",
+                   "v0.2.28-part02",
+                   "v0.2.28-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Fewer dropouts with RTX noise removal on laptops; Big RECORD button in Audiobook and Booth; One way into Settings: version and updates are now at the top of Settings; HEAR is now MONITOR, and the Output node\u0027s monitor controls are on one row; DELETE NODE is a red button that asks once; The EQ waterfall is gone; Realistic displays: bigger text and graphs, and drag to resize the waveform and frequency graph; Text and buttons line up better across the app",
-    "released_at":  "2026-12-18T20:48:04.2861444Z"
+    "notes":  "A BETA tag next to the app name and version, and on the website;The top bar buttons sit in the middle of the bar;Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons;New privacy page on the website, and updated credits and trademark notices",
+    "released_at":  "2026-12-19T10:15:45.3389807Z"
 }
