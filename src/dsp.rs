@@ -920,6 +920,7 @@ pub struct ToneChain {
     pub comp: Compressor,
     pub limiter: Limiter,
     pub voice_fx: VoiceChanger,
+    pub ext: crate::fx::NativeFx,
     use_gate: bool,
     hpf_in_eq: bool,
 }
@@ -937,6 +938,7 @@ impl ToneChain {
             comp: Compressor::new(sr),
             limiter,
             voice_fx: VoiceChanger::new(sr),
+            ext: crate::fx::NativeFx::new(sr),
             use_gate,
             hpf_in_eq: true,
         }
@@ -953,6 +955,7 @@ impl ToneChain {
         self.comp.update(p);
         self.limiter.update(p);
         self.voice_fx.update(p);
+        self.ext.configure(&p.read_fx2());
     }
 
     #[inline]
@@ -977,6 +980,14 @@ impl ToneChain {
             StageKind::Limiter => self.limiter.process(x),
             StageKind::VoiceFx => self.voice_fx.process(x),
             StageKind::AiVoice => x,
+            StageKind::Leveler => if self.ext.settings.lev_on { self.ext.leveler.process(x) } else { x },
+            StageKind::Plosive => if self.ext.settings.pop_on { self.ext.plosive.process(x) } else { x },
+            StageKind::Breath => if self.ext.settings.br_on { self.ext.breath.process(x) } else { x },
+            StageKind::Warmth => if self.ext.settings.warm_on { self.ext.warmth.process(x) } else { x },
+            StageKind::Space => if self.ext.settings.sp_on { self.ext.space.process(x) } else { x },
+            StageKind::DeClick => if self.ext.settings.clk_on { self.ext.clicks.process(x) } else { x },
+            StageKind::DynEq => if self.ext.settings.deq_on { self.ext.dyn_eq.process(x) } else { x },
+            StageKind::Tune => if self.ext.settings.pt_on { self.ext.pitch.process(x) } else { x },
         }
     }
 

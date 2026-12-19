@@ -62,6 +62,16 @@ pub struct EngineConfig {
     pub rvc: Option<Arc<crate::rvc::RvcBridge>>,
 }
 
+pub const FX_LIVE_LEVEL_DB: usize = 0;
+pub const FX_LIVE_POP_DB: usize = 1;
+pub const FX_LIVE_BREATH_DB: usize = 2;
+pub const FX_LIVE_CLICKS: usize = 3;
+pub const FX_LIVE_DEQ_LO_DB: usize = 4;
+pub const FX_LIVE_DEQ_HI_DB: usize = 5;
+pub const FX_LIVE_PITCH_HZ: usize = 6;
+pub const FX_LIVE_PITCH_CENTS: usize = 7;
+pub const FX_LIVE_N: usize = 8;
+
 pub struct Stats {
     pub input_peak: AtomicF32,
     pub input_rms: AtomicF32,
@@ -74,6 +84,8 @@ pub struct Stats {
     pub kb_guard_gain: AtomicF32,
     pub deesser_gr_db: AtomicF32,
     pub comp_gr_db: AtomicF32,
+    /// Live readouts of the built-in effects, indexed by `FX_LIVE_*`.
+    pub fx_live: [AtomicF32; FX_LIVE_N],
     pub limiter_gr_db: AtomicF32,
     pub cable_underruns: AtomicU64,
     pub cable_dropped: AtomicU64,
@@ -125,6 +137,7 @@ impl Default for Stats {
             kb_guard_gain: AtomicF32::new(1.0),
             deesser_gr_db: AtomicF32::zero(),
             comp_gr_db: AtomicF32::zero(),
+            fx_live: std::array::from_fn(|_| AtomicF32::zero()),
             limiter_gr_db: AtomicF32::zero(),
             cable_underruns: AtomicU64::new(0),
             cable_dropped: AtomicU64::new(0),
@@ -1057,6 +1070,15 @@ fn processing_thread(
             stats.gate_gain.set(tone.gate.last_gain);
             stats.deesser_gr_db.set(tone.deesser.last_gr_db);
             stats.comp_gr_db.set(tone.comp.last_gr_db);
+            let fx = &tone.ext;
+            stats.fx_live[FX_LIVE_LEVEL_DB].set(fx.leveler.live_gain_db);
+            stats.fx_live[FX_LIVE_POP_DB].set(fx.plosive.live_cut_db);
+            stats.fx_live[FX_LIVE_BREATH_DB].set(fx.breath.live_cut_db);
+            stats.fx_live[FX_LIVE_CLICKS].set(fx.clicks.live_count as f32);
+            stats.fx_live[FX_LIVE_DEQ_LO_DB].set(fx.dyn_eq.live_lo_db);
+            stats.fx_live[FX_LIVE_DEQ_HI_DB].set(fx.dyn_eq.live_hi_db);
+            stats.fx_live[FX_LIVE_PITCH_HZ].set(fx.pitch.live_hz);
+            stats.fx_live[FX_LIVE_PITCH_CENTS].set(fx.pitch.live_cents);
             stats.limiter_gr_db.set(tone.limiter.last_gr_db);
             let us = t0.elapsed().as_micros() as u64;
             stats.proc_frame_us_last.store(us, Ordering::Relaxed);
