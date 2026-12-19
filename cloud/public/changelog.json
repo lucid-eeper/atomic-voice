@@ -1,5 +1,12 @@
 [
     {
+        "version":  "v0.2.30",
+        "title":  "Mic Comes Back On Its Own \u0026 Built-in Voice Effects",
+        "items":  [
+                      "Your mic reconnects by itself in under a second after it drops out, is unplugged, or goes silent after sleep. 8 new built-in voice effects. Noise removal that stalls is restarted, and Windows no longer slows the app in the tray."
+                  ]
+    },
+    {
         "version":  "v0.2.29",
         "title":  "New Settings Page, App Size \u0026 Troubleshooting Log",
         "items":  [

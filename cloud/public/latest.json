@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.29",
-    "sha256":  "b1d9c03705fee4bd413b5a30a7ff102fbc097d442d89c808ab96150dc3ec5995",
-    "size":  58936276,
+    "version":  "0.2.30",
+    "sha256":  "05a5698a24c9a8bfa00bc7f148f991ed8b402d78ba65e282efe3f038aa5407d0",
+    "size":  58999403,
     "chunks":  [
-                   "v0.2.29-part00",
-                   "v0.2.29-part01",
-                   "v0.2.29-part02",
-                   "v0.2.29-part03"
+                   "v0.2.30-part00",
+                   "v0.2.30-part01",
+                   "v0.2.30-part02",
+                   "v0.2.30-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "A cleaner Settings page with sections down the left; an APP SIZE setting (75% to 150%) that is also the first step of the setup guide; a troubleshooting log kept on your PC that you can turn off, open or delete; and the mouse wheel now moves sliders 1% per notch, with a speed setting.",
-    "released_at":  "2026-12-19T12:26:13.9242358Z"
+    "notes":  "Your mic reconnects by itself in under a second after it drops out, is unplugged, or goes silent after sleep. 8 new built-in voice effects. Noise removal that stalls is restarted, and Windows no longer slows the app in the tray.",
+    "released_at":  "2026-12-19T18:18:29.1682149Z"
 }
