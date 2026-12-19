@@ -294,7 +294,7 @@ fn explain_curl_failure(what: &str, code: Option<i32>) -> String {
             match clock {
                 Some(c) => format!("Windows did not trust the update site's security certificate.{code_txt} {c}"),
                 None => format!(
-                    "Windows did not trust the update site's security certificate.{code_txt} This is usually caused by antivirus that scans secure websites, a VPN, or a work or school network. {fallback}"
+                    "Windows did not trust the update site's security certificate, so nothing was downloaded.{code_txt} Something between this PC and the internet is replacing the site's certificate: antivirus that scans secure websites, a VPN or proxy, or the router or network. Try another network, such as a phone hotspot. If your browser shows a security warning for voice.lucideeper.com, do not continue past it."
                 ),
             }
         }
