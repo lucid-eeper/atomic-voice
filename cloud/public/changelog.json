@@ -1,5 +1,17 @@
 [
     {
+        "version":  "v0.2.31",
+        "title":  "Updates That Just Work",
+        "items":  [
+                      "Updates are signed, so a fake or swapped file is refused",
+                      "If the main update address is blocked, a second address is used, with security checks fully on",
+                      "Slow internet no longer makes updates fail, and cut-off downloads are retried",
+                      "Clear update errors with an OPEN WEBSITE button",
+                      "The app tells you if an update did not finish installing",
+                      "Download percentage, and update checks every 6 hours from the tray"
+                  ]
+    },
+    {
         "version":  "v0.2.30",
         "title":  "Mic Comes Back On Its Own \u0026 Built-in Voice Effects",
         "items":  [

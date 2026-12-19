@@ -1,14 +1,15 @@
 {
-    "version":  "0.2.30",
-    "sha256":  "05a5698a24c9a8bfa00bc7f148f991ed8b402d78ba65e282efe3f038aa5407d0",
-    "size":  58999403,
+    "version":  "0.2.31",
+    "sha256":  "27ecc06a4af6acfdd116fdd85da8231f9d2699114f4b2c46aa6c86207b0a1a71",
+    "size":  59064111,
     "chunks":  [
-                   "v0.2.30-part00",
-                   "v0.2.30-part01",
-                   "v0.2.30-part02",
-                   "v0.2.30-part03"
+                   "v0.2.31-part00",
+                   "v0.2.31-part01",
+                   "v0.2.31-part02",
+                   "v0.2.31-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Your mic reconnects by itself in under a second after it drops out, is unplugged, or goes silent after sleep. 8 new built-in voice effects. Noise removal that stalls is restarted, and Windows no longer slows the app in the tray.",
-    "released_at":  "2026-12-19T18:18:29.1682149Z"
+    "notes":  "Updates are signed, so a fake or swapped file is refused; If the main update address is blocked, a second address is used, with security checks fully on; Slow internet no longer makes updates fail, and cut-off downloads are retried; Clear update errors with an OPEN WEBSITE button; The app tells you if an update did not finish installing; Download percentage, and update checks every 6 hours from the tray",
+    "sig":  "067f3d0d1e42f44b377a0bc4ac0e38f1bc52c7482586d3593449a220a1af1860628b18b0f5ade011b8943ffe92fcca468b34596a7f8a8062c165cfa68b1d000e",
+    "released_at":  "2026-12-19T23:32:02.7823333Z"
 }
