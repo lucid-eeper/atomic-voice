@@ -1,5 +1,13 @@
 # Atomic Voice — Changelog
 
+## v0.2.31 — Updates That Just Work
+- Updates are signed: the app only installs an update that carries Atomic Voice's own signature, so a fake or swapped file is refused.
+- If a network blocks or tampers with the main update address, the app quietly uses a second address. Security certificate checks stay fully on.
+- Slow internet no longer makes an update fail after 3 minutes; it only gives up if the download stops completely. A download that is cut short is caught and tried again.
+- Update errors are explained in plain words, with what to try next and an OPEN WEBSITE button. A certificate error also checks whether the PC's clock is wrong.
+- If an update does not finish installing, the app tells you on its next start instead of quietly staying on the old version.
+- Shows the download percentage, and checks for updates every 6 hours while the app sits in the tray.
+
 ## v0.2.30 — Mic Comes Back On Its Own & Built-in Voice Effects
 - 8 new built-in voice effects for the chain (right-click the canvas, second column): Auto Leveler, Plosive Tamer, Breath Reducer, Click Remover, Dynamic EQ, Warmth, Reverb & Echo and Pitch Correction. Each has its own panel with a live readout and presets you can save.
 - A mic that drops out comes back on its own, usually in under a second: unplugged and replugged, reset by Windows, taken by another app, or silent after the PC wakes from sleep. Only the mic is reopened, so noise removal, the virtual mic and a take that is recording keep going. The top bar shows MIC LOST · RECONNECTING meanwhile, and MIC MUTED IN WINDOWS when Windows itself has the mic muted.
