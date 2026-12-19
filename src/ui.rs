@@ -334,6 +334,8 @@ pub struct VoiceApp {
     last_cb_advance: std::time::Instant,
     auto_reconnect: bool,
     last_reconnect_try: std::time::Instant,
+    /// Zoom factor last handed to egui, to tell a Ctrl +/- change from a settings change.
+    applied_zoom: f32,
 }
 
 impl VoiceApp {
@@ -523,6 +525,7 @@ impl VoiceApp {
             last_cb_advance: std::time::Instant::now(),
             auto_reconnect: false,
             last_reconnect_try: std::time::Instant::now(),
+            applied_zoom: 0.0,
         };
         if app.s.auto_check_updates {
             app.updater.check_now();
@@ -914,7 +917,7 @@ impl VoiceApp {
 
     /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
     fn setup_guide_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let step = self.setup_step.unwrap_or(0).min(2);
+        let step = self.setup_step.unwrap_or(0).min(3);
         let mut next: Option<Option<u8>> = None;
         let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
         egui::Modal::new(egui::Id::unique("setup_guide"))
@@ -927,15 +930,15 @@ impl VoiceApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("SETUP GUIDE").monospace().strong().size(14.0).color(pal.ink));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("STEP {} OF 3", step + 1)).monospace().size(11.0).color(pal.muted));
+                        ui.label(RichText::new(format!("STEP {} OF 4", step + 1)).monospace().size(11.0).color(pal.muted));
                     });
                 });
                 // Step bar
                 let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 4.0), egui::Sense::hover());
-                for k in 0..3 {
+                for k in 0..4 {
                     let seg = Rect::from_min_size(
-                        Pos2::new(bar.left() + k as f32 * (w / 3.0), bar.top()),
-                        egui::vec2(w / 3.0 - 4.0, 4.0),
+                        Pos2::new(bar.left() + k as f32 * (w / 4.0), bar.top()),
+                        egui::vec2(w / 4.0 - 4.0, 4.0),
                     );
                     ui.painter().rect_filled(seg, 0.0, if k as u8 <= step { pal.accent } else { pal.recessed });
                 }
@@ -945,7 +948,15 @@ impl VoiceApp {
                 };
                 match step {
                     0 => {
-                        ui.label(RichText::new("1. PICK YOUR MICROPHONE").monospace().strong().size(13.0).color(pal.ink));
+                        ui.label(RichText::new("1. PICK A COMFORTABLE SIZE").monospace().strong().size(13.0).color(pal.ink));
+                        body(ui, "Make the app bigger or smaller until this text is easy to read. Everything in the window changes with it.");
+                        ui.horizontal(|ui| {
+                            app_size_control(ui, pal, &mut self.s.ui_scale);
+                        });
+                        body(ui, "You can change it later in SETTINGS > APPEARANCE, or with Ctrl + and Ctrl - (Ctrl 0 goes back to 100%).");
+                    }
+                    1 => {
+                        ui.label(RichText::new("2. PICK YOUR MICROPHONE").monospace().strong().size(13.0).color(pal.ink));
                         body(ui, "Choose the device your microphone is plugged into. For an audio interface with several inputs, pick the channel your mic is on.");
                         if self.s.input_mode == InputMode::Asio {
                             body(ui, &format!("Right now you are using the ASIO driver \"{}\". Pick a device below to switch to standard Windows audio instead.", self.s.asio_device));
@@ -971,8 +982,8 @@ impl VoiceApp {
                         });
                         body(ui, "The green line under each channel shows its level once audio is running.");
                     }
-                    1 => {
-                        ui.label(RichText::new("2. PICK YOUR VIRTUAL MIC").monospace().strong().size(13.0).color(pal.ink));
+                    2 => {
+                        ui.label(RichText::new("3. PICK YOUR VIRTUAL MIC").monospace().strong().size(13.0).color(pal.ink));
                         body(ui, "Other apps (Discord, Zoom, OBS, games) hear Atomic Voice through a virtual audio cable. Pick its playback side here, usually named like \"CABLE Input\".");
                         body(ui, "Then, in those apps, choose the cable's recording side (usually \"CABLE Output\") as your microphone.");
                         let mut out = self.s.output_device.clone();
@@ -995,7 +1006,7 @@ impl VoiceApp {
                         }
                     }
                     _ => {
-                        ui.label(RichText::new("3. TEST IT").monospace().strong().size(13.0).color(pal.ink));
+                        ui.label(RichText::new("4. TEST IT").monospace().strong().size(13.0).color(pal.ink));
                         let running = matches!(self.state, EngineState::Running { .. });
                         if !running {
                             body(ui, "Press START to turn the audio on.");
@@ -1042,7 +1053,7 @@ impl VoiceApp {
                         next = Some(None);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let last = step == 2;
+                        let last = step == 3;
                         if ink_button_w(ui, pal, if last { "FINISH" } else { "NEXT" }, true, true, 110.0, 28.0) {
                             next = Some(if last { None } else { Some(step + 1) });
                         }
@@ -1176,6 +1187,13 @@ impl VoiceApp {
                     self.s.theme = t;
                 }
             }
+        });
+        let size_desc = format!(
+            "Everything in the window, bigger or smaller, on top of Windows display scaling. Ctrl + and Ctrl - work too; Ctrl 0 resets. Now {:.0}%.",
+            self.s.ui_scale * 100.0
+        );
+        settings_row(ui, pal, row_w, "App size", &size_desc, |ui| {
+            app_size_control(ui, pal, &mut self.s.ui_scale);
         });
         self.visual_style_settings_ui(ui, pal, row_w);
 
@@ -2934,9 +2952,45 @@ mod prof {
     }
 }
 
+/// App size choices, as a share of Windows display scaling.
+const APP_SIZES: [(f32, &str); 6] = [(0.75, "75%"), (0.9, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%"), (1.5, "150%")];
+const APP_SIZE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
+
+/// The APP SIZE choice (Settings and the setup guide). Returns true when it changed.
+fn app_size_control(ui: &mut egui::Ui, pal: Palette, scale: &mut f32) -> bool {
+    // Ctrl +/- can leave a size between the choices; then none is lit until one is picked.
+    let mut pick = APP_SIZES.iter().map(|&(v, _)| v).find(|v| (v - *scale).abs() < 0.01).unwrap_or(-1.0);
+    // Always smallest to largest, also inside a right-to-left row (Settings).
+    let w: f32 = APP_SIZES.iter().map(|&(_, l)| (measure_mono_text_w(ui, l, 10.5) + 14.0).max(38.0).round()).sum();
+    let changed = ui
+        .allocate_ui_with_layout(egui::vec2(w, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ink_segmented(ui, pal, &mut pick, &APP_SIZES, true)
+        })
+        .inner;
+    if changed {
+        *scale = pick;
+    }
+    changed
+}
+
 impl VoiceApp {
+    /// Keeps egui's zoom and the saved APP SIZE in step. Ctrl +/- and Ctrl 0 (built into
+    /// egui) change the zoom directly, so a zoom that moved without us is saved back.
+    fn sync_app_size(&mut self, ctx: &egui::Context) {
+        let current = ctx.zoom_factor();
+        if self.applied_zoom > 0.0 && (current - self.applied_zoom).abs() > 0.001 {
+            self.s.ui_scale = current.clamp(*APP_SIZE_RANGE.start(), *APP_SIZE_RANGE.end());
+        }
+        let want = if self.s.ui_scale.is_finite() { self.s.ui_scale } else { 1.0 }.clamp(*APP_SIZE_RANGE.start(), *APP_SIZE_RANGE.end());
+        if (current - want).abs() > 0.001 {
+            ctx.set_zoom_factor(want);
+        }
+        self.applied_zoom = want;
+    }
+
     fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.sync_app_size(&ctx);
         self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
         if self.window_restored {
             self.track_window_geometry(&ctx);
@@ -3588,12 +3642,14 @@ impl VoiceApp {
                 Pos2::new((row.right() - right_w).max(left_used_max_x + 8.0), row.top()),
                 row.max,
             );
-            // Keep at least 56 px of empty, draggable title bar: drop the meter pill first and then
+            // Keep at least 24 px of empty, draggable title bar: drop the meter pill first and then
             // the telemetry capsule (still shown when it carries an error) when the window is narrow.
-            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 56.0 + 60.0 + 60.0 + 8.0 * 4.0;
-            let right_room = row.right() - left_used_max_x - 8.0 - 56.0;
-            let show_tel = right_room >= RIGHT_CORE_W + 148.0;
-            let show_meter = right_room >= RIGHT_CORE_W + 148.0 + 92.0;
+            // Widths match the buttons below: 4 window icons (26), SETTINGS 76, START 56,
+            // MUTE 60, MONITOR 84, 4 px gaps; then the 176 px status capsule and 124 px meter.
+            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 76.0 + 56.0 + 60.0 + 84.0 + 8.0 * 4.0;
+            let right_room = row.right() - left_used_max_x - 8.0 - 24.0;
+            let show_tel = right_room >= RIGHT_CORE_W + 180.0;
+            let show_meter = right_room >= RIGHT_CORE_W + 180.0 + 128.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;

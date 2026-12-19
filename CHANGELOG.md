@@ -1,5 +1,10 @@
 # Atomic Voice — Changelog
 
+## [Unreleased]
+- New APP SIZE setting (Settings > Appearance): make the whole app 75% to 150% of normal, on top of Windows display scaling. Ctrl + and Ctrl - also change it, Ctrl 0 resets, and your choice is remembered.
+- The setup guide starts with picking a comfortable size.
+- With two or more workspace tabs open in a smaller window, the tabs no longer slide under the level meter: the meter hides until there is room.
+
 ## v0.2.28 — Beta Tag, Any-Key Mute & Privacy Page
 - A BETA tag next to the app name and the version (hover it for what it means), and on the website.
 - The buttons in the top bar sit in the middle of the bar, with even space above and below.
