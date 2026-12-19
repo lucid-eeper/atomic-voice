@@ -3421,7 +3421,9 @@ impl VoiceApp {
 
         // --- Zero-Jitter Frameless Top Bar -----------------------------------
         egui::Panel::top("dither_topbar").show(ui, |ui| {
-            ui.add_space(4.0);
+            // 7 above and 1 below: the window's outer frame sits above the bar, so this centres
+            // the buttons between that frame and the line under the bar.
+            ui.add_space(7.0);
             let full_w = ui.available_width();
             let (raw_row, _) = ui.allocate_exact_size(egui::vec2(full_w, 26.0), egui::Sense::hover());
             let row = snap_rect(raw_row);
@@ -3747,7 +3749,7 @@ impl VoiceApp {
                 });
             });
 
-            ui.add_space(4.0);
+            ui.add_space(1.0);
         });
 
         if self.add_menu_open {
