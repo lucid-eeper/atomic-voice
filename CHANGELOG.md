@@ -1,6 +1,7 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+- A BETA tag next to the app name and the version (hover it for what it means), and on the website.
 - Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons. A plain letter or number works too; the app notes that the key then mutes instead of typing in other apps.
 
 ## v0.2.27 — Cleaner Design & Readable Studio Displays

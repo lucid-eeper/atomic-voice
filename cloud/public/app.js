@@ -18,7 +18,7 @@
       row1.appendChild(makeStrong('VERSION: '));
       const ver = document.createElement('span');
       ver.className = 'ok';
-      ver.textContent = 'v' + (m.version || '');
+      ver.textContent = 'v' + (m.version || '') + ' BETA';
       row1.appendChild(ver);
       row1.appendChild(document.createTextNode('  |  '));
       row1.appendChild(makeStrong('SIZE: '));

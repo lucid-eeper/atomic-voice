@@ -884,7 +884,7 @@ impl VoiceApp {
         };
         let _ = desc_col;
         let mut act = (false, false);
-        settings_row(ui, pal, row_w, &format!("Atomic Voice v{ver}"), &desc, |ui| match &state {
+        settings_row(ui, pal, row_w, &format!("Atomic Voice v{ver} BETA"), &desc, |ui| match &state {
             UpdateState::Available(m) => {
                 act.1 = ink_button_w(ui, pal, &format!("UPDATE NOW TO v{}", m.version), true, true, 190.0, 26.0);
             }
@@ -3457,6 +3457,7 @@ impl VoiceApp {
                     let (led_r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                     ui.painter().rect_filled(snap_rect(led_r), 0.0, dot);
                     ui.add(egui::Label::new(RichText::new("ATOMIC VOICE").monospace().strong().size(13.0).color(pal.ink)).selectable(false));
+                    beta_badge(ui, pal);
                     ui.add_space(4.0);
 
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -7365,6 +7366,18 @@ fn draw_logo_vector(p: &egui::Painter, rect: Rect) {
     p.rect_filled(Rect::from_center_size(Pos2::new(c.x, c.y - s * 0.155), egui::vec2(bw, sub_h)), bw * 0.5, bg);
     p.rect_filled(Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.155), egui::vec2(bw, sub_h)), bw * 0.5, bg);
     p.circle_filled(c, (s * 0.072).max(1.5), orange);
+}
+
+/// Small outlined "BETA" tag next to the app name in the top bar.
+fn beta_badge(ui: &mut egui::Ui, pal: Palette) {
+    let font = egui::FontId::monospace(9.0);
+    let galley = ui.painter().layout_no_wrap("BETA".into(), font, pal.accent);
+    let size = galley.size() + egui::vec2(8.0, 4.0);
+    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let r = snap_rect(r);
+    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+    ui.painter().galley(r.center() - galley.size() * 0.5, galley, pal.accent);
+    resp.on_hover_text("Atomic Voice is in beta: new features are still arriving and some may change.");
 }
 
 pub fn run() -> eframe::Result {
