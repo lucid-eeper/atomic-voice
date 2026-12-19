@@ -1,14 +1,14 @@
 {
-    "version":  "0.2.28",
-    "sha256":  "24f5f112eec7bde3dfe6643c089a84eb3a825d5b81e08c58b58c219a7f3bcfc2",
-    "size":  58875635,
+    "version":  "0.2.29",
+    "sha256":  "b1d9c03705fee4bd413b5a30a7ff102fbc097d442d89c808ab96150dc3ec5995",
+    "size":  58936276,
     "chunks":  [
-                   "v0.2.28-part00",
-                   "v0.2.28-part01",
-                   "v0.2.28-part02",
-                   "v0.2.28-part03"
+                   "v0.2.29-part00",
+                   "v0.2.29-part01",
+                   "v0.2.29-part02",
+                   "v0.2.29-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "A BETA tag next to the app name and version, and on the website;The top bar buttons sit in the middle of the bar;Mute shortcut can be any key, key combination, a modifier key on its own (like Right Ctrl), or the middle or side mouse buttons;New privacy page on the website, and updated credits and trademark notices",
-    "released_at":  "2026-12-19T10:15:45.3389807Z"
+    "notes":  "A cleaner Settings page with sections down the left; an APP SIZE setting (75% to 150%) that is also the first step of the setup guide; a troubleshooting log kept on your PC that you can turn off, open or delete; and the mouse wheel now moves sliders 1% per notch, with a speed setting.",
+    "released_at":  "2026-12-19T12:26:13.9242358Z"
 }
