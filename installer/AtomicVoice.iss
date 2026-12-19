@@ -20,6 +20,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=AtomicVoiceSetup
 SetupIconFile=..\assets\atomic_voice.ico
+LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\AtomicVoice.exe
 Compression=lzma2
 SolidCompression=no

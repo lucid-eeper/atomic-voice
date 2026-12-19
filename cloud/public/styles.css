@@ -148,3 +148,13 @@ a.link { color: var(--ok); }
 .features-list strong {
   color: var(--ink);
 }
+
+.legal {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  margin-top: 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.card code { color: var(--ink); }

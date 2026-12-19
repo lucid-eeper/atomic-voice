@@ -5577,6 +5577,11 @@ impl VoiceApp {
                     .size(11.0)
                     .color(pal.muted),
                 );
+                ui.label(
+                    RichText::new("Only use voice models of your own voice, or voices you have permission to use. Don't use AI Voice to pass yourself off as a real person.")
+                        .size(11.0)
+                        .color(pal.amber),
+                );
             }
             BlueprintKind::Output | BlueprintKind::Studio => {
                 if sel_kind == BlueprintKind::Studio {

@@ -73,11 +73,39 @@ These models are not included in the installer. When you press Download on the W
 
 ---
 
+## Optional Add-ons (Downloaded In-App When You Install Them, Not Bundled)
+
+- **PDFium** (PDF add-on; prebuilt `pdfium.dll` from bblanchon/pdfium-binaries)
+  - Copyright The PDFium Authors
+  - License: `BSD-3-Clause` and `Apache-2.0` (see the license files shipped with the download)
+  - Source: <https://pdfium.googlesource.com/pdfium/> · Binaries: <https://github.com/bblanchon/pdfium-binaries>
+
+- **PP-OCRv5 mobile detection and English recognition models** (OCR add-on)
+  - Copyright (c) PaddlePaddle Authors
+  - License: `Apache-2.0`
+  - Source: <https://huggingface.co/PaddlePaddle>
+
+- **AI Voice engine** (installed by `ai_voice\setup_rvc.ps1` when you press SETUP AI ENGINE)
+  - RVC model architecture: Retrieval-based-Voice-Conversion-WebUI, Copyright (c) RVC-Project contributors (`MIT`) — <https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI>
+  - RMVPE pitch model (`rmvpe.pt` from `lj1995/VoiceConversionWebUI`, `MIT`) — <https://huggingface.co/lj1995/VoiceConversionWebUI>
+  - ContentVec (`lengyue233/content-vec-best`, `MIT`) — <https://huggingface.co/lengyue233/content-vec-best>
+  - PyTorch, NumPy, SciPy, Transformers, safetensors, faiss, ONNX Runtime and huggingface-hub are installed from their official sources under their own licenses (BSD, MIT and Apache-2.0).
+  - Atomic Voice ships no voice models. Only use voice models of your own voice, or voices you have permission to use.
+
+---
+
 ## Optional External Software (Not Bundled)
 
 - **VB-Cable** — VB-Audio Software (donationware; installed separately by the user).
 - **NVIDIA Audio Effects SDK (`NVAudioEffects.dll`)** — NVIDIA Corporation (proprietary; detected and loaded only if installed separately by the user).
-- **Steinberg ASIO SDK** — Steinberg Media Technologies GmbH (excluded from repository and default builds; optional `--features asio` requires the user to supply the SDK under Steinberg's license).
+- **FlexASIO** — Copyright (c) Etienne Dechamps (`MIT`), installed separately by the user. Atomic Voice only reads and writes its settings file `%USERPROFILE%\FlexASIO.toml`. — <https://github.com/dechamps/FlexASIO>
+- **ASIO drivers** — Atomic Voice talks to ASIO drivers you have installed through its own code (`src/asio_in.rs`). It contains no Steinberg SDK code, and the Steinberg ASIO SDK is not in this repository or in the installer. Released builds do not use it. Only an optional developer build with `--features asio` (cpal's ASIO backend) needs the SDK, which you obtain from Steinberg under Steinberg's license.
+
+---
+
+## Trademarks
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH. NVIDIA, RTX and Nemotron are trademarks of NVIDIA Corporation. ACX is a trademark of Amazon.com, Inc. or its affiliates. VB-Cable is a product of VB-Audio Software. Windows is a trademark of Microsoft Corporation. All other names are trademarks of their respective owners. Atomic Voice is an independent project and is not affiliated with, sponsored by, or endorsed by any of them.
 
 ---
 
