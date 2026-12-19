@@ -168,3 +168,5 @@ a.link { color: var(--ok); }
   line-height: 1.6;
 }
 .card code { color: var(--ink); }
+ol.features-list { padding-left: 22px; }
+.card p.note { margin: 16px 0 0 0; font-size: 12px; }
