@@ -328,6 +328,8 @@ pub struct Settings {
     pub ui_scale: f32,
     /// How far one mouse-wheel notch moves a slider (1 = 1% of its range).
     pub wheel_speed: f32,
+    /// Troubleshooting log on this PC (see applog.rs). On unless the user turns it off.
+    pub log_enabled: bool,
 }
 
 impl Default for Settings {
@@ -455,6 +457,7 @@ impl Settings {
             auto_check_updates: true,
             ui_scale: 1.0,
             wheel_speed: 1.0,
+            log_enabled: true,
         }
     }
 

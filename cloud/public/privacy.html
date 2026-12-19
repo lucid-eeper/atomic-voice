@@ -33,6 +33,20 @@
     </ul>
   </section>
 
+  <section class="card" aria-label="Troubleshooting log">
+    <h2>TROUBLESHOOTING LOG (STAYS ON YOUR PC)</h2>
+    <p>
+      To help find problems, Atomic Voice keeps a plain-text troubleshooting log on your PC only, in
+      <code>%LOCALAPPDATA%\Atomic Voice\logs</code>. The app never uploads it. It leaves your PC only if you send it to someone yourself.
+    </p>
+    <ul class="features-list">
+      <li><strong>Your choice:</strong> it is on by default. The setup guide's last step lets you turn it off before anything is written, and Settings → Troubleshooting log turns it on or off at any time, opens it, shows exactly what it records, and deletes all log files.</li>
+      <li><strong>What it records:</strong> app version and when it opened, closed or crashed; Windows version, processor, memory, graphics card and driver, power plan and battery state; audio device and ASIO driver names and formats; audio starts, stops, errors and dropout counts; app settings and changes to them; when recordings start and stop, their format and length; add-on, speech model and update results; window size and display scale; error messages.</li>
+      <li><strong>What it never records:</strong> your audio or anything you say, recognised words, your scripts or their text, file and folder names, what you type, or your mute shortcut's key. Your Windows user name, PC name and e-mail addresses are replaced with [user], [pc] and [email], file paths with [path], and a name in a device name ("Sam's AirPods") with [name].</li>
+      <li><strong>How long:</strong> one file per day; only the newest 14 are kept, each at most 4 MB.</li>
+    </ul>
+  </section>
+
   <section class="card" aria-label="When the app connects to the internet">
     <h2>WHEN THE APP GOES ONLINE</h2>
     <p>
