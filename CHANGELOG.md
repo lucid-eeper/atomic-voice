@@ -1,6 +1,7 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+- A cleaner Settings page: sections listed down the left (General, Appearance, Audio, Mute & Indicator, Workspaces, Speech models, Add-ons, Troubleshooting), one shown at a time, in boxes with more room around the text. Your version and update status stay at the bottom of the list.
 - New APP SIZE setting (Settings > Appearance): make the whole app 75% to 150% of normal, on top of Windows display scaling. Ctrl + and Ctrl - also change it, Ctrl 0 resets, and your choice is remembered.
 - The setup guide starts with picking a comfortable size.
 - With two or more workspace tabs open in a smaller window, the tabs no longer slide under the level meter: the meter hides until there is room.
