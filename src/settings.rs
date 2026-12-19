@@ -326,6 +326,8 @@ pub struct Settings {
     pub auto_check_updates: bool,
     /// App size on top of Windows display scaling (1 = 100%). Ctrl +/- change it too.
     pub ui_scale: f32,
+    /// How far one mouse-wheel notch moves a slider (1 = 1% of its range).
+    pub wheel_speed: f32,
 }
 
 impl Default for Settings {
@@ -452,6 +454,7 @@ impl Settings {
             ai_protect: p.ai_protect.get(),
             auto_check_updates: true,
             ui_scale: 1.0,
+            wheel_speed: 1.0,
         }
     }
 

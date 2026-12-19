@@ -1390,6 +1390,26 @@ impl VoiceApp {
                     }
                 }
             });
+            settings_row(
+                ui,
+                pal,
+                rw,
+                "Mouse wheel on sliders",
+                "How far one notch of the mouse wheel moves a slider or knob. NORMAL moves 1% of its range per notch; hold Shift for finer steps.",
+                |ui| {
+                    let mut pick = WHEEL_SPEEDS.iter().map(|&(v, _)| v).find(|v| (v - self.s.wheel_speed).abs() < 0.01).unwrap_or(-1.0);
+                    // Slowest to fastest, also inside the right-to-left settings row.
+                    let w: f32 = WHEEL_SPEEDS.iter().map(|&(_, l)| (measure_mono_text_w(ui, l, 10.5) + 14.0).max(38.0).round()).sum();
+                    let changed = ui
+                        .allocate_ui_with_layout(egui::vec2(w, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ink_segmented(ui, pal, &mut pick, &WHEEL_SPEEDS, true)
+                        })
+                        .inner;
+                    if changed {
+                        self.s.wheel_speed = pick;
+                    }
+                },
+            );
         });
         settings_group(ui, pal, w, |ui, rw| self.visual_style_settings_ui(ui, pal, rw));
     }
@@ -2386,11 +2406,12 @@ fn ink_scrub_bar_fmt(
             *value = (*value + (dx / rect.width().max(1.0)) * span * mult).clamp(min, max);
         }
         if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
+            // One notch = 1% of the range at NORMAL speed (Shift = 0.2%).
+            let steps = wheel_steps(ui);
+            if steps != 0.0 {
                 let fine = ui.input(|i| i.modifiers.shift);
-                let step = span * if fine { 0.005 } else { 0.02 };
-                *value = (*value + scroll.signum() * step).clamp(min, max);
+                let step = span * if fine { 0.002 } else { 0.01 };
+                *value = (*value + steps * step).clamp(min, max);
             }
         }
     }
@@ -3144,6 +3165,35 @@ fn app_size_control(ui: &mut egui::Ui, pal: Palette, scale: &mut f32) -> bool {
     changed
 }
 
+const WHEEL_SPEED_ID: &str = "av_wheel_speed";
+const WHEEL_SPEEDS: [(f32, &str); 4] = [(0.5, "SLOW"), (1.0, "NORMAL"), (2.0, "FAST"), (4.0, "FASTER")];
+
+/// Mouse-wheel notches this frame (+ = wheel pushed away), read from the raw wheel events
+/// and scaled by the user's wheel speed. The smoothed scroll delta spreads one notch over
+/// many frames, so stepping a control on every frame of it moved far too much per notch.
+/// Ctrl + wheel is left to the app zoom.
+fn wheel_steps(ui: &egui::Ui) -> f32 {
+    let speed: f32 = ui.ctx().data(|d| d.get_temp(egui::Id::unique(WHEEL_SPEED_ID))).unwrap_or(1.0);
+    let notches: f32 = ui.input(|i| {
+        if i.modifiers.ctrl || i.modifiers.command {
+            return 0.0;
+        }
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                    egui::MouseWheelUnit::Line => delta.y,
+                    // Touchpads: about 40 points per wheel notch (egui's line scroll speed).
+                    egui::MouseWheelUnit::Point => delta.y / 40.0,
+                    egui::MouseWheelUnit::Page => delta.y * 3.0,
+                },
+                _ => 0.0,
+            })
+            .sum()
+    });
+    notches * speed
+}
+
 impl VoiceApp {
     /// Keeps egui's zoom and the saved APP SIZE in step. Ctrl +/- and Ctrl 0 (built into
     /// egui) change the zoom directly, so a zoom that moved without us is saved back.
@@ -3162,6 +3212,8 @@ impl VoiceApp {
     fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_app_size(&ctx);
+        let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
         self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
         if self.window_restored {
             self.track_window_geometry(&ctx);
@@ -6004,16 +6056,15 @@ impl VoiceApp {
             self.drag_eq_band = None;
         }
         if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
+            let steps = wheel_steps(ui);
+            if steps != 0.0 {
                 if let Some(pos) = ui.ctx().pointer_latest_pos() {
                     let target = nearest_band(&self.s.eq_bands, pos)
                         .filter(|(_, d)| *d < 28.0)
                         .map(|(i, _)| i)
                         .unwrap_or_else(|| self.selected_eq_band.min(self.s.eq_bands.len() - 1));
                     self.selected_eq_band = target;
-                    let step = if scroll > 0.0 { 1.12 } else { 1.0 / 1.12 };
-                    self.s.eq_bands[target].q = (self.s.eq_bands[target].q * step).clamp(0.25, 12.0);
+                    self.s.eq_bands[target].q = (self.s.eq_bands[target].q * 1.12f32.powf(steps)).clamp(0.25, 12.0);
                 }
             }
         }
