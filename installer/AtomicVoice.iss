@@ -56,6 +56,8 @@ Source: "..\voices\README.txt"; DestDir: "{app}\voices"; Flags: onlyifdoesntexis
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_CRATES.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ONNXRUNTIME_THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"

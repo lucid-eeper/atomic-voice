@@ -38,6 +38,28 @@ Atomic Voice incorporates and links against the following open-source libraries 
 
 ---
 
+## Libraries Statically Linked Through sherpa-onnx and ONNX Runtime
+
+`AtomicVoice.exe` contains the prebuilt static libraries of sherpa-onnx v2.0.4 (ONNX Runtime 1.28.2). These bring in the libraries below. The complete notice file of ONNX Runtime 1.28.2 is installed next to the app as `ONNXRUNTIME_THIRD_PARTY_NOTICES.txt` (from <https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt>).
+
+- **abseil-cpp** — Copyright The Abseil Authors — `Apache-2.0` — <https://github.com/abseil/abseil-cpp>
+- **Protocol Buffers (protobuf)** — Copyright 2008 Google Inc. — `BSD-3-Clause` (full text below) — <https://github.com/protocolbuffers/protobuf>
+- **RE2** — Copyright (c) 2009 The RE2 Authors — `BSD-3-Clause` (full text below) — <https://github.com/google/re2>
+- **ONNX** — Copyright (c) ONNX Project Contributors — `Apache-2.0` — <https://github.com/onnx/onnx>
+- **OpenFst** (k2-fsa fork, built as `sherpa-onnx-fst*`) — Copyright 2005-2026 Google LLC — `Apache-2.0` — <https://github.com/csukuangfj/openfst>
+- **kaldifst** — Copyright Xiaomi Corporation and contributors (each author owns their contributions, see the git history) — `Apache-2.0` — <https://github.com/k2-fsa/kaldifst>
+- **kaldi-decoder** — Copyright Xiaomi Corporation and contributors — `Apache-2.0` — <https://github.com/k2-fsa/kaldi-decoder>
+- **kaldi-hmm-gmm** — Copyright Xiaomi Corporation and contributors (each author owns their contributions, see the git history) — `Apache-2.0` — <https://github.com/csukuangfj/kaldi-hmm-gmm>
+- **kaldi_native_io** — Copyright Xiaomi Corporation and contributors (each author owns their contributions, see the git history) — `Apache-2.0` — <https://github.com/csukuangfj/kaldi_native_io>
+- **Windows Implementation Libraries (WIL)** — Copyright (c) Microsoft Corporation — `MIT` — <https://github.com/microsoft/wil>
+- **SentencePiece** — Copyright Google Inc. — `Apache-2.0` — <https://github.com/google/sentencepiece>
+- **KISS FFT** — Copyright (c) 2003-2010 Mark Borgerding — `BSD-3-Clause` — <https://github.com/mborgerding/kissfft>
+- **utf8proc** — Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca and contributors; Copyright (c) 2009, 2013 Public Software Group e. V., Berlin — `MIT` — <https://github.com/JuliaStrings/utf8proc>
+- **FlatBuffers** (Google, `Apache-2.0`), **Microsoft GSL** (`MIT`), **HowardHinnant/date** (`MIT`), **nlohmann/json** (`MIT`), **SafeInt** (`MIT`), **pytorch/cpuinfo** (`BSD-2-Clause`), **Boost** (`BSL-1.0`) — parts of ONNX Runtime; their full notices are in `ONNXRUNTIME_THIRD_PARTY_NOTICES.txt`.
+- **Eigen** (header-only, compiled into ONNX Runtime) — `MPL-2.0`. The MPL source code is available at <https://gitlab.com/libeigen/eigen>.
+
+---
+
 ## Optional Speech Models (Downloaded In-App, Not Bundled)
 
 These models are not included in the installer. When you press Download on the Workspaces page, the app fetches them directly from the official sherpa-onnx release on GitHub and checks a pinned SHA-256 before use.
@@ -70,6 +92,9 @@ These models are not included in the installer. When you press Download on the W
 - **quick-xml** — Copyright (c) Johann Tuffe & contributors (`MIT`)
 - **winreg** — Copyright (c) Igor Mikhaylov (`MIT`)
 - **anyhow** — Copyright (c) David Tolnay (`MIT OR Apache-2.0`)
+- **Symphonia** (audio decoding in the EDIT workspace) — Copyright (c) Philip Deljanov and the Symphonia contributors (`MPL-2.0`). Atomic Voice uses Symphonia unmodified. The MPL-2.0 source code is available at <https://github.com/pdeljanov/Symphonia>.
+
+The full list of Rust crates in the app, with each crate's license text, is in `THIRD_PARTY_CRATES.html` (installed next to the app).
 
 ---
 
@@ -134,3 +159,133 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Apache-2.0 components (sherpa-onnx, kaldi-native-fbank and others above) are covered by the full Apache License 2.0 text in `LICENSE-APACHE`.
+
+---
+
+## Protocol Buffers License (BSD-3-Clause)
+
+```
+Copyright 2008 Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Code generated by the Protocol Buffer compiler is owned by the owner
+of the input file used when generating it.  This code is not
+standalone and requires a support library to be linked with it.  This
+support library is itself covered by the above license.
+```
+
+## RE2 License (BSD-3-Clause)
+
+```
+Copyright (c) 2009 The RE2 Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## KISS FFT License (BSD-3-Clause)
+
+```
+Copyright (c) 2003-2010 Mark Borgerding. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Windows Implementation Libraries (WIL) License (MIT)
+
+```
+    MIT License
+
+    Copyright (c) Microsoft Corporation. All rights reserved.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE
+
+```
+
+The MIT licenses of utf8proc, Microsoft GSL, date, nlohmann/json and SafeInt, and the other notices of ONNX Runtime, are in `ONNXRUNTIME_THIRD_PARTY_NOTICES.txt`. The Mozilla Public License 2.0 (Symphonia, Eigen) is at <https://www.mozilla.org/MPL/2.0/>.

@@ -1025,6 +1025,13 @@ impl VoiceApp {
         if act.0 {
             self.updater.check_now();
         }
+        let mut open_lic = false;
+        settings_row(ui, pal, row_w, "Licences", "Credits and licence texts of the open-source parts in Atomic Voice (THIRD_PARTY_LICENSES.md and THIRD_PARTY_CRATES.html in the app folder).", |ui| {
+            open_lic = ink_button_w(ui, pal, "OPEN FOLDER", false, true, 110.0, 26.0);
+        });
+        if open_lic {
+            open_licences_folder();
+        }
     }
 
     /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
@@ -8063,6 +8070,18 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(not(windows))]
     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+/// Opens the app folder with THIRD_PARTY_LICENSES.md selected (the installer puts the licence files next to the exe).
+fn open_licences_folder() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+    let file = dir.join("THIRD_PARTY_LICENSES.md");
+    #[cfg(windows)]
+    if file.exists() {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", file.display())).spawn();
+        return;
+    }
+    open_folder(&dir);
 }
 
 /// Live scrolling dB waveform scope with a directly draggable threshold line.
