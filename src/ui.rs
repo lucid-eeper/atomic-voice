@@ -984,6 +984,9 @@ impl VoiceApp {
             }
             UpdateState::Error(_) => {
                 act.0 = ink_button_w(ui, pal, "TRY AGAIN", false, true, 120.0, 26.0);
+                if ink_button_w(ui, pal, "OPEN WEBSITE", false, true, 140.0, 26.0) {
+                    let _ = std::process::Command::new("explorer.exe").arg(crate::updater::UPDATE_BASE_URL).spawn();
+                }
             }
             _ => {
                 act.0 = ink_button_w(ui, pal, "CHECK FOR UPDATES", false, true, 170.0, 26.0);
@@ -4124,7 +4127,7 @@ impl VoiceApp {
                                     }
                                 })
                                 .response;
-                            let _ = resp.on_hover_text(format!("Update failed: {err}\nClick to retry"));
+                            let _ = resp.on_hover_text(format!("Update failed: {err}\nClick to retry, or see Settings for a link to the website."));
                         }
                         _ => {}
                     }

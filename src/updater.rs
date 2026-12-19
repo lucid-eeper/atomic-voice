@@ -174,7 +174,17 @@ fn is_trusted_download_url(url: &str) -> bool {
 }
 
 fn hidden_cmd(exe: &str) -> Command {
-    let mut cmd = Command::new(exe);
+    // Always use Windows' own curl.exe, never another curl that happens to be on PATH.
+    let resolved = if exe.eq_ignore_ascii_case("curl.exe") {
+        std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("curl.exe"))
+            .filter(|p| p.is_file())
+            .map(|p| p.into_os_string())
+            .unwrap_or_else(|| exe.into())
+    } else {
+        exe.into()
+    };
+    let mut cmd = Command::new(resolved);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -210,7 +220,7 @@ fn fetch_manifest() -> Result<ReleaseManifest, String> {
         .output()
         .map_err(|e| format!("curl failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!("HTTP check failed ({})", out.status));
+        return Err(explain_curl_failure("check for updates", out.status.code()));
     }
     let body = String::from_utf8_lossy(&out.stdout);
     parse_manifest(&body)
@@ -239,7 +249,7 @@ fn download_verify_and_run(manifest: &ReleaseManifest) -> Result<PathBuf, String
         .output()
         .map_err(|e| format!("Download failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!("Download error ({})", out.status));
+        return Err(explain_curl_failure("download the update", out.status.code()));
     }
 
     // Verify SHA-256 against manifest before executing
@@ -263,6 +273,79 @@ fn download_verify_and_run(manifest: &ReleaseManifest) -> Result<PathBuf, String
     }
 
     Ok(dest)
+}
+
+/// Turns a curl.exe exit code into a sentence a user can act on.
+fn explain_curl_failure(what: &str, code: Option<i32>) -> String {
+    let code_txt = code.map(|c| format!(" (code {c})")).unwrap_or_default();
+    let fallback = "You can also download the installer from voice.lucideeper.com in your browser.";
+    match code {
+        Some(6) | Some(7) => format!("Could not reach voice.lucideeper.com to {what}. Check the internet connection.{code_txt} {fallback}"),
+        Some(28) => format!("The connection was too slow to {what} in time.{code_txt} {fallback}"),
+        Some(35) | Some(51) | Some(53) | Some(54) | Some(58) | Some(59) | Some(60) | Some(77) | Some(83) | Some(90) | Some(91) => {
+            let clock = clock_skew_secs()
+                .filter(|s| s.abs() > 15 * 60)
+                .map(|s| {
+                    let dir = if s > 0 { "behind" } else { "ahead" };
+                    let hours = s.abs() as f64 / 3600.0;
+                    let amount = if hours >= 48.0 { format!("{:.0} days", hours / 24.0) } else { format!("{hours:.1} hours") };
+                    format!("This PC's clock is {amount} {dir}. Set the date and time correctly (Windows Settings > Time & language > Sync now) and try again.")
+                });
+            match clock {
+                Some(c) => format!("Windows did not trust the update site's security certificate.{code_txt} {c}"),
+                None => format!(
+                    "Windows did not trust the update site's security certificate.{code_txt} This is usually caused by antivirus that scans secure websites, a VPN, or a work or school network. {fallback}"
+                ),
+            }
+        }
+        Some(22) => format!("The update site answered with an error while trying to {what}.{code_txt} Try again in a few minutes. {fallback}"),
+        Some(23) => format!("Could not save the update to the Temp folder.{code_txt} Check free disk space. {fallback}"),
+        _ => format!("Could not {what}.{code_txt} {fallback}"),
+    }
+}
+
+/// How far this PC's clock is behind (positive) or ahead (negative) of the server.
+/// Only used to explain a certificate error: the request reads nothing but the
+/// Date header, so skipping certificate checks for it is harmless.
+fn clock_skew_secs() -> Option<i64> {
+    let out = hidden_cmd("curl.exe")
+        .args(["-ksI", "--max-time", "8", UPDATE_BASE_URL])
+        .output()
+        .ok()?;
+    let head = String::from_utf8_lossy(&out.stdout);
+    let date = head
+        .lines()
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("date")).map(|(_, v)| v.trim().to_string()))?;
+    let server = parse_http_date(&date)?;
+    let local = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some(server - local)
+}
+
+/// Parses an HTTP date such as "Sat, 19 Dec 2026 18:23:42 GMT" into Unix seconds.
+pub fn parse_http_date(s: &str) -> Option<i64> {
+    let mut it = s.split_whitespace();
+    let _weekday = it.next()?;
+    let day: i64 = it.next()?.parse().ok()?;
+    let month = match it.next()? {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = it.next()?.parse().ok()?;
+    let mut hms = it.next()?.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, m, sec) = (hms.next()??, hms.next()??, hms.next()??);
+    // Days from civil date (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
 }
 
 pub fn build_delayed_launch_ps(installer_path: &std::path::Path) -> String {
@@ -325,6 +408,21 @@ mod tests {
         // No url: falls back to our own download link.
         let m = parse_manifest(&format!(r#"{{"version":"9.9.9","sha256":"{hash}"}}"#)).unwrap();
         assert!(m.url.starts_with(UPDATE_BASE_URL));
+    }
+
+    #[test]
+    fn http_date_parses_to_unix_seconds() {
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_http_date("Sat, 19 Dec 2026 18:23:42 GMT"), Some(1_797_704_622));
+        assert_eq!(parse_http_date("Tue, 29 Feb 2028 12:00:00 GMT"), Some(1_835_438_400));
+        assert_eq!(parse_http_date("garbage"), None);
+    }
+
+    #[test]
+    fn curl_errors_are_explained() {
+        assert!(explain_curl_failure("check for updates", Some(6)).contains("internet"));
+        assert!(explain_curl_failure("download the update", Some(28)).contains("too slow"));
+        assert!(explain_curl_failure("check for updates", None).contains("voice.lucideeper.com"));
     }
 
     #[test]
