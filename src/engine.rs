@@ -111,6 +111,26 @@ pub struct Stats {
     pub monitor_lost: AtomicBool,
     /// The ASIO driver asked to be restarted (its settings changed); the app restarts the mic.
     pub driver_reset: AtomicBool,
+    /// Set by the mic stream when it fails (device removed, invalidated, read errors). The
+    /// engine's mic watch takes it and reopens the mic; the rest of the engine keeps running.
+    pub input_fault: std::sync::Mutex<Option<String>>,
+    /// Samples in a row that were exactly 0.0 on the chosen mic channel. A real mic always has
+    /// some noise, so a long run of exact zeros means the stream went dead (or is muted).
+    pub input_zero_run: AtomicU64,
+    /// The mic delivered something other than exact zeros since it was (re)opened.
+    pub input_had_signal: AtomicBool,
+    /// The mic was lost and the engine is reopening it.
+    pub input_recovering: AtomicBool,
+    /// How often the mic was reopened on its own since START.
+    pub input_recoveries: AtomicU64,
+    /// Windows itself has this mic muted or at 0 %: no reconnect can fix the silence.
+    pub input_os_muted: AtomicBool,
+    /// Virtual mic output callbacks; the mic watch notices when they stop.
+    pub cable_callbacks: AtomicU64,
+    /// Noise removal fell so far behind that most of the mic audio was thrown away for 6 s
+    /// (seen with NVIDIA RTX after a restart: 700 ms frames for half an hour). The app
+    /// restarts audio, then picks a lighter noise removal if it happens again.
+    pub proc_stalled: AtomicBool,
     /// 25 ms meter blocks of the processed output (Realistic meters and waveform).
     pub meter_tx: crossbeam_channel::Sender<crate::meters::MeterBlock>,
     pub meter_rx: crossbeam_channel::Receiver<crate::meters::MeterBlock>,
@@ -157,8 +177,25 @@ impl Default for Stats {
             stream_error: std::sync::Mutex::new(None),
             monitor_lost: AtomicBool::new(false),
             driver_reset: AtomicBool::new(false),
+            input_fault: std::sync::Mutex::new(None),
+            input_zero_run: AtomicU64::new(0),
+            input_had_signal: AtomicBool::new(false),
+            input_recovering: AtomicBool::new(false),
+            input_recoveries: AtomicU64::new(0),
+            input_os_muted: AtomicBool::new(false),
+            cable_callbacks: AtomicU64::new(0),
+            proc_stalled: AtomicBool::new(false),
             meter_tx,
             meter_rx,
+        }
+    }
+}
+
+/// The mic stream failed: let the mic watch reopen it (keeps the first reason).
+pub(crate) fn report_input_fault(stats: &Stats, msg: String) {
+    if let Ok(mut g) = stats.input_fault.lock() {
+        if g.is_none() {
+            *g = Some(msg);
         }
     }
 }
@@ -177,6 +214,8 @@ pub struct Engine {
     worker: Option<JoinHandle<()>>,
     capture_thread: Option<JoinHandle<()>>,
     cable_thread: Option<JoinHandle<()>>,
+    /// Owns the mic stream (WASAPI modes) and reopens it when it is lost.
+    input_watch: Option<JoinHandle<()>>,
     _streams: Vec<Stream>,
     /// Writes takes to disk (raw and processed). Dropped after the streams stop.
     pub recorder: Recorder,
@@ -206,6 +245,10 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.input_watch.take() {
+            w.thread().unpark();
+            let _ = w.join();
+        }
         if let Some(c) = self.capture_thread.take() {
             let _ = c.join();
         }
@@ -425,50 +468,54 @@ impl Engine {
         };
         #[allow(unused_mut)]
         let mut capture_thread = None;
+        let _ = &in_dev_opt;
         #[allow(unused_mut)]
         let mut input_desc = if let (Some(sup), Some(cfg_in)) = (&in_sup_opt, &in_cfg_opt) {
             describe(cfg_in, sup.sample_format())
         } else {
             "ASIO".to_string()
         };
-        // Open the mic. If that fails, stop the threads already started (the virtual mic
-        // writer may hold its device exclusively) so the next start can open them again.
+        // Start the outputs, then open the mic. If that fails, stop the threads already
+        // started (the virtual mic writer may hold its device exclusively) so the next start
+        // can open them again.
+        let input_spec = InputSpec {
+            mode: cfg.input_mode,
+            name: in_name.clone(),
+            backend: if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend },
+            buffer: cfg.buffer,
+        };
+        let mut input_state = Some(input_state);
+        let mut input_handle: Option<InputHandle> = None;
+        let mut shared_input: Option<SharedInput> = None;
         let opened = (|| -> Result<()> {
+            for s in &streams {
+                s.play().context("starting audio stream")?;
+            }
+            let st = input_state.take().expect("input state");
             if native_asio {
                 #[cfg(windows)]
                 {
-                    let (h, desc) = crate::asio_in::spawn(&cfg.input, cfg.buffer, input_state, stop.clone())?;
-                    capture_thread = Some(h);
-                    input_desc = desc;
-                }
-            } else if cfg.input_mode != InputMode::Standard {
-                #[cfg(windows)]
-                {
-                    let (h, desc) =
-                        crate::wasapi_in::spawn(&in_name, cfg.input_mode, input_state, stop.clone())?;
+                    let (h, desc) = crate::asio_in::spawn(&cfg.input, cfg.buffer, st, stop.clone())?;
                     capture_thread = Some(h);
                     input_desc = desc;
                 }
                 #[cfg(not(windows))]
-                {
-                    let _ = input_state;
-                    anyhow::bail!("low-latency and exclusive input modes are Windows-only");
-                }
-            } else if let (Some(in_dev), Some(in_sup), Some(in_cfg)) = (&in_dev_opt, &in_sup_opt, &in_cfg_opt) {
-                let in_stream = with_sample_type!(in_sup.sample_format(), T => build_input::<T>(
-                    in_dev, in_cfg, input_state,
-                )?);
-                streams.push(in_stream);
-            }
-
-            for s in &streams {
-                s.play().context("starting audio stream")?;
+                let _ = st;
+            } else {
+                let sh: SharedInput = Arc::new(std::sync::Mutex::new(st));
+                let (h, desc) = open_input(&input_spec, &sh)?;
+                input_handle = Some(h);
+                input_desc = desc;
+                shared_input = Some(sh);
             }
             Ok(())
         })();
         if let Err(e) = opened {
             stop.store(true, Ordering::SeqCst);
             worker.thread().unpark();
+            if let Some(h) = input_handle.take() {
+                h.close();
+            }
             drop(streams);
             if let Some(h) = cable_thread.take() {
                 let t0 = std::time::Instant::now();
@@ -481,6 +528,13 @@ impl Engine {
             }
             return Err(e);
         }
+        let input_watch = Some(spawn_input_watch(
+            input_handle,
+            input_spec,
+            shared_input,
+            stats.clone(),
+            stop.clone(),
+        )?);
         let mut info = info;
         info.input_config = input_desc;
         info.cable_config = cable_desc;
@@ -491,6 +545,7 @@ impl Engine {
         Ok(Engine {
             capture_thread,
             cable_thread,
+            input_watch,
             params,
             stats,
             info,
@@ -607,6 +662,7 @@ impl InputState {
         let tracked_ch = ch_count.min(4);
         let mut sum_sq = 0f32;
         let mut overrun = 0u64;
+        let mut nonzero = false;
         for f in 0..frames {
             let mut x = 0f32;
             for c in 0..tracked_ch {
@@ -620,6 +676,7 @@ impl InputState {
                 x = sample_at(f, ch_idx);
             }
             self.rec_raw.push(x);
+            nonzero |= x != 0.0;
             peak = peak.max(x.abs());
             sum_sq += x * x;
             let y = if bypass { x } else { self.pre.process_gain_only(x) };
@@ -650,6 +707,12 @@ impl InputState {
         }
         self.stats.input_cb_frames.store(frames as u64, Ordering::Relaxed);
         self.stats.input_callbacks.fetch_add(1, Ordering::Relaxed);
+        if nonzero {
+            self.stats.input_zero_run.store(0, Ordering::Relaxed);
+            self.stats.input_had_signal.store(true, Ordering::Relaxed);
+        } else {
+            self.stats.input_zero_run.fetch_add(frames as u64, Ordering::Relaxed);
+        }
         let now = Instant::now();
         if let Some(prev) = self.last_cb.replace(now) {
             self.stats.input_gap_us_max.fetch_max((now - prev).as_micros() as u64, Ordering::Relaxed);
@@ -662,24 +725,358 @@ impl InputState {
     }
 }
 
-fn build_input<T>(dev: &cpal::Device, cfg: &StreamConfig, mut st: InputState) -> Result<Stream>
+/// The mic's processing state, shared between the current mic stream and the mic watch so
+/// a reopened stream carries on with the same filters, recorder taps and rings.
+pub(crate) type SharedInput = Arc<std::sync::Mutex<InputState>>;
+
+/// What to reopen when the mic is lost.
+struct InputSpec {
+    mode: InputMode,
+    name: String,
+    backend: Backend,
+    buffer: Option<u32>,
+}
+
+/// A running mic stream.
+enum InputHandle {
+    Cpal(Stream),
+    #[cfg(windows)]
+    Wasapi { thread: JoinHandle<()>, stop: Arc<AtomicBool> },
+}
+
+impl InputHandle {
+    fn close(self) {
+        match self {
+            InputHandle::Cpal(s) => drop(s),
+            #[cfg(windows)]
+            InputHandle::Wasapi { thread, stop } => {
+                stop.store(true, Ordering::Relaxed);
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+/// Open (or reopen) the mic, looking the device up again by name.
+fn open_input(spec: &InputSpec, shared: &SharedInput) -> Result<(InputHandle, String)> {
+    match spec.mode {
+        InputMode::Standard => {
+            let host = devices::host(spec.backend)?;
+            let dev = devices::find(&host, &spec.name, true)?;
+            let sup = devices::pick_config(&dev, true)?;
+            let cfg = devices::stream_config(&sup, spec.buffer);
+            if let Ok(mut g) = shared.lock() {
+                g.channels = cfg.channels as usize;
+            }
+            let stream = with_sample_type!(sup.sample_format(), T => build_input::<T>(&dev, &cfg, shared.clone())?);
+            stream.play().context("starting the mic stream")?;
+            Ok((InputHandle::Cpal(stream), describe(&cfg, sup.sample_format())))
+        }
+        #[cfg(windows)]
+        InputMode::LowLatency | InputMode::Exclusive => {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (thread, desc) = crate::wasapi_in::spawn(&spec.name, spec.mode, shared.clone(), stop.clone())?;
+            Ok((InputHandle::Wasapi { thread, stop }, desc))
+        }
+        #[cfg(not(windows))]
+        InputMode::LowLatency | InputMode::Exclusive => anyhow::bail!("low-latency and exclusive input modes are Windows-only"),
+        InputMode::Asio => anyhow::bail!("ASIO opens its own driver"),
+    }
+}
+
+/// How long the mic may deliver no audio at all before it is reopened.
+const MIC_STALL: Duration = Duration::from_millis(1500);
+/// After (re)opening, how long to wait for the first audio before judging it.
+const MIC_GRACE: Duration = Duration::from_secs(3);
+/// Exact digital silence this long, after the mic had signal, means the stream went dead.
+const MIC_ZERO_SECS: u64 = 4;
+/// The same once a reopen showed the zeros were real (a mic with a hardware mute button or a
+/// noise gate): only very long silences are checked then.
+const MIC_ZERO_SECS_RELAXED: u64 = 60;
+/// After this long without getting the mic back, the app restarts the whole engine.
+const MIC_ESCALATE: Duration = Duration::from_secs(20);
+/// How long the virtual mic output may go without callbacks before the engine restarts.
+const CABLE_STALL: Duration = Duration::from_secs(3);
+
+/// Mic watch messages go to the troubleshooting log (and stderr for voice-cli). Windows
+/// audio error numbers get their meaning added.
+fn watch_log(msg: impl AsRef<str>) {
+    let mut m = msg.as_ref().to_string();
+    for (codes, what) in [
+        (["-2004287484", "88890004"], "device invalidated: unplugged, disabled or reset"),
+        (["-2004287478", "8889000A"], "device in use by another app"),
+        (["-2004287480", "88890008"], "unsupported format"),
+        (["-2004287486", "88890002"], "stream not running"),
+    ] {
+        if codes.iter().any(|c| m.to_ascii_uppercase().contains(c)) && !m.contains(what) {
+            m.push_str(&format!(" [{what}]"));
+        }
+    }
+    eprintln!("[mic-watch] {m}");
+    crate::applog::event("audio", m);
+}
+
+fn spawn_input_watch(
+    handle: Option<InputHandle>,
+    spec: InputSpec,
+    shared: Option<SharedInput>,
+    stats: Arc<Stats>,
+    stop: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>> {
+    Ok(thread::Builder::new()
+        .name("voice-mic-watch".into())
+        .spawn(move || input_watch(handle, spec, shared, stats, stop))?)
+}
+
+/// Keeps the mic alive without the window being open: reopens it when its stream reports an
+/// error, stops delivering audio, turns into exact silence, or the PC wakes from sleep. Only
+/// the mic stream is rebuilt (milliseconds); noise removal, the virtual mic and a take that is
+/// recording keep running. Every loss and recovery goes to the troubleshooting log.
+fn input_watch(
+    mut handle: Option<InputHandle>,
+    spec: InputSpec,
+    shared: Option<SharedInput>,
+    stats: Arc<Stats>,
+    stop: Arc<AtomicBool>,
+) {
+    #[cfg(windows)]
+    let _ = wasapi::initialize_mta();
+    crate::audio_watch::start();
+    let sr = SAMPLE_RATE as u64;
+    let started = Instant::now();
+    let mut opened_at = Instant::now();
+    let mut last_cbs = stats.input_callbacks.load(Ordering::Relaxed);
+    let mut last_cb_at = Instant::now();
+    let mut dev_epoch = crate::audio_watch::device_epoch();
+    let mut res_epoch = crate::audio_watch::resume_epoch();
+    let mut resume_check: Option<Instant> = None;
+    // (since, reason, attempts, next try, escalated)
+    let mut lost: Option<(Instant, String, u32, Instant, bool)> = None;
+    let mut zero_limit = MIC_ZERO_SECS;
+    // Set after a reopen for silence: if the mic is still exactly silent 2 s later, the
+    // zeros are real and only very long silences are checked from then on.
+    let mut silence_probe: Option<Instant> = None;
+    let mut os_mute_checked_at: Option<Instant> = None;
+    let mut last_cable = stats.cable_callbacks.load(Ordering::Relaxed);
+    let mut last_cable_at = Instant::now();
+    let mut cable_reported = false;
+    let mut proc_window = (Instant::now(), stats.proc_overruns.load(Ordering::Relaxed));
+    let mut proc_strikes = 0u32;
+    let mut proc_worst_us = 0u64;
+
+    while !stop.load(Ordering::Relaxed) {
+        thread::park_timeout(Duration::from_millis(100));
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let now = Instant::now();
+        let de = crate::audio_watch::device_epoch();
+        let devices_changed = de != dev_epoch;
+        dev_epoch = de;
+        let re = crate::audio_watch::resume_epoch();
+        if re != res_epoch {
+            res_epoch = re;
+            // Give Windows a moment to bring the devices back before judging the mic.
+            resume_check = Some(now + Duration::from_millis(1500));
+        }
+
+        // --- Virtual mic output: no callbacks at all means it died; restart everything.
+        let cc = stats.cable_callbacks.load(Ordering::Relaxed);
+        if cc != last_cable {
+            last_cable = cc;
+            last_cable_at = now;
+        } else if !cable_reported && started.elapsed() > MIC_GRACE && now - last_cable_at > CABLE_STALL {
+            cable_reported = true;
+            watch_log("Virtual mic output stopped (no callbacks for 3 s); restarting audio");
+            if let Ok(mut g) = stats.stream_error.lock() {
+                if g.is_none() {
+                    *g = Some("Virtual mic output stopped".to_string());
+                }
+            }
+        }
+
+        // --- Noise removal keeping up: more than half of the mic audio thrown away in two
+        // 3 s windows in a row means the processing thread is stuck or far too slow.
+        proc_worst_us = proc_worst_us.max(stats.proc_frame_us_last.load(Ordering::Relaxed));
+        if now - proc_window.0 >= Duration::from_secs(3) {
+            let ov = stats.proc_overruns.load(Ordering::Relaxed);
+            let lost_share = (ov - proc_window.1) as f32 / ((now - proc_window.0).as_secs_f32() * sr as f32);
+            proc_window = (now, ov);
+            if lost_share > 0.5 && started.elapsed() > MIC_GRACE {
+                proc_strikes += 1;
+                if proc_strikes == 2 && !stats.proc_stalled.swap(true, Ordering::Relaxed) {
+                    watch_log(format!(
+                        "Noise removal can't keep up: {:.0} % of the mic audio was dropped, slowest frame {:.0} ms",
+                        lost_share.min(1.0) * 100.0,
+                        proc_worst_us as f32 / 1000.0
+                    ));
+                }
+            } else {
+                proc_strikes = 0;
+            }
+            proc_worst_us = 0;
+        }
+
+        let Some(shared) = shared.as_ref() else { continue }; // ASIO: the app handles the mic
+
+        // --- Reopening a lost mic.
+        if let Some((since, reason, attempts, next_try, escalated)) = lost.as_mut() {
+            if now < *next_try && !devices_changed {
+                continue;
+            }
+            *attempts += 1;
+            match open_input(&spec, shared) {
+                Ok((h, desc)) => {
+                    handle = Some(h);
+                    watch_log(
+                        format!(
+                            "Mic reconnected on its own after {:.1} s ({} {}; it was lost because {reason}); {desc}",
+                            since.elapsed().as_secs_f32(),
+                            attempts,
+                            if *attempts == 1 { "try" } else { "tries" }
+                        ),
+                    );
+                    if let Ok(mut g) = stats.input_fault.lock() {
+                        *g = None;
+                    }
+                    stats.input_zero_run.store(0, Ordering::Relaxed);
+                    stats.input_had_signal.store(false, Ordering::Relaxed);
+                    stats.input_recoveries.fetch_add(1, Ordering::Relaxed);
+                    stats.input_recovering.store(false, Ordering::Relaxed);
+                    if reason.contains("exact silence") {
+                        silence_probe = Some(now + Duration::from_secs(2));
+                    }
+                    lost = None;
+                    opened_at = now;
+                    last_cbs = stats.input_callbacks.load(Ordering::Relaxed);
+                    last_cb_at = now;
+                }
+                Err(e) => {
+                    if *attempts == 1 || attempts.is_power_of_two() {
+                        watch_log(format!("Mic reconnect try {attempts} failed: {e:#}"));
+                    }
+                    // Quick at first (USB resets take a fraction of a second), then every second.
+                    // A device change from Windows retries at once.
+                    let wait = [250u64, 500, 1000][(*attempts as usize - 1).min(2)];
+                    *next_try = now + Duration::from_millis(wait);
+                    if !*escalated && since.elapsed() > MIC_ESCALATE {
+                        *escalated = true;
+                        watch_log("Mic still missing after 20 s; restarting all audio");
+                        if let Ok(mut g) = stats.stream_error.lock() {
+                            if g.is_none() {
+                                *g = Some(format!("Microphone lost ({reason})"));
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // --- Health checks on a running mic.
+        let cbs = stats.input_callbacks.load(Ordering::Relaxed);
+        if cbs != last_cbs {
+            last_cbs = cbs;
+            last_cb_at = now;
+        }
+        let zero_run = stats.input_zero_run.load(Ordering::Relaxed);
+        let had_signal = stats.input_had_signal.load(Ordering::Relaxed);
+        if let Some(t) = silence_probe {
+            if had_signal {
+                silence_probe = None;
+                zero_limit = MIC_ZERO_SECS;
+            } else if now >= t {
+                silence_probe = None;
+                zero_limit = MIC_ZERO_SECS_RELAXED;
+                watch_log("Mic is still exactly silent after reopening: treating that as a mute or noise gate");
+            }
+        }
+        if had_signal && zero_limit == MIC_ZERO_SECS_RELAXED && zero_run == 0 {
+            zero_limit = MIC_ZERO_SECS;
+        }
+
+        let fault = stats.input_fault.lock().ok().and_then(|mut g| g.take());
+        let in_grace = now - opened_at < MIC_GRACE;
+        let mut reason = if let Some(f) = fault {
+            Some(f)
+        } else if !in_grace && now - last_cb_at > MIC_STALL {
+            Some(format!("no audio arrived from the mic for {:.1} s", (now - last_cb_at).as_secs_f32()))
+        } else {
+            None
+        };
+        if reason.is_none() {
+            if let Some(t) = resume_check {
+                if now >= t {
+                    resume_check = None;
+                    if zero_run >= sr / 2 {
+                        reason = Some("the PC woke from sleep and the mic was silent".into());
+                    }
+                }
+            }
+        }
+        let silent_long = had_signal && zero_run >= zero_limit * sr;
+        if reason.is_none() && silent_long {
+            // A mic muted in Windows also gives exact zeros: say so instead of reconnecting.
+            let muted = if os_mute_checked_at.is_some_and(|t| now - t < Duration::from_secs(5)) {
+                stats.input_os_muted.load(Ordering::Relaxed)
+            } else {
+                os_mute_checked_at = Some(now);
+                let m = os_muted(&spec.name);
+                if m != stats.input_os_muted.swap(m, Ordering::Relaxed) && m {
+                    watch_log("The mic is muted (or at 0 %) in Windows' sound settings");
+                }
+                m
+            };
+            if !muted {
+                reason = Some(format!("it sent exact silence for {} s", zero_run / sr));
+            }
+        } else if !silent_long && zero_run == 0 && stats.input_os_muted.load(Ordering::Relaxed) {
+            stats.input_os_muted.store(false, Ordering::Relaxed);
+        }
+
+        if let Some(reason) = reason {
+            watch_log(format!("Mic lost ({reason}); reconnecting"));
+            stats.input_recovering.store(true, Ordering::Relaxed);
+            if let Some(h) = handle.take() {
+                h.close();
+            }
+            // Retry at once: most losses are a quick USB or driver reset.
+            lost = Some((now, reason, 0, now, false));
+        }
+    }
+    if let Some(h) = handle.take() {
+        h.close();
+    }
+}
+
+#[cfg(windows)]
+fn os_muted(name: &str) -> bool {
+    crate::wasapi_in::endpoint_muted(name).unwrap_or(false)
+}
+#[cfg(not(windows))]
+fn os_muted(_name: &str) -> bool {
+    false
+}
+
+fn build_input<T>(dev: &cpal::Device, cfg: &StreamConfig, st: SharedInput) -> Result<Stream>
 where
     T: SizedSample + Sample,
     f32: FromSample<T>,
 {
-    let err_stats = st.stats.clone();
+    let err_stats = st.lock().map(|g| g.stats.clone()).map_err(|_| anyhow::anyhow!("mic state poisoned"))?;
+    let ch = (cfg.channels as usize).max(1);
     let stream = dev.build_input_stream::<T, _, _>(
         *cfg,
         move |data: &[T], _info| {
-            let ch = st.channels;
-            st.process_block(data.len() / ch, ch, |f, c| data[f * ch + c].to_sample::<f32>());
+            // Never contended while running: the mic watch only locks it between streams.
+            if let Ok(mut st) = st.try_lock() {
+                st.process_block(data.len() / ch, ch, |f, c| data[f * ch + c].to_sample::<f32>());
+            }
         },
         move |e| {
             eprintln!("[input] stream error: {e}");
             crate::applog::once("error", format!("Mic stream error: {e}"));
-            if let Ok(mut guard) = err_stats.stream_error.lock() {
-                *guard = Some(format!("Mic stream error: {e}"));
-            }
+            report_input_fault(&err_stats, format!("mic stream error ({e})"));
         },
         None,
     )?;
@@ -731,6 +1128,7 @@ where
                 cb_stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
                 cb_stats.cable_fill_min.fetch_min(rx.slots() as u64, Ordering::Relaxed);
                 cb_stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
+                cb_stats.cable_callbacks.fetch_add(1, Ordering::Relaxed);
             }
         },
         move |e| {
@@ -1263,6 +1661,146 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_input_state(stats: Arc<Stats>) -> (SharedInput, Recorder, Consumer<f32>) {
+        let sr = SAMPLE_RATE as f32;
+        let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (recorder, rec_raw, _rec_proc) = Recorder::new().unwrap();
+        let st = InputState {
+            pre: InputStage::new(sr),
+            mon_chain: ToneChain::new(sr, false),
+            mon_gain: Smoother::new(8.0, sr, 1.0),
+            params: Arc::new(Params::default()),
+            stats,
+            proc_tx,
+            mon_tx: None,
+            rec_raw,
+            worker: thread::current(),
+            channels: 2,
+            last_cb: None,
+        };
+        (Arc::new(std::sync::Mutex::new(st)), recorder, proc_rx)
+    }
+
+    /// Noise removal that falls behind (the mic ring overflowing) is reported after two 3 s
+    /// windows, and a healthy one is not.
+    #[test]
+    fn watch_reports_stalled_noise_removal() {
+        let stats = Arc::new(Stats::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = InputSpec { mode: InputMode::Asio, name: String::new(), backend: Backend::Wasapi, buffer: None };
+        let w = spawn_input_watch(None, spec, None, stats.clone(), stop.clone()).unwrap();
+        let t0 = Instant::now();
+        // Healthy for 4 s, then 90 % of the audio dropped.
+        while t0.elapsed() < Duration::from_secs(4) {
+            thread::sleep(Duration::from_millis(50));
+            stats.cable_callbacks.fetch_add(1, Ordering::Relaxed);
+        }
+        assert!(!stats.proc_stalled.load(Ordering::Relaxed));
+        while t0.elapsed() < Duration::from_secs(12) && !stats.proc_stalled.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(50));
+            stats.cable_callbacks.fetch_add(1, Ordering::Relaxed);
+            stats.proc_overruns.fetch_add(48_000 * 9 / 10 / 20, Ordering::Relaxed);
+        }
+        stop.store(true, Ordering::Relaxed);
+        w.thread().unpark();
+        w.join().unwrap();
+        assert!(stats.proc_stalled.load(Ordering::Relaxed), "stall not reported");
+        assert!(stats.stream_error.lock().unwrap().is_none(), "cable was healthy");
+    }
+
+    /// Helper for the test below: holds the mic exclusively for AV_TEST_THIEF_MS, then exits.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn hold_mic_exclusive() {
+        let name = std::env::var("AV_TEST_MIC").unwrap_or_else(|_| "Microphone Array".into());
+        let hold: u64 = std::env::var("AV_TEST_THIEF_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+        let (st, _r, mut rx) = test_input_state(Arc::new(Stats::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (h, desc) = crate::wasapi_in::spawn(&name, InputMode::Exclusive, st, stop.clone()).expect("exclusive open");
+        eprintln!("thief opened: {desc}");
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(hold) {
+            thread::sleep(Duration::from_millis(50));
+            let n = rx.slots();
+            if let Ok(c) = rx.read_chunk(n) {
+                c.commit_all();
+            }
+        }
+        // Exit without closing, like a program that quits.
+        let _ = h;
+        std::process::exit(0);
+    }
+
+    /// Real-device test (laptop mic only, no outputs): another program takes the mic in
+    /// exclusive mode for 3 s, then lets go. The mic watch must reopen it by itself.
+    /// `AV_TEST_MIC="Microphone Array" cargo test --lib mic_watch_recovers -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn mic_watch_recovers_after_another_app_takes_the_mic() {
+        let name = std::env::var("AV_TEST_MIC").unwrap_or_else(|_| "Microphone Array".into());
+        let stats = Arc::new(Stats::default());
+        let (shared, _rec, mut rx) = test_input_state(stats.clone());
+        let mode = match std::env::var("AV_TEST_MODE").as_deref() {
+            Ok("lowlatency") => InputMode::LowLatency,
+            _ => InputMode::Standard,
+        };
+        let spec = InputSpec { mode, name: name.clone(), backend: Backend::Wasapi, buffer: None };
+        let (h, desc) = open_input(&spec, &shared).expect("open mic");
+        eprintln!("opened: {desc}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let watch = spawn_input_watch(Some(h), spec, Some(shared.clone()), stats.clone(), stop.clone()).unwrap();
+        let drain = |rx: &mut Consumer<f32>| {
+            let n = rx.slots();
+            if let Ok(c) = rx.read_chunk(n) {
+                c.commit_all();
+            }
+        };
+        for _ in 0..30 {
+            thread::sleep(Duration::from_millis(100));
+            drain(&mut rx);
+        }
+        assert!(stats.input_callbacks.load(Ordering::Relaxed) > 0, "mic never delivered audio");
+
+        // Another program takes the mic exclusively, holds it, then exits.
+        let hold: u64 = std::env::var("AV_TEST_THIEF_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+        let mut thief = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["hold_mic_exclusive", "--ignored", "--exact", "engine::tests::hold_mic_exclusive", "--nocapture"])
+            .env("AV_TEST_MIC", &name)
+            .env("AV_TEST_THIEF_MS", hold.to_string())
+            .spawn()
+            .unwrap();
+        let mut lost = false;
+        while thief.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_millis(100));
+            drain(&mut rx);
+            lost |= stats.input_recovering.load(Ordering::Relaxed);
+        }
+        eprintln!("lost while taken: {lost}");
+
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(12) && stats.input_recovering.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(100));
+            drain(&mut rx);
+        }
+        let back = t0.elapsed();
+        let cbs = stats.input_callbacks.load(Ordering::Relaxed);
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(100));
+            drain(&mut rx);
+        }
+        let cbs2 = stats.input_callbacks.load(Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        watch.thread().unpark();
+        watch.join().unwrap();
+        assert!(lost, "losing the mic was not noticed");
+        assert!(!stats.input_recovering.load(Ordering::Relaxed), "mic not reopened");
+        assert_eq!(stats.input_recoveries.load(Ordering::Relaxed), 1);
+        assert!(cbs2 > cbs, "reopened mic delivers no audio");
+        eprintln!("mic back {:.2} s after the other app let go", back.as_secs_f32());
+    }
 
     #[test]
     fn drift_resampler_tracks_clock_skew_without_glitches() {

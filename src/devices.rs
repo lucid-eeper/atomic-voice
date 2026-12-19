@@ -85,19 +85,76 @@ pub fn find(host: &Host, needle: &str, input: bool) -> Result<Device> {
     Err(last_err.unwrap_or_else(|| anyhow!("empty device name")))
 }
 
+/// A device name without Windows' "2- " style number, lowercased. Windows adds that number
+/// when the same model shows up again on another USB port or after a driver reinstall
+/// ("Microphone (Yeti Stereo Microphone)" comes back as "Microphone (2- Yeti Stereo
+/// Microphone)"), so the saved name and the new one still match.
+pub fn norm_name(s: &str) -> String {
+    let chars: Vec<char> = s.trim().to_lowercase().chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    let mut at_start = true;
+    while i < chars.len() {
+        if at_start {
+            at_start = false;
+            let mut j = i;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i && j + 1 < chars.len() && chars[j] == '-' && chars[j + 1] == ' ' {
+                i = j + 2;
+                continue;
+            }
+        }
+        let c = chars[i];
+        out.push(c);
+        at_start = c == '(';
+        i += 1;
+    }
+    out
+}
+
+/// The entry of `list` that is the device `name`: the exact name first, then the same
+/// name without Windows' "2- " number.
+pub fn find_in_list<'a>(list: &'a [String], name: &str) -> Option<&'a String> {
+    if name.is_empty() {
+        return None;
+    }
+    list.iter().find(|n| *n == name).or_else(|| {
+        let want = norm_name(name);
+        list.iter().find(|n| norm_name(n) == want)
+    })
+}
+
+/// Which of `names` best matches `needle`: exact, then exact without the "2- " number,
+/// then contains (either way round for names of 8+ letters, also without the number).
+pub fn best_match(names: &[String], needle: &str) -> Option<usize> {
+    let n = needle.trim().to_lowercase();
+    if n.is_empty() {
+        return None;
+    }
+    if let Some(i) = names.iter().position(|d| d.to_lowercase() == n) {
+        return Some(i);
+    }
+    let nn = norm_name(needle);
+    if let Some(i) = names.iter().position(|d| norm_name(d) == nn) {
+        return Some(i);
+    }
+    names.iter().position(|d| {
+        let dn = norm_name(d);
+        dn.contains(&nn) || (dn.chars().count() >= 8 && nn.contains(&dn))
+    })
+}
+
 fn find_one(host: &Host, needle: &str, input: bool) -> Result<Device> {
     let devices: Vec<Device> = if input {
         host.input_devices()?.collect()
     } else {
         host.output_devices()?.collect()
     };
-    let n = needle.to_lowercase();
-    if let Some(d) = devices.iter().find(|d| device_name(d).to_lowercase() == n) {
-        return Ok(d.clone());
-    }
-    devices
-        .into_iter()
-        .find(|d| device_name(d).to_lowercase().contains(&n))
+    let names: Vec<String> = devices.iter().map(device_name).collect();
+    best_match(&names, needle)
+        .map(|i| devices[i].clone())
         .ok_or_else(|| {
             anyhow!(
                 "no {} device matching \"{needle}\". Run `voice devices` to see the names.",
@@ -178,4 +235,36 @@ pub fn guess(names: &[String], hints: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_number_prefix_is_ignored() {
+        assert_eq!(norm_name("Microphone (2- Yeti Stereo Microphone)"), "microphone (yeti stereo microphone)");
+        assert_eq!(norm_name("12- Speakers (Realtek)"), "speakers (realtek)");
+        assert_eq!(norm_name("Mic (Model 2-X)"), "mic (model 2-x)");
+        let list = vec!["Speakers (Realtek)".to_string(), "Microphone (3- Yeti Stereo Microphone)".to_string()];
+        assert_eq!(
+            find_in_list(&list, "Microphone (Yeti Stereo Microphone)").map(String::as_str),
+            Some("Microphone (3- Yeti Stereo Microphone)")
+        );
+        assert_eq!(find_in_list(&list, "Microphone (Other)"), None);
+    }
+
+    #[test]
+    fn best_match_prefers_exact_then_renamed_then_contains() {
+        let names = vec![
+            "CABLE Input (VB-Audio Virtual Cable)".to_string(),
+            "Microphone (2- Yeti Stereo Microphone)".to_string(),
+            "Microphone (Yeti Stereo Microphone) Extra".to_string(),
+        ];
+        assert_eq!(best_match(&names, "microphone (yeti stereo microphone)"), Some(1));
+        assert_eq!(best_match(&names, "cable input"), Some(0));
+        assert_eq!(best_match(&names, "Headset"), None);
+        // A short device name is not matched just because the saved name contains it.
+        assert_eq!(best_match(&["Mic".to_string()], "Microphone (USB)"), None);
+    }
 }

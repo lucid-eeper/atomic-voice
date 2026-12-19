@@ -1,6 +1,13 @@
 # Atomic Voice — Changelog
 
 ## [Unreleased]
+- A mic that drops out comes back on its own, usually in under a second: unplugged and replugged, reset by Windows, taken by another app, or silent after the PC wakes from sleep. Only the mic is reopened, so noise removal, the virtual mic and a take that is recording keep going. The top bar shows MIC LOST · RECONNECTING meanwhile, and MIC MUTED IN WINDOWS when Windows itself has the mic muted.
+- If the app starts with Windows before a USB mic is ready, it keeps trying and starts as soon as the mic appears, instead of staying off until you press START.
+- A mic that Windows renames after it is plugged into another USB port ("2- Yeti ...") is still found.
+- If noise removal falls so far behind that the mic goes nearly silent, audio restarts by itself; if it happens again, a lighter noise removal is picked so your mic keeps working.
+- Windows 11 no longer puts the app into "efficiency mode" while it sits in the tray or behind a game, which slowed noise removal and the window.
+- Hiding the window no longer pages the running audio engine out of memory, so the window is quick again when you open it from the tray.
+- Every mic loss, reconnect and device change is written to the troubleshooting log.
 - EXCLUSIVE mic mode: when Windows has exclusive control switched off for your mic, the Input panel says so in plain words and has a button that opens Windows' Recording devices, with the steps to switch it on. Windows error numbers for a busy mic are explained too.
 
 ## v0.2.29 — New Settings Page, App Size & Troubleshooting Log

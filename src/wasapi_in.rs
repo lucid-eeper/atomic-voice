@@ -5,7 +5,7 @@
 //!   (IAudioClient3). Other apps can still use the mic.
 //! - `Exclusive`: the app owns the mic and the driver's smallest period is used.
 
-use crate::engine::{InputMode, InputState};
+use crate::engine::{InputMode, SharedInput};
 use crate::ns::SAMPLE_RATE;
 use anyhow::{anyhow, bail, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +59,7 @@ impl Fmt {
 pub(crate) fn spawn(
     name: &str,
     mode: InputMode,
-    mut st: InputState,
+    st: SharedInput,
     stop: Arc<AtomicBool>,
 ) -> Result<(JoinHandle<()>, String)> {
     let name = name.to_string();
@@ -69,6 +69,10 @@ pub(crate) fn spawn(
         .spawn(move || {
             let _ = initialize_mta();
             set_pro_audio_priority();
+            let stats = match st.lock() {
+                Ok(g) => g.stats.clone(),
+                Err(p) => p.into_inner().stats.clone(),
+            };
             let opened = open(&name, mode);
             let (client, capture, event, fmt, ch, desc) = match opened {
                 Ok(v) => v,
@@ -102,11 +106,8 @@ pub(crate) fn spawn(
                                 || es.contains("DEVICE_INVALIDATED")
                                 || es.contains("NOT_RUNNING");
                             if fatal || consec_errs >= 5 {
-                                if let Ok(mut g) = st.stats.stream_error.lock() {
-                                    if g.is_none() {
-                                        *g = Some(format!("Microphone disconnected ({e})"));
-                                    }
-                                }
+                                // The engine's mic watch reopens the device.
+                                crate::engine::report_input_fault(&stats, format!("mic read failed ({e})"));
                                 break 'outer;
                             }
                             break;
@@ -116,10 +117,12 @@ pub(crate) fn spawn(
                         break;
                     }
                     let data = &buf[..frames as usize * frame_bytes];
-                    st.process_block(frames as usize, ch, |f, c| {
-                        let o = f * frame_bytes + c * fmt.bytes();
-                        fmt.read(&data[o..o + fmt.bytes()])
-                    });
+                    if let Ok(mut st) = st.try_lock() {
+                        st.process_block(frames as usize, ch, |f, c| {
+                            let o = f * frame_bytes + c * fmt.bytes();
+                            fmt.read(&data[o..o + fmt.bytes()])
+                        });
+                    }
                     // In exclusive mode there is exactly one packet per event.
                     if mode == InputMode::Exclusive {
                         break;
@@ -260,26 +263,39 @@ fn open(name: &str, mode: InputMode) -> Result<Opened> {
     Ok((client, capture, event, fmt, fmt_used.get_nchannels() as usize, desc))
 }
 
-/// Find a capture device by friendly name (exact first, then case-insensitive contains).
-fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Device> {
-    let col = en
-        .get_device_collection(Direction::Capture)
-        .map_err(|e| anyhow!("{e}"))?;
-    let n = col.get_nbr_devices().map_err(|e| anyhow!("{e}"))?;
-    let mut partial = None;
-    let want = name.to_lowercase();
+/// Find a capture device by friendly name (exact, then without Windows' "2- " number,
+/// then contains). See [`crate::devices::best_match`].
+pub(crate) fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Device> {
+    find_device(en, Direction::Capture, name)
+        .ok_or_else(|| anyhow!("can't find the mic \"{name}\" in Windows' device list"))
+}
+
+/// Find an active device of either direction by friendly name.
+pub(crate) fn find_device(en: &DeviceEnumerator, dir: Direction, name: &str) -> Option<wasapi::Device> {
+    let col = en.get_device_collection(dir).ok()?;
+    let n = col.get_nbr_devices().ok()?;
+    let mut devs = Vec::new();
+    let mut names = Vec::new();
     for i in 0..n {
-        let d = col.get_device_at_index(i).map_err(|e| anyhow!("{e}"))?;
-        let f = d.get_friendlyname().unwrap_or_default();
-        if f == name {
-            return Ok(d);
-        }
-        let fl = f.to_lowercase();
-        if partial.is_none() && (fl.contains(&want) || want.contains(&fl)) {
-            partial = Some(d);
+        if let Ok(d) = col.get_device_at_index(i) {
+            names.push(d.get_friendlyname().unwrap_or_default());
+            devs.push(d);
         }
     }
-    partial.ok_or_else(|| anyhow!("can't find the mic \"{name}\" in Windows' device list"))
+    crate::devices::best_match(&names, name).map(|i| devs.swap_remove(i))
+}
+
+/// Is this mic muted (or turned all the way down) in Windows' own settings? A muted
+/// endpoint delivers exact silence, which no reconnect can fix. Call on an MTA thread.
+pub(crate) fn endpoint_muted(name: &str) -> Option<bool> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    let en = DeviceEnumerator::new().ok()?;
+    let dev = find_device(&en, Direction::Capture, name)?;
+    let vol: IAudioEndpointVolume = unsafe { dev.as_immdevice().Activate(CLSCTX_ALL, None) }.ok()?;
+    let muted = unsafe { vol.GetMute() }.ok()?.as_bool();
+    let level = unsafe { vol.GetMasterVolumeLevelScalar() }.unwrap_or(1.0);
+    Some(muted || level <= 0.0001)
 }
 
 /// Plain-language reason an exclusive open failed, from Windows' error text.

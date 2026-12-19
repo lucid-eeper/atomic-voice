@@ -127,6 +127,7 @@ pub(crate) fn spawn(
                 stats.cable_fill.store(rx.slots() as u64, Ordering::Relaxed);
                 stats.cable_fill_min.fetch_min(rx.slots() as u64, Ordering::Relaxed);
                 stats.cable_cb_frames.store(frames as u64, Ordering::Relaxed);
+                stats.cable_callbacks.fetch_add(1, Ordering::Relaxed);
 
                 match render.write_to_device(&buf, None) {
                     Ok(()) => write_errs = 0,
@@ -270,24 +271,8 @@ fn open(name: &str) -> Result<Opened> {
 }
 
 fn find_render_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Device> {
-    let col = en
-        .get_device_collection(Direction::Render)
-        .map_err(|e| anyhow!("{e}"))?;
-    let n = col.get_nbr_devices().map_err(|e| anyhow!("{e}"))?;
-    let mut partial = None;
-    let want = name.to_lowercase();
-    for i in 0..n {
-        let d = col.get_device_at_index(i).map_err(|e| anyhow!("{e}"))?;
-        let f = d.get_friendlyname().unwrap_or_default();
-        if f == name {
-            return Ok(d);
-        }
-        let fl = f.to_lowercase();
-        if partial.is_none() && (fl.contains(&want) || want.contains(&fl)) {
-            partial = Some(d);
-        }
-    }
-    partial.ok_or_else(|| anyhow!("can't find the output \"{name}\" in Windows' device list"))
+    crate::wasapi_in::find_device(en, Direction::Render, name)
+        .ok_or_else(|| anyhow!("can't find the output \"{name}\" in Windows' device list"))
 }
 
 fn set_pro_audio_priority() {

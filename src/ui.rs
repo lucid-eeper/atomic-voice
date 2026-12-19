@@ -400,6 +400,14 @@ pub struct VoiceApp {
     last_cb_advance: std::time::Instant,
     auto_reconnect: bool,
     last_reconnect_try: std::time::Instant,
+    /// Wait between automatic start attempts while the devices are missing or busy (grows).
+    reconnect_wait: Duration,
+    reconnect_tries: u32,
+    reconnect_epoch: u64,
+    /// When audio was last restarted because noise removal stalled.
+    proc_restart_at: Option<std::time::Instant>,
+    /// Device-change counter from Windows last seen by the device list poll.
+    dev_epoch_seen: u64,
     /// Zoom factor last handed to egui, to tell a Ctrl +/- change from a settings change.
     applied_zoom: f32,
     /// What the troubleshooting log last wrote (settings, devices, audio state).
@@ -600,6 +608,11 @@ impl VoiceApp {
             last_cb_advance: std::time::Instant::now(),
             auto_reconnect: false,
             last_reconnect_try: std::time::Instant::now(),
+            reconnect_wait: Duration::from_secs(2),
+            reconnect_tries: 0,
+            reconnect_epoch: 0,
+            proc_restart_at: None,
+            dev_epoch_seen: 0,
             applied_zoom: 0.0,
             logw: ui_log::LogWatch::default(),
         };
@@ -618,6 +631,8 @@ impl VoiceApp {
         }
         app.apply_speech_engine();
         app.apply_mute_key();
+        opt_out_of_power_throttling();
+        crate::audio_watch::start();
         app.refresh_devices();
         app.apply_test_env();
         if app.s.start_on_launch && app.devices_ready() && app.rv.demo.is_none() {
@@ -1732,7 +1747,9 @@ impl VoiceApp {
         if self.page == pg {
             self.page = AppPage::Chain;
         }
-        trim_working_set();
+        if !matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) {
+            trim_working_set();
+        }
     }
 
     /// Recorded sentences per chapter (after the chapter list changed).
@@ -1814,6 +1831,20 @@ impl VoiceApp {
         self.inputs = inputs;
         self.outputs = outputs;
         self.asio_drivers = asio_drivers;
+        // Windows renames a device that comes back on another USB port ("2- Yeti ..."):
+        // follow the new name instead of treating the mic as missing.
+        for (saved, list, what) in [
+            (&mut self.s.input_device, &self.inputs, "mic"),
+            (&mut self.s.output_device, &self.outputs, "virtual mic"),
+            (&mut self.s.monitor_device, &self.outputs, "monitor"),
+        ] {
+            if !saved.is_empty() && !list.contains(saved) {
+                if let Some(n) = devices::find_in_list(list, saved) {
+                    crate::applog::event("audio", format!("The {what} came back under a new Windows name; following it"));
+                    *saved = n.clone();
+                }
+            }
+        }
         if self.s.input_mode == InputMode::Asio && !devices::ASIO_BUILD {
             self.s.input_mode = InputMode::LowLatency;
         }
@@ -1886,7 +1917,12 @@ impl VoiceApp {
                 Err(crossbeam_channel::TryRecvError::Empty) => {}
             }
         }
-        if self.dev_poll_rx.is_none() && self.last_dev_poll.elapsed() >= Duration::from_secs(2) {
+        // Windows reports device changes as they happen; the slow poll is only a fallback.
+        let epoch = crate::audio_watch::device_epoch();
+        if self.dev_poll_rx.is_none()
+            && (epoch != self.dev_epoch_seen || self.last_dev_poll.elapsed() >= Duration::from_secs(5))
+        {
+            self.dev_epoch_seen = epoch;
             self.last_dev_poll = std::time::Instant::now();
             let (tx, rx) = bounded(1);
             self.dev_poll_rx = Some(rx);
@@ -2066,6 +2102,8 @@ impl VoiceApp {
             if recording {
                 let t = r.seconds();
                 (format!("RECORDING · {:02}:{:04.1}", (t / 60.0) as u32, t % 60.0), pal.accent)
+            } else if matches!(&self.state, EngineState::Running { stats, .. } if stats.input_recovering.load(Ordering::Relaxed)) {
+                ("MIC LOST · RECONNECTING…".to_string(), pal.amber)
             } else if self.s.muted {
                 ("READY · MIC MUTED".to_string(), pal.amber)
             } else if self.out_is_silent {
@@ -2154,6 +2192,8 @@ impl VoiceApp {
                         self.last_cb_count = 0;
                         self.last_cb_advance = std::time::Instant::now();
                         self.auto_reconnect = false;
+                        self.reconnect_wait = Duration::from_secs(2);
+                        self.reconnect_tries = 0;
                         EngineState::Running {
                             stats,
                             info,
@@ -2164,6 +2204,10 @@ impl VoiceApp {
                     }
                     Err(e) => {
                         self.failed_choice = Some(self.device_choice());
+                        // A mic that is not plugged in yet (the app started with Windows before
+                        // the USB mic was ready), busy or resetting: keep trying on its own.
+                        self.auto_reconnect = true;
+                        self.last_reconnect_try = std::time::Instant::now();
                         EngineState::Failed(e)
                     }
                 };
@@ -2205,16 +2249,22 @@ impl VoiceApp {
             }
         }
 
+        // The engine reopens a lost mic by itself (WASAPI modes) and only reports an error
+        // here when that did not work for 20 s or the virtual mic output died. ASIO mics are
+        // still watched here.
+        let asio = self.s.input_mode == InputMode::Asio;
         let disconnect_msg = if let EngineState::Running { stats, .. } = &self.state {
             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
             let cbs = stats.input_callbacks.load(Ordering::Relaxed);
-            if cbs != self.last_cb_count {
+            let recovering = stats.input_recovering.load(Ordering::Relaxed);
+            if cbs != self.last_cb_count || recovering {
                 self.last_cb_count = cbs;
                 self.last_cb_advance = std::time::Instant::now();
             }
+            let stall_limit = Duration::from_secs(if asio { 3 } else { 30 });
             if let Some(err) = stream_err {
                 Some(format!("{err} — waiting to reconnect..."))
-            } else if self.last_cb_advance.elapsed() >= Duration::from_secs(3) {
+            } else if self.last_cb_advance.elapsed() >= stall_limit {
                 Some("Device disconnected — waiting to reconnect...".to_string())
             } else {
                 None
@@ -2224,24 +2274,72 @@ impl VoiceApp {
         };
 
         if let Some(msg) = disconnect_msg {
+            crate::applog::event("audio", format!("Restarting all audio: {msg}"));
+            let was_recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
             self.stop();
             self.state = EngineState::Failed(msg);
             self.auto_reconnect = true;
+            self.reconnect_wait = Duration::from_secs(2);
+            self.reconnect_tries = 0;
             self.last_reconnect_try = std::time::Instant::now();
+            if was_recording {
+                self.input_notice = Some("The take was stopped and saved because the audio devices went away.".to_string());
+            }
         }
 
+        // Noise removal stalled (most of the mic audio thrown away): restart audio once; if it
+        // stalls again within 3 minutes, switch to a lighter noise removal so the mic works.
+        let stalled = matches!(&self.state, EngineState::Running { stats, .. } if stats.proc_stalled.load(Ordering::Relaxed));
+        if stalled {
+            let recent = self.proc_restart_at.is_some_and(|t| t.elapsed() < Duration::from_secs(180));
+            if recent {
+                let cur = NsMode::from_u32(self.s.ns_mode);
+                let lighter = match cur {
+                    NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb | NsMode::Best => NsMode::Fast,
+                    NsMode::Fast => NsMode::Light,
+                    _ => NsMode::Off,
+                };
+                crate::applog::event("audio", format!("Noise removal stalled again; switching {} -> {}", cur.label(), lighter.label()));
+                self.input_notice = Some(format!(
+                    "{} couldn't keep up, so the mic was mostly silent. Switched to {} to keep your mic working.",
+                    cur.label(),
+                    lighter.label()
+                ));
+                self.s.ns_mode = lighter as u32;
+                self.s.apply_to(&self.params);
+                self.proc_restart_at = None;
+            } else {
+                crate::applog::event("audio", "Restarting audio because noise removal stalled");
+                self.proc_restart_at = Some(std::time::Instant::now());
+            }
+            self.start();
+        }
+
+        // Windows reported a device change: try again right away instead of waiting.
+        let epoch = crate::audio_watch::device_epoch();
+        let devices_changed = epoch != self.reconnect_epoch;
+        self.reconnect_epoch = epoch;
+        if devices_changed {
+            self.reconnect_tries = 0;
+        }
         if self.auto_reconnect
             && matches!(self.state, EngineState::Failed(_))
-            && self.last_reconnect_try.elapsed() >= Duration::from_secs(2)
+            && self.reconnect_tries < 12
+            && (self.last_reconnect_try.elapsed() >= self.reconnect_wait
+                || (devices_changed && self.last_reconnect_try.elapsed() >= Duration::from_millis(700)))
         {
-            let input_ok = if self.s.input_mode == InputMode::Asio {
+            let input_ok = if asio {
                 self.asio_drivers.contains(&self.s.asio_device)
             } else {
-                self.inputs.contains(&self.s.input_device)
+                devices::find_in_list(&self.inputs, &self.s.input_device).is_some()
             };
-            let output_ok = self.outputs.contains(&self.s.output_device);
+            let output_ok = devices::find_in_list(&self.outputs, &self.s.output_device).is_some();
             if input_ok && output_ok {
                 self.last_reconnect_try = std::time::Instant::now();
+                self.reconnect_tries += 1;
+                // 2, 4, 8, 16, then every 30 s while it keeps failing with the devices present.
+                self.reconnect_wait = (self.reconnect_wait * 2).min(Duration::from_secs(30));
+                crate::applog::event("audio", format!("Trying to start audio again (try {})", self.reconnect_tries));
                 self.start();
             }
         }
@@ -3136,6 +3234,41 @@ fn save_book_cache(text: &str) {
     }
 }
 
+/// Keep Windows 11 from running the app in "efficiency mode" (EcoQoS: low clocks, efficiency
+/// cores) while its window is hidden in the tray or behind a game. The app's audio threads
+/// run all the time, and noise removal on throttled cores falls behind (dropouts, silence).
+/// Also keep its timer requests honoured while hidden. The UI thread gets a small priority
+/// bump so the window stays responsive while the PC is busy.
+#[cfg(windows)]
+fn opt_out_of_power_throttling() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThread, ProcessPowerThrottling, SetProcessInformation, SetThreadPriority,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        // Zero = both throttling mechanisms off.
+        StateMask: 0,
+    };
+    unsafe {
+        let ok = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        if let Err(e) = ok {
+            crate::applog::event("ui", format!("Could not opt out of Windows power throttling: {e}"));
+        }
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+fn opt_out_of_power_throttling() {}
+
 #[cfg(windows)]
 fn trim_working_set() {
     #[link(name = "kernel32")]
@@ -3157,6 +3290,15 @@ impl eframe::App for VoiceApp {
             self.s.reader_word_idx = self.reader_follower.cursor;
         }
         eframe::set_value(storage, SETTINGS_KEY, &self.s);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let t0 = std::time::Instant::now();
+        self.background_tick(ctx);
+        prof::add("logic", t0.elapsed());
+        if self.hidden_to_tray {
+            prof::hidden_tick();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -3188,13 +3330,37 @@ mod prof {
     pub fn cause(c: String) {
         CAUSES.with(|m| *m.borrow_mut().entry(c).or_default() += 1);
     }
+    thread_local! { static HIDDEN: RefCell<(Option<Instant>, u32)> = const { RefCell::new((None, 0)) }; }
+    /// Counts `logic` passes while the window is hidden in the tray (proves the engine,
+    /// tray and log keep being looked after with nothing drawn).
+    pub fn hidden_tick() {
+        if !on() { return; }
+        HIDDEN.with(|h| {
+            let mut h = h.borrow_mut();
+            h.1 += 1;
+            let start = *h.0.get_or_insert_with(Instant::now);
+            if start.elapsed() >= Duration::from_secs(3) {
+                eprintln!("[prof] hidden in tray: {} logic passes in {:.1} s", h.1, start.elapsed().as_secs_f32());
+                *h = (Some(Instant::now()), 0);
+            }
+        });
+    }
     pub fn add(label: &'static str, d: Duration) {
         if !on() { return; }
         ACC.with(|a| { let mut a = a.borrow_mut(); let e = a.1.entry(label).or_default(); e.0 += 1; e.1 += d; });
     }
+    thread_local! { static PEAK: RefCell<(Option<Instant>, Duration, Duration)> = const { RefCell::new((None, Duration::ZERO, Duration::ZERO)) }; }
     pub fn record(label: &'static str, d: Duration, cpu: Option<f32>) {
         if !on() { return; }
         add(label, d);
+        PEAK.with(|p| {
+            let mut p = p.borrow_mut();
+            let now = Instant::now();
+            if let Some(prev) = p.0.replace(now) {
+                p.2 = p.2.max(now - prev);
+            }
+            p.1 = p.1.max(d);
+        });
         ACC.with(|a| {
             let mut a = a.borrow_mut();
             a.2 += 1;
@@ -3206,6 +3372,12 @@ mod prof {
                 for (k, (n, t)) in a.1.iter() {
                     line += &format!(" | {k} {:.2} ms", t.as_secs_f32() * 1000.0 / (*n).max(1) as f32);
                 }
+                PEAK.with(|p| {
+                    let mut p = p.borrow_mut();
+                    line += &format!(" | max ui {:.2} ms, longest gap {:.0} ms", p.1.as_secs_f32() * 1000.0, p.2.as_secs_f32() * 1000.0);
+                    p.1 = Duration::ZERO;
+                    p.2 = Duration::ZERO;
+                });
                 eprintln!("{line}");
                 CAUSES.with(|m| {
                     let mut v: Vec<_> = m.borrow().iter().map(|(k, n)| (*n, k.clone())).collect();
@@ -3284,23 +3456,11 @@ impl VoiceApp {
         self.applied_zoom = want;
     }
 
-    fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.sync_app_size(&ctx);
-        let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
-        self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
-        if self.window_restored {
-            self.track_window_geometry(&ctx);
-        } else {
-            self.window_restored = true;
-            self.restore_window_geometry(&ctx);
-        }
-        if self.minimize_once {
-            self.minimize_once = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-
+    /// Work that must go on whether or not the window is shown: eframe calls this before
+    /// every frame, and on its own (without drawing) while the window is hidden in the tray.
+    /// Before this existed, a mic lost while the app sat in the tray was only reconnected once
+    /// the window was opened again, and `--quit` from the tray was ignored.
+    fn background_tick(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         for cmd in self.tray.poll() {
             match cmd {
@@ -3352,17 +3512,7 @@ impl VoiceApp {
             }
             self.quitting.store(true, Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
         }
-        if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
-            self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
-            self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
-            self.hidden_to_tray = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            trim_working_set();
-        }
-
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let ui_active = !self.hidden_to_tray && !minimized;
         self.params.ui_visible.store(ui_active, Ordering::Relaxed);
@@ -3384,13 +3534,55 @@ impl VoiceApp {
         {
             self.speech.stop();
         }
+        self.poll_engine();
         if !ui_active {
-            // Keep integrated loudness counting while the window is hidden.
+            // Keep integrated loudness counting while the window is hidden, and keep this
+            // running twice a second so a lost mic is noticed and reconnected.
             if let EngineState::Running { stats, .. } = &self.state {
                 self.rv.drain(stats);
             }
-            self.poll_engine();
             ctx.request_repaint_after(Duration::from_millis(500));
+        }
+
+    }
+
+    fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let t_frame = std::time::Instant::now();
+        let ctx = ui.ctx().clone();
+        self.sync_app_size(&ctx);
+        let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
+        self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
+        if self.window_restored {
+            self.track_window_geometry(&ctx);
+        } else {
+            self.window_restored = true;
+            self.restore_window_geometry(&ctx);
+        }
+        if self.minimize_once {
+            self.minimize_once = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        if self.update_launched {
+            return;
+        }
+        if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
+            self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
+            self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
+            self.hidden_to_tray = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // Paging the running audio engine (noise models, buffers) out of memory makes it
+            // fault back in on the audio threads, and the window slow when it comes back.
+            if !matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) {
+                trim_working_set();
+            }
+        }
+
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.hidden_to_tray || minimized {
+            // `logic` keeps the engine, tray and log going while nothing is drawn.
             return;
         }
 
@@ -3549,7 +3741,6 @@ impl VoiceApp {
         }
 
         self.apply_theme(&ctx);
-        self.poll_engine();
         self.log_window(&ctx);
         self.tick_playback(&ctx);
         self.tick_pdf(&ctx);
@@ -3775,6 +3966,8 @@ impl VoiceApp {
             self.start();
         }
 
+        prof::add("pre", t_frame.elapsed());
+        let t_bar = std::time::Instant::now();
         // --- Zero-Jitter Frameless Top Bar -----------------------------------
         egui::Panel::top("dither_topbar").show(ui, |ui| {
             // 7 above and 1 below: the window's outer frame sits above the bar, so this centres
@@ -4009,6 +4202,20 @@ impl VoiceApp {
                             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
                             if stream_err.is_some() {
                                 ("RECONNECT!".to_string(), pal.accent, true, stream_err)
+                            } else if stats.input_recovering.load(Ordering::Relaxed) {
+                                (
+                                    "MIC LOST · RECONNECTING".to_string(),
+                                    pal.amber,
+                                    false,
+                                    Some("The mic stopped sending audio (unplugged, asleep, or reset by Windows).\nAtomic Voice is reopening it on its own; the virtual mic stays on meanwhile.".to_string()),
+                                )
+                            } else if stats.input_os_muted.load(Ordering::Relaxed) {
+                                (
+                                    "MIC MUTED IN WINDOWS".to_string(),
+                                    pal.amber,
+                                    false,
+                                    Some("Windows has this mic muted or at 0 %, so it only sends silence.\nUnmute it in Windows Sound settings > Input (or press the mic's own mute button).".to_string()),
+                                )
                             } else {
                                 let mode = self.params.ns_mode();
                                 let in_ms = stats.input_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
@@ -4111,6 +4318,7 @@ impl VoiceApp {
             ui.add_space(1.0);
         });
 
+        prof::add("bar", t_bar.elapsed());
         if self.add_menu_open {
             self.add_menu_ui(&ctx, pal);
         }

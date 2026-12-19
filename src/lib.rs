@@ -2,6 +2,7 @@
 
 pub mod addons;
 pub mod applog;
+pub mod audio_watch;
 #[cfg(windows)]
 pub mod asio_in;
 pub mod devices;
