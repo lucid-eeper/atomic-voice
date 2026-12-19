@@ -136,6 +136,7 @@ pub(crate) fn spawn(
                         // and stop, instead of logging hundreds of errors a second.
                         if write_errs == 1 || write_errs >= 200 {
                             eprintln!("[cable-excl] write error: {e}");
+                            crate::applog::once("error", format!("Virtual mic (exclusive) write error: {e}"));
                         }
                         if write_errs >= 200 {
                             if let Ok(mut g) = stats.stream_error.lock() {

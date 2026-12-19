@@ -560,6 +560,10 @@ pub(crate) fn spawn(
                     "[asio] {}: {num_in} in / {num_out} out, buffer {buf_size} (min {min_b}, max {max_b}, preferred {pref_b}, step {gran}), sample types {:?}",
                     entry.name, sample_types
                 );
+                crate::applog::event(
+                    "device",
+                    format!("ASIO {}: {num_in} in / {num_out} out, buffer {buf_size} (min {min_b}, max {max_b}, preferred {pref_b}, step {gran}), sample types {:?}", entry.name, sample_types),
+                );
                 // The control loop below only touches this, never `ctx`, while the driver runs.
                 let stats = st.stats.clone();
                 RESET_REQ.store(false, Ordering::Relaxed);

@@ -1,6 +1,7 @@
 //! Voice: low-latency mic processing for a Shure MV7X on a Focusrite Scarlett Solo.
 
 pub mod addons;
+pub mod applog;
 #[cfg(windows)]
 pub mod asio_in;
 pub mod devices;
