@@ -1,4 +1,4 @@
-//! Command-line version of Voice: device list, measurements, file tests, and a
+﻿//! Command-line version of Voice: device list, measurements, file tests, and a
 //! text-mode live processor. The normal app is `voice.exe` (window).
 
 
@@ -32,6 +32,24 @@ enum Cmd {
     /// NVIDIA driver profile for this exe: check, set or remove "Prefer maximum performance".
     #[command(hide = true)]
     NvProfile { action: String },
+    /// Release PC only: make the update signing key if it does not exist, print its public key.
+    #[command(hide = true)]
+    UpdateKey { path: std::path::PathBuf },
+    /// Release PC only: print the signature for a release manifest.
+    #[command(hide = true)]
+    SignUpdate {
+        #[arg(long)]
+        key: std::path::PathBuf,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        size: u64,
+        /// File holding the release notes exactly as written to latest.json (UTF-8).
+        #[arg(long)]
+        notes_file: std::path::PathBuf,
+    },
     /// List audio devices.
     Devices {
         #[arg(long, value_enum, default_value = "wasapi")]
@@ -116,6 +134,30 @@ fn main() -> Result<()> {
         }
         #[cfg(not(windows))]
         Cmd::NvProfile { .. } => Ok(()),
+        Cmd::UpdateKey { path } => {
+            let pkcs8 = if path.exists() {
+                std::fs::read(&path)?
+            } else {
+                let (pkcs8, _) = voice::updater::generate_signing_key().map_err(anyhow::Error::msg)?;
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&path, &pkcs8)?;
+                pkcs8
+            };
+            use ring::signature::KeyPair;
+            let kp = ring::signature::Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|e| anyhow::anyhow!("bad key: {e}"))?;
+            println!("{}", voice::updater::hex_encode(kp.public_key().as_ref()));
+            Ok(())
+        }
+        Cmd::SignUpdate { key, version, sha256, size, notes_file } => {
+            let pkcs8 = std::fs::read(&key)?;
+            let notes = std::fs::read_to_string(&notes_file)?;
+            let notes = notes.strip_prefix('\u{feff}').unwrap_or(&notes);
+            let sig = voice::updater::sign_manifest(&pkcs8, &version, &sha256, size, notes).map_err(anyhow::Error::msg)?;
+            println!("{sig}");
+            Ok(())
+        }
         Cmd::Devices { backend } => devices::list(&devices::host(backend)?),
         Cmd::MeasureCable {
             backend,
@@ -179,7 +221,7 @@ fn run_file(input: PathBuf, out_dir: Option<PathBuf>, preset: &str, gain: f32, n
     let dir = out_dir.unwrap_or_else(|| input.parent().map(|p| p.to_path_buf()).unwrap_or_default());
     std::fs::create_dir_all(&dir)?;
     let stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    eprintln!("Loading models…");
+    eprintln!("Loading modelsâ€¦");
     let mut ns = ns::Suppressor::new(true, NsMode::Off, 100.0, 0.02, 0.9)?;
     println!(
         "{:<38} {:>10} {:>12} {:>16}",
@@ -358,7 +400,7 @@ fn status(engine: &Engine) {
         in_buf_ms + mode.nominal_delay_ms() + fill_ms + cable_buf_ms
     );
     println!(
-        "CPU       : last block {} µs, worst {} µs (10 ms of audio = 10000 µs)",
+        "CPU       : last block {} Âµs, worst {} Âµs (10 ms of audio = 10000 Âµs)",
         s.proc_frame_us_last.load(Ordering::Relaxed),
         s.proc_frame_us_max.swap(0, Ordering::Relaxed)
     );

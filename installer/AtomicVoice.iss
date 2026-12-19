@@ -35,6 +35,8 @@ CloseApplications=force
 CloseApplicationsFilter=AtomicVoice.exe,voice.exe
 RestartApplications=no
 DisableProgramGroupPage=yes
+; Writes "Setup Log <date> #NNN.txt" to %TEMP%; the app reads it if an update did not finish.
+SetupLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

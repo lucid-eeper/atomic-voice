@@ -97,6 +97,18 @@ try {
 }
 
 Write-Host "[4/5] Writing cloud/public/latest.json ($($chunkNames.Count) chunks, $([math]::Round($totalSize / 1MB, 2)) MB)..." -ForegroundColor Yellow
+# Sign version, SHA-256, size and notes with the update key. The app refuses unsigned
+# manifests. The key lives only on this PC (back it up; without it no update can ship).
+$signKey = Join-Path $env:USERPROFILE ".atomic-voice-release\update-signing.pk8"
+if (-not (Test-Path $signKey)) { throw "Update signing key not found at $signKey. Restore it from your backup; do not make a new one (installed apps only accept the old key)." }
+$voiceCli = Join-Path $Root "target\release\voice-cli.exe"
+if (-not (Test-Path $voiceCli)) { throw "Missing $voiceCli (run cargo build --release)" }
+$notesFile = Join-Path $env:TEMP "atomic-voice-notes.txt"
+[System.IO.File]::WriteAllText($notesFile, $Notes, (New-Object System.Text.UTF8Encoding($false)))
+$sig = (& $voiceCli sign-update --key $signKey --version $Version --sha256 $hash.ToLower() --size $totalSize --notes-file $notesFile | Select-Object -Last 1)
+Remove-Item $notesFile -ErrorAction SilentlyContinue
+if ($LASTEXITCODE -ne 0 -or $sig -notmatch '^[0-9a-f]{128}$') { throw "Signing the manifest failed: $sig" }
+
 $manifest = [ordered]@{
     version = $Version
     sha256 = $hash
@@ -104,6 +116,7 @@ $manifest = [ordered]@{
     chunks = @($chunkNames)
     url = "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe"
     notes = $Notes
+    sig = $sig
     released_at = (Get-Date).ToUniversalTime().ToString("o")
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 4
@@ -136,10 +149,33 @@ $changelogJson = ConvertTo-Json -InputObject $changelogList.ToArray() -Depth 4
 Write-Host "[5/5] Deploying to Cloudflare Workers..." -ForegroundColor Yellow
 Push-Location (Join-Path $Root "cloud")
 try {
-    npx wrangler deploy
-    if ($LASTEXITCODE -ne 0) { throw "wrangler deploy failed" }
+    # wrangler prints warnings on stderr; with "Stop" PowerShell 5.1 treats those as failures.
+    # Only its exit code decides.
+    $ErrorActionPreference = "Continue"
+    npx wrangler deploy 2>&1 | ForEach-Object { "$_" }
+    $deployExit = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($deployExit -ne 0) { throw "wrangler deploy failed ($deployExit)" }
 } finally {
     Pop-Location
+}
+
+Write-Host "Checking both download addresses..." -ForegroundColor Yellow
+$curl = Join-Path $env:SystemRoot "System32\curl.exe"
+foreach ($base in @("https://voice.lucideeper.com", "https://atomic-voice.quietpost-7k2.workers.dev")) {
+    $ok = $false
+    for ($try = 1; $try -le 6 -and -not $ok; $try++) {
+        $live = (& $curl -fsSL "$base/latest.json?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())") -join "`n" | ConvertFrom-Json
+        if ($live.version -eq $Version -and $live.sig -eq $sig) {
+            $tmp = Join-Path $env:TEMP "av-release-check.exe"
+            & $curl -fsSL -o $tmp "$base/download/AtomicVoiceSetup.exe?v=$Version"
+            $got = (Get-FileHash -Algorithm SHA256 $tmp).Hash.ToLower()
+            Remove-Item $tmp -ErrorAction SilentlyContinue
+            if ($got -eq $hash.ToLower()) { $ok = $true; Write-Host "  $base OK" -ForegroundColor Green }
+        }
+        if (-not $ok) { Start-Sleep -Seconds 10 }
+    }
+    if (-not $ok) { throw "$base is not serving v$Version correctly yet. Check it before announcing the release." }
 }
 
 Write-Host "=== Released Atomic Voice v$Version to https://voice.lucideeper.com ===" -ForegroundColor Green

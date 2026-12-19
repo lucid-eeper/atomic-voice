@@ -404,6 +404,8 @@ pub struct VoiceApp {
     reconnect_wait: Duration,
     reconnect_tries: u32,
     reconnect_epoch: u64,
+    /// When the last automatic update check ran (the app can stay in the tray for days).
+    last_update_check: std::time::Instant,
     /// When audio was last restarted because noise removal stalled.
     proc_restart_at: Option<std::time::Instant>,
     /// Device-change counter from Windows last seen by the device list poll.
@@ -611,12 +613,24 @@ impl VoiceApp {
             reconnect_wait: Duration::from_secs(2),
             reconnect_tries: 0,
             reconnect_epoch: 0,
+            last_update_check: std::time::Instant::now(),
             proc_restart_at: None,
             dev_epoch_seen: 0,
             applied_zoom: 0.0,
             logw: ui_log::LogWatch::default(),
         };
-        if app.s.auto_check_updates {
+        match crate::updater::take_pending_result() {
+            Some(Ok(msg)) => crate::applog::event("update", msg),
+            Some(Err(detail)) => {
+                crate::applog::event("update", format!("the last update did not finish: {detail}"));
+                app.updater.set_error(format!(
+                    "The last update did not finish installing, so you are still on v{}. Click TRY AGAIN. If it keeps failing, download the installer from voice.lucideeper.com.",
+                    crate::updater::CURRENT_VERSION
+                ));
+            }
+            None => {}
+        }
+        if app.s.auto_check_updates && !matches!(app.updater.state(), crate::updater::UpdateState::Error(_)) {
             app.updater.check_now();
         }
         if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
@@ -968,7 +982,13 @@ impl VoiceApp {
             UpdateState::Checking => ("Checking for a new version…".to_string(), pal.muted),
             UpdateState::UpToDate => ("You have the latest version.".to_string(), pal.ok),
             UpdateState::Available(m) => (format!("Version {} is ready to install. Your settings are kept; the app closes, installs and reopens by itself.", m.version), pal.ink),
-            UpdateState::Downloading(_) => ("Downloading the update…".to_string(), pal.muted),
+            UpdateState::Downloading(_) => (
+                match self.updater.download_progress() {
+                    Some(f) => format!("Downloading the update… {:.0}%", f * 100.0),
+                    None => "Downloading the update…".to_string(),
+                },
+                pal.muted,
+            ),
             UpdateState::ReadyToRestart(_) => ("Restarting to install…".to_string(), pal.muted),
             UpdateState::Error(e) => (format!("Update failed: {e}"), pal.accent),
             _ => ("Checks voice.lucideeper.com for a newer version.".to_string(), pal.muted),
@@ -3464,6 +3484,13 @@ impl VoiceApp {
     /// Before this existed, a mic lost while the app sat in the tray was only reconnected once
     /// the window was opened again, and `--quit` from the tray was ignored.
     fn background_tick(&mut self, ctx: &egui::Context) {
+        // Re-check every 6 hours: the app often lives in the tray for days.
+        if self.s.auto_check_updates && self.last_update_check.elapsed() > Duration::from_secs(6 * 3600) {
+            self.last_update_check = std::time::Instant::now();
+            if matches!(self.updater.state(), crate::updater::UpdateState::Idle | crate::updater::UpdateState::UpToDate) {
+                self.updater.check_now();
+            }
+        }
         #[cfg(windows)]
         for cmd in self.tray.poll() {
             match cmd {
