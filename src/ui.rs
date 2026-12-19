@@ -2163,6 +2163,25 @@ impl VoiceApp {
                 // EXCLUSIVE refused: keep the mic working on LOW LATENCY and say why.
                 if let EngineState::Failed(e) = &self.state {
                     if self.s.input_mode == InputMode::Exclusive {
+                        // The log never holds device names, so say only which kind of refusal.
+                        // Windows error codes can arrive as raw numbers: 0x8889000E (-2004287474)
+                        // = exclusive use not allowed, 0x8889000A (-2004287478) = device in use.
+                        let up = e.to_ascii_uppercase();
+                        let e = &if up.contains("-2004287474") || up.contains("8889000E") {
+                            format!("Windows is set to block exclusive use of \"{}\".", self.s.input_device)
+                        } else if up.contains("-2004287478") || up.contains("8889000A") {
+                            format!("Another app is using \"{}\" (an ASIO program, a call, a recorder or another audio tool), so it can't be taken over. Close it and pick EXCLUSIVE again.", self.s.input_device)
+                        } else {
+                            e.clone()
+                        };
+                        let why = if e.contains("block exclusive use") {
+                            "Windows has exclusive control turned off for this mic"
+                        } else if e.contains("Another app is using") {
+                            "another app is using the mic"
+                        } else {
+                            "no usable exclusive format or period"
+                        };
+                        crate::applog::event("audio", format!("Exclusive mic mode refused ({why}); using LOW LATENCY"));
                         self.input_notice = Some(format!("EXCLUSIVE couldn't start, so LOW LATENCY is used instead. {e}"));
                         self.s.input_mode = InputMode::LowLatency;
                         self.start();
@@ -5417,6 +5436,26 @@ impl VoiceApp {
                 );
                 if let Some(n) = &self.input_notice {
                     ui.add(egui::Label::new(RichText::new(n).monospace().size(11.0).color(pal.amber)).wrap());
+                    // Windows' per-mic "Allow applications to take exclusive control" is off:
+                    // open the Recording devices dialog where it is switched on.
+                    #[cfg(windows)]
+                    if n.contains("block exclusive use") {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "To fix it: Recording tab > \"{}\" > Properties > Advanced > tick \"Allow applications to take exclusive control\" > OK. Then pick EXCLUSIVE again.",
+                                    self.s.input_device
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(pal.muted),
+                            )
+                            .wrap(),
+                        );
+                        if ink_button(ui, pal, "OPEN WINDOWS RECORDING DEVICES", false, true, 26.0) {
+                            let _ = std::process::Command::new("control.exe").arg("mmsys.cpl,,1").spawn();
+                        }
+                    }
                 }
                 ui.add_space(4.0);
                 if self.s.input_mode == InputMode::Asio && crate::flexasio::is_flexasio(&self.s.asio_device) {

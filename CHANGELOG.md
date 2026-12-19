@@ -1,5 +1,8 @@
 # Atomic Voice — Changelog
 
+## [Unreleased]
+- EXCLUSIVE mic mode: when Windows has exclusive control switched off for your mic, the Input panel says so in plain words and has a button that opens Windows' Recording devices, with the steps to switch it on. Windows error numbers for a busy mic are explained too.
+
 ## v0.2.29 — New Settings Page, App Size & Troubleshooting Log
 - Troubleshooting log on your PC, never uploaded: opt out in the setup guide; turn it on or off, open or delete it, and see the full list of what's collected in Settings. Privacy policy updated.
 - A cleaner Settings page: sections listed down the left (General, Appearance, Audio, Mute & Indicator, Workspaces, Speech models, Add-ons, Troubleshooting), one shown at a time, in boxes with more room around the text. Your version and update status stay at the bottom of the list.
