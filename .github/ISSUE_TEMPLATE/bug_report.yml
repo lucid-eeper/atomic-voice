@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in Atomic Voice does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. Please do not post security problems here: use **Security > Report a vulnerability** instead.
+  - type: input
+    id: version
+    attributes:
+      label: Atomic Voice version
+      description: Shown in Settings > General (for example v0.2.31).
+      placeholder: v0.2.31
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the CHAIN tab
+        2. Choose RTX noise removal
+        3. ...
+  - type: textarea
+    id: devices
+    attributes:
+      label: Audio setup
+      description: Microphone or audio interface, driver type (Windows audio / ASIO), virtual cable, and the noise removal mode you use.
+  - type: textarea
+    id: log
+    attributes:
+      label: Troubleshooting log
+      description: |
+        Settings > Troubleshooting > OPEN TODAY'S LOG. The log never contains your audio, your words or file names, and your user name, PC name and e-mail are already replaced. Please read it before you paste it, and remove anything you do not want to share.
+      render: text
