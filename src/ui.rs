@@ -1225,8 +1225,8 @@ impl VoiceApp {
                             if self.s.muted {
                                 ui.label(RichText::new("Your mic is muted. Press MUTE in the top bar to unmute.").monospace().size(11.0).color(pal.amber));
                             }
-                            body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar.");
                         }
+                        body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar. Start with low headphone volume; feedback can be loud.");
                     }
                     _ => {
                         ui.label(RichText::new("5. TROUBLESHOOTING LOG").monospace().strong().size(13.0).color(pal.ink));

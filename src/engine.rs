@@ -1144,6 +1144,20 @@ where
     Ok(stream)
 }
 
+/// Hearing safety: the headphone monitor never goes above -1 dBFS, whatever the gain,
+/// the chain or a feedback loop does (hard clip; NaN/inf become silence). Only the
+/// monitor uses this; the virtual mic and recordings are untouched.
+const MONITOR_CEILING: f32 = 0.891_250_9; // -1 dBFS
+
+#[inline]
+fn monitor_safety_clip(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(-MONITOR_CEILING, MONITOR_CEILING)
+    } else {
+        0.0
+    }
+}
+
 fn build_monitor_output<T>(
     dev: &cpal::Device,
     cfg: &StreamConfig,
@@ -1182,7 +1196,7 @@ where
                 }
             }
             let (_dropped, underrun, _peak, _rms) = resampler.read_block(rx, frames, target, |f, v| {
-                let s = T::from_sample(v);
+                let s = T::from_sample(monitor_safety_clip(v));
                 for c in 0..channels {
                     out[f * channels + c] = s;
                 }
@@ -1661,6 +1675,16 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_never_exceeds_minus_1_dbfs() {
+        for v in [0.0f32, 0.5, -0.5, 0.9, 1.0, -1.0, 4.0, -40.0, f32::INFINITY, f32::NAN] {
+            let y = monitor_safety_clip(v);
+            assert!(y.is_finite() && y.abs() <= MONITOR_CEILING, "{v} -> {y}");
+        }
+        assert_eq!(monitor_safety_clip(0.5), 0.5);
+        assert!((20.0 * MONITOR_CEILING.log10() + 1.0).abs() < 1e-4);
+    }
 
     fn test_input_state(stats: Arc<Stats>) -> (SharedInput, Recorder, Consumer<f32>) {
         let sr = SAMPLE_RATE as f32;
