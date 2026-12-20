@@ -1034,6 +1034,70 @@ impl VoiceApp {
         }
     }
 
+    /// Asked once, the first time an RTX noise mode is in use: may we add the NVIDIA
+    /// driver setting (nvprofile.rs)? The answer is saved and can be changed in
+    /// Settings > Audio.
+    fn nv_profile_prompt_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let mut answer: Option<bool> = None;
+        let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("nv_profile_prompt"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(215))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+                ui.label(RichText::new("NVIDIA GRAPHICS SETTING").monospace().strong().size(14.0).color(pal.ink));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Atomic Voice can add an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice runs, to stop RTX dropouts. It is removed when you switch modes or uninstall.")
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.muted),
+                    )
+                    .wrap(),
+                );
+                ui.add(egui::Label::new(RichText::new("You can change this later in SETTINGS > AUDIO.").monospace().size(11.0).color(pal.muted)).wrap());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ink_button_w(ui, pal, "ALLOW", true, true, 120.0, 30.0) {
+                            answer = Some(true);
+                        }
+                        if ink_button_w(ui, pal, "NOT NOW", false, true, 120.0, 30.0) {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            });
+        if let Some(allow) = answer {
+            self.set_nv_profile_consent(allow, "prompt");
+        }
+    }
+
+    /// Saves the NVIDIA profile choice, logs it, and applies it in the background.
+    fn set_nv_profile_consent(&mut self, allow: bool, from: &str) {
+        self.s.nv_profile_consent = Some(allow);
+        crate::applog::event(
+            "settings",
+            format!("NVIDIA driver setting {} ({from})", if allow { "allowed" } else { "not allowed" }),
+        );
+        #[cfg(windows)]
+        if std::env::var_os("AV_NO_NV_PROFILE").is_none() {
+            let rtx = NsMode::from_u32(self.s.ns_mode).is_nvidia();
+            std::thread::spawn(move || {
+                let r = if allow && rtx {
+                    crate::nvprofile::ensure().map(|_| "set (takes effect from the next start of Atomic Voice)")
+                } else {
+                    crate::nvprofile::remove().map(|_| "removed")
+                };
+                match r {
+                    Ok(what) => crate::applog::event("system", format!("NVIDIA driver profile {what}")),
+                    Err(e) => crate::applog::event("error", format!("NVIDIA driver profile: {e}")),
+                }
+            });
+        }
+    }
+
     /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
     fn setup_guide_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         const STEPS: u8 = 5;
@@ -1543,6 +1607,20 @@ impl VoiceApp {
                     if matches!(self.state, EngineState::Running { .. }) {
                         self.start();
                     }
+                }
+                let mut nv = self.s.nv_profile_consent == Some(true);
+                settings_row(
+                    ui,
+                    pal,
+                    rw,
+                    "NVIDIA full-speed setting for RTX",
+                    "Adds an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice runs an RTX noise mode, to stop dropouts. Removed when you switch modes, turn this off or uninstall. Applies from the next start.",
+                    |ui| {
+                        ink_switch(ui, pal, &mut nv);
+                    },
+                );
+                if nv != (self.s.nv_profile_consent == Some(true)) {
+                    self.set_nv_profile_consent(nv, "settings");
                 }
             }
         });
@@ -4368,6 +4446,8 @@ impl VoiceApp {
         }
         if self.setup_step.is_some() {
             self.setup_guide_ui(&ctx, pal);
+        } else if self.s.nv_profile_consent.is_none() && NsMode::from_u32(self.s.ns_mode).is_nvidia() {
+            self.nv_profile_prompt_ui(&ctx, pal);
         }
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
@@ -5819,9 +5899,10 @@ impl VoiceApp {
                 }
                 if ink_segmented(ui, pal, &mut m, &modes, !recording)
                     && (!m.is_nvidia() || rtx_ready) {
-                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() {
+                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() && self.s.nv_profile_consent == Some(true) {
                             // The driver reads the GPU power profile at startup, so this
-                            // helps from the next start (nvprofile.rs).
+                            // helps from the next start (nvprofile.rs). Only with the user's OK
+                            // (asked by nv_profile_prompt_ui the first time an RTX mode is chosen).
                             #[cfg(windows)]
                             std::thread::spawn(|| {
                                 let _ = crate::nvprofile::ensure();
@@ -8046,7 +8127,8 @@ pub fn run() -> eframe::Result {
         // RTX noise removal needs the GPU at full clock; see nvprofile.rs.
         let saved = storage_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         let mode = saved.as_deref().and_then(crate::nvprofile::saved_ns_mode).unwrap_or(0);
-        crate::nvprofile::sync_at_startup(NsMode::from_u32(mode).is_nvidia());
+        let consent = saved.as_deref().and_then(crate::nvprofile::saved_consent);
+        crate::nvprofile::sync_at_startup(NsMode::from_u32(mode).is_nvidia(), consent);
     }
     let icon = egui::IconData {
         rgba: crate::logo::render_rgba(64),

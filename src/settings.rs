@@ -351,6 +351,9 @@ pub struct Settings {
     pub wheel_speed: f32,
     /// Troubleshooting log on this PC (see applog.rs). On unless the user turns it off.
     pub log_enabled: bool,
+    /// NVIDIA driver profile (nvprofile.rs) for RTX modes: None = not asked yet,
+    /// Some(true) = allowed, Some(false) = the user said Not now / turned it off.
+    pub nv_profile_consent: Option<bool>,
 }
 
 impl Default for Settings {
@@ -480,6 +483,7 @@ impl Settings {
             ui_scale: 1.0,
             wheel_speed: 1.0,
             log_enabled: true,
+            nv_profile_consent: None,
         }
     }
 
