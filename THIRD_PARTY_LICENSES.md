@@ -110,6 +110,12 @@ The full list of Rust crates in the app, with each crate's license text, is in `
   - License: `Apache-2.0`
   - Source: <https://huggingface.co/PaddlePaddle>
 
+---
+
+## AI Voice (Only in Developer Builds With `--features ai-voice`)
+
+AI Voice is paused in public builds while its legal requirements are reviewed. Public installers contain none of the parts below; they are only used by developer builds made with `cargo build --release --features ai-voice`.
+
 - **AI Voice engine** (installed by `ai_voice\setup_rvc.ps1` when you press SETUP AI ENGINE)
   - RVC model architecture: Retrieval-based-Voice-Conversion-WebUI, Copyright (c) RVC-Project contributors (`MIT`) — <https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI>
   - RMVPE pitch model (`rmvpe.pt` from `lj1995/VoiceConversionWebUI`, `MIT`) — <https://huggingface.co/lj1995/VoiceConversionWebUI>

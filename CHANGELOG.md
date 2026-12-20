@@ -1,5 +1,12 @@
 # Atomic Voice — Changelog
 
+## Unreleased
+- AI Voice is paused in public builds while its legal requirements are reviewed.
+- RTX noise removal now asks once before adding its NVIDIA driver setting (keeps the GPU at full speed to stop dropouts). You can change the answer in Settings > Audio.
+- Hearing safety: the headphone monitor never plays louder than -1 dBFS, and the setup guide reminds you to start with low headphone volume.
+- New Licences row in Settings > General opens the licence and credit files, which now list every library built into the app.
+- The setup guide credits VB-CABLE (www.vb-cable.com), and uninstalling also removes the Start with Windows entry.
+
 ## v0.2.31 — Updates That Just Work
 - Updates are signed: the app only installs an update that carries Atomic Voice's own signature, so a fake or swapped file is refused.
 - If a network blocks or tampers with the main update address, the app quietly uses a second address. Security certificate checks stay fully on.

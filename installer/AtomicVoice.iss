@@ -49,10 +49,8 @@ Type: files; Name: "{app}\voice.exe"
 
 [Files]
 Source: "..\target\release\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ai_voice\rvc_infer.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\ai_voice\rvc_worker.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\ai_voice\setup_rvc.ps1"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\voices\README.txt"; DestDir: "{app}\voices"; Flags: onlyifdoesntexist
+; AI Voice (ai_voice, voices) is not in public builds. An existing ai_voice or voices folder
+; from an older version is left alone: no [InstallDelete] entry touches it.
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion

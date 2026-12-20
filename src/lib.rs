@@ -30,6 +30,11 @@ pub mod playback;
 pub mod reader;
 pub mod readskip;
 pub mod record;
+#[cfg(feature = "ai-voice")]
+pub mod rvc;
+/// Without the ai-voice feature: a bridge type that does nothing, so the engine needs no changes.
+#[cfg(not(feature = "ai-voice"))]
+#[path = "rvc_off.rs"]
 pub mod rvc;
 pub mod settings;
 pub mod shot;
