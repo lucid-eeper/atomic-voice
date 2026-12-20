@@ -28,27 +28,30 @@ if (-not (Test-Path $PyExe)) {
 }
 
 Write-Host "[2/4] Installing PyTorch (CUDA) + RVC runtime dependencies..." -ForegroundColor Yellow
+# Exact versions, so every install gets the same, tested packages (taken from a
+# working install on 2026-12-20). Change them together and test before a release.
+$torchPkgs = @("torch==2.6.0", "torchaudio==2.6.0")
 $pkgs = @(
-    "numpy",
-    "scipy",
-    "transformers",
-    "safetensors",
-    "faiss-cpu",
-    "onnxruntime",
-    "huggingface-hub"
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "transformers==5.27.1",
+    "safetensors==0.8.0",
+    "faiss-cpu==1.16.1",
+    "onnxruntime==1.32.0",
+    "huggingface-hub==2.7.0"
 )
 
 if ($uvCmd) {
-    & $uvCmd.Source pip install --python $PyExe torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+    & $uvCmd.Source pip install --python $PyExe @torchPkgs --index-url https://download.pytorch.org/whl/cu124
     if ($LASTEXITCODE -ne 0) {
-        & $uvCmd.Source pip install --python $PyExe torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+        & $uvCmd.Source pip install --python $PyExe @torchPkgs --index-url https://download.pytorch.org/whl/cu126
     }
     & $uvCmd.Source pip install --python $PyExe @pkgs
 } else {
     & $PyExe -m pip install --upgrade pip
-    & $PyExe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+    & $PyExe -m pip install @torchPkgs --index-url https://download.pytorch.org/whl/cu124
     if ($LASTEXITCODE -ne 0) {
-        & $PyExe -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
+        & $PyExe -m pip install @torchPkgs --index-url https://download.pytorch.org/whl/cu126
     }
     & $PyExe -m pip install @pkgs
 }

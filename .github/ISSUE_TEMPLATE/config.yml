@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem (private)
+    url: https://github.com/lucid-eeper/atomic-voice/security/advisories/new
+    about: Please report vulnerabilities privately here, not in a public issue.
+  - name: Privacy policy
+    url: https://voice.lucideeper.com/privacy.html
+    about: What the app does and does not send, and what it keeps on your PC.

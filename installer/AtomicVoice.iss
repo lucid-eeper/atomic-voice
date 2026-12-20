@@ -49,13 +49,17 @@ Type: files; Name: "{app}\voice.exe"
 
 [Files]
 Source: "..\target\release\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\ai_voice\rvc_infer.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\ai_voice\rvc_worker.py"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\ai_voice\setup_rvc.ps1"; DestDir: "{app}\ai_voice"; Flags: ignoreversion
-Source: "..\voices\README.txt"; DestDir: "{app}\voices"; Flags: onlyifdoesntexist
+; AI Voice (ai_voice, voices) is not in public builds. An existing ai_voice or voices folder
+; from an older version is left alone: no [InstallDelete] entry touches it.
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_CRATES.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ONNXRUNTIME_THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Removes the "Start with Windows" entry (startup.rs) on uninstall. Creates nothing.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Voice"; Flags: uninsdeletevalue dontcreatekey
 
 [Icons]
 Name: "{group}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"

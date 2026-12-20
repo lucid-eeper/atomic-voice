@@ -385,8 +385,10 @@ pub struct VoiceApp {
     ed: edit_ui::EditState,
     addons: crate::addons::AddonManager,
 
-    // Real-time AI Voice Conversion (RVC on RTX GPU)
+    // Real-time AI Voice Conversion (RVC on RTX GPU). Only in builds with the ai-voice feature.
+    #[cfg(feature = "ai-voice")]
     rvc: Arc<crate::rvc::RvcBridge>,
+    #[cfg(feature = "ai-voice")]
     rvc_models: Vec<crate::rvc::VoiceModelEntry>,
 
     // Cloud auto-updater
@@ -600,7 +602,9 @@ impl VoiceApp {
             pdfv: pdfui::PdfView::default(),
             ed: edit_ui::EditState::default(),
             addons: crate::addons::AddonManager::default(),
+            #[cfg(feature = "ai-voice")]
             rvc: crate::rvc::RvcBridge::start(),
+            #[cfg(feature = "ai-voice")]
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
             update_launched: false,
@@ -633,11 +637,13 @@ impl VoiceApp {
         if app.s.auto_check_updates && !matches!(app.updater.state(), crate::updater::UpdateState::Error(_)) {
             app.updater.check_now();
         }
+        #[cfg(feature = "ai-voice")]
         if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
             if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
                 app.rvc.load_model(entry);
             }
         }
+        app.drop_ai_voice_nodes();
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
         if app.s.ws_audiobook {
             app.sync_takes_with_doc();
@@ -1025,6 +1031,77 @@ impl VoiceApp {
         if act.0 {
             self.updater.check_now();
         }
+        let mut open_lic = false;
+        settings_row(ui, pal, row_w, "Licences", "Credits and licence texts of the open-source parts in Atomic Voice (THIRD_PARTY_LICENSES.md and THIRD_PARTY_CRATES.html in the app folder).", |ui| {
+            open_lic = ink_button_w(ui, pal, "OPEN FOLDER", false, true, 110.0, 26.0);
+        });
+        if open_lic {
+            open_licences_folder();
+        }
+    }
+
+    /// Asked once, the first time an RTX noise mode is in use: may we add the NVIDIA
+    /// driver setting (nvprofile.rs)? The answer is saved and can be changed in
+    /// Settings > Audio.
+    fn nv_profile_prompt_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let mut answer: Option<bool> = None;
+        let frame = egui::Frame::new().fill(pal.surface).stroke(Stroke::new(1.5, pal.accent)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("nv_profile_prompt"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(215))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+                ui.label(RichText::new("NVIDIA GRAPHICS SETTING").monospace().strong().size(14.0).color(pal.ink));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Atomic Voice can add an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice runs, to stop RTX dropouts. It is removed when you switch modes or uninstall.")
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.muted),
+                    )
+                    .wrap(),
+                );
+                ui.add(egui::Label::new(RichText::new("You can change this later in SETTINGS > AUDIO.").monospace().size(11.0).color(pal.muted)).wrap());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ink_button_w(ui, pal, "ALLOW", true, true, 120.0, 30.0) {
+                            answer = Some(true);
+                        }
+                        if ink_button_w(ui, pal, "NOT NOW", false, true, 120.0, 30.0) {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            });
+        if let Some(allow) = answer {
+            self.set_nv_profile_consent(allow, "prompt");
+        }
+    }
+
+    /// Saves the NVIDIA profile choice, logs it, and applies it in the background.
+    fn set_nv_profile_consent(&mut self, allow: bool, from: &str) {
+        self.s.nv_profile_consent = Some(allow);
+        crate::applog::event(
+            "settings",
+            format!("NVIDIA driver setting {} ({from})", if allow { "allowed" } else { "not allowed" }),
+        );
+        #[cfg(windows)]
+        if std::env::var_os("AV_NO_NV_PROFILE").is_none() {
+            let rtx = NsMode::from_u32(self.s.ns_mode).is_nvidia();
+            std::thread::spawn(move || {
+                let r = if allow && rtx {
+                    crate::nvprofile::ensure().map(|_| "set (takes effect from the next start of Atomic Voice)")
+                } else {
+                    crate::nvprofile::remove().map(|_| "removed")
+                };
+                match r {
+                    Ok(what) => crate::applog::event("system", format!("NVIDIA driver profile {what}")),
+                    Err(e) => crate::applog::event("error", format!("NVIDIA driver profile: {e}")),
+                }
+            });
+        }
     }
 
     /// First-launch guide: mic, virtual mic, then a live test. Skippable; rerun from Settings.
@@ -1118,6 +1195,13 @@ impl VoiceApp {
                                 self.refresh_devices();
                             }
                         }
+                        // Credit asked for by VB-Audio's licensing page.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new("We recommend VB-CABLE by VB-Audio: ").monospace().size(11.0).color(pal.muted));
+                            ui.hyperlink_to(RichText::new("www.vb-cable.com").monospace().size(11.0).color(pal.ink).underline(), "https://www.vb-cable.com");
+                            ui.label(RichText::new(". VB-CABLE is a donationware, all participations are welcome.").monospace().size(11.0).color(pal.muted));
+                        });
                     }
                     3 => {
                         ui.label(RichText::new("4. TEST IT").monospace().strong().size(13.0).color(pal.ink));
@@ -1147,8 +1231,8 @@ impl VoiceApp {
                             if self.s.muted {
                                 ui.label(RichText::new("Your mic is muted. Press MUTE in the top bar to unmute.").monospace().size(11.0).color(pal.amber));
                             }
-                            body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar.");
                         }
+                        body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar. Start with low headphone volume; feedback can be loud.");
                     }
                     _ => {
                         ui.label(RichText::new("5. TROUBLESHOOTING LOG").monospace().strong().size(13.0).color(pal.ink));
@@ -1529,6 +1613,20 @@ impl VoiceApp {
                     if matches!(self.state, EngineState::Running { .. }) {
                         self.start();
                     }
+                }
+                let mut nv = self.s.nv_profile_consent == Some(true);
+                settings_row(
+                    ui,
+                    pal,
+                    rw,
+                    "NVIDIA full-speed setting for RTX",
+                    "Adds an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice runs an RTX noise mode, to stop dropouts. Removed when you switch modes, turn this off or uninstall. Applies from the next start.",
+                    |ui| {
+                        ink_switch(ui, pal, &mut nv);
+                    },
+                );
+                if nv != (self.s.nv_profile_consent == Some(true)) {
+                    self.set_nv_profile_consent(nv, "settings");
                 }
             }
         });
@@ -2033,7 +2131,10 @@ impl VoiceApp {
             cable_exclusive: self.s.cable_exclusive,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
+            #[cfg(feature = "ai-voice")]
             rvc: Some(self.rvc.clone()),
+            #[cfg(not(feature = "ai-voice"))]
+            rvc: None,
         };
         let params = self.params.clone();
         let (tx, rx) = bounded(1);
@@ -4354,6 +4455,8 @@ impl VoiceApp {
         }
         if self.setup_step.is_some() {
             self.setup_guide_ui(&ctx, pal);
+        } else if self.s.nv_profile_consent.is_none() && NsMode::from_u32(self.s.ns_mode).is_nvidia() {
+            self.nv_profile_prompt_ui(&ctx, pal);
         }
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
@@ -4404,12 +4507,28 @@ impl VoiceApp {
 // ---------------------------------------------------------------------------
 
 impl VoiceApp {
+    /// Builds without the ai-voice feature skip a saved AI VOICE node: it is taken out
+    /// of the chain and its neighbours are joined again, so the chain keeps working.
+    fn drop_ai_voice_nodes(&mut self) {
+        if cfg!(feature = "ai-voice") {
+            return;
+        }
+        let ids: Vec<u32> = self.s.graph_nodes.iter().filter(|n| n.kind == BlueprintKind::AiVoice).map(|n| n.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            self.delete_node_no_undo(id, true);
+        }
+        crate::applog::event("settings", "AI Voice node skipped: AI Voice is not in this build");
+    }
     fn ensure_valid_graph(&mut self) {
         if self.s.graph_nodes.is_empty() {
             let (n, w) = Settings::default_graph();
             self.s.graph_nodes = n;
             self.s.graph_wires = w;
         }
+        self.drop_ai_voice_nodes();
         // Migrate legacy standalone HPF nodes cleanly into EQ.
         let hpf_ids: Vec<u32> = self
             .s
@@ -5464,10 +5583,11 @@ impl VoiceApp {
             });
 
         egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - 788.0, canvas_rect.top() + 6.0))
+            .fixed_pos(Pos2::new(canvas_rect.right() - if cfg!(feature = "ai-voice") { 788.0 } else { 712.0 }, canvas_rect.top() + 6.0))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    #[cfg(feature = "ai-voice")]
                     if ink_button_w(ui, pal, "AI VOICE", self.s.ai_on, true, 72.0, 22.0) {
                         if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::AiVoice).map(|n| n.id) {
                             self.selected_node_id = id;
@@ -5578,6 +5698,7 @@ impl VoiceApp {
                             (BlueprintKind::DeEss, "De-Esser"),
                             (BlueprintKind::Comp, "Compressor"),
                             (BlueprintKind::VoiceFx, "Voice Changer (FX)"),
+                            #[cfg(feature = "ai-voice")]
                             (BlueprintKind::AiVoice, "AI Voice (RVC)"),
                             (BlueprintKind::Limiter, "Limiter"),
                             (BlueprintKind::Studio, "Studio Rec"),
@@ -5649,6 +5770,113 @@ impl VoiceApp {
                 );
             });
         });
+    }
+
+    /// AI Voice node panel. Only in builds with the ai-voice feature.
+    #[cfg(feature = "ai-voice")]
+    fn ai_voice_panel_ui(&mut self, ui: &mut egui::Ui, pal: Palette, avail_w: f32) {
+        let status = self.rvc.status();
+        let installed = crate::rvc::is_runtime_installed();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
+            ui.add_space(6.0);
+            ink_toggle(ui, pal, "ACTIVE", &mut self.s.ai_on);
+            ui.add_space(6.0);
+            let (st_txt, st_col) = match &status {
+                crate::rvc::RvcStatus::NotInstalled => ("SETUP NEEDED".to_string(), pal.amber),
+                crate::rvc::RvcStatus::Idle => ("IDLE".to_string(), pal.muted),
+                crate::rvc::RvcStatus::Loading(m) => (format!("LOADING {}...", m), pal.amber),
+                crate::rvc::RvcStatus::Ready { device, infer_ms, .. } => {
+                    if *infer_ms > 0.1 {
+                        (format!("READY · {} · {:.0}ms", device, infer_ms), pal.ok)
+                    } else {
+                        (format!("READY · {}", device), pal.ok)
+                    }
+                }
+                crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
+            };
+            ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
+                if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
+                    let _ = crate::rvc::launch_setup_script();
+                }
+                if ink_button(ui, pal, "REFRESH", false, true, 22.0) {
+                    self.rvc_models = crate::rvc::scan_voice_models(&crate::rvc::voices_dir());
+                }
+                if ink_button(ui, pal, "OPEN VOICES", false, true, 22.0) {
+                    crate::rvc::open_voices_folder();
+                }
+            });
+        });
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("MODEL").monospace().size(11.0).color(pal.muted));
+            let sel_label = if self.s.ai_model.is_empty() {
+                if self.rvc_models.is_empty() {
+                    "No .pth / .onnx models in voices\\".to_string()
+                } else {
+                    "Select a voice model...".to_string()
+                }
+            } else {
+                self.s.ai_model.clone()
+            };
+            let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
+            egui::ComboBox::from_id_salt("ai_rvc_model_combo")
+                .width(260.0)
+                .selected_text(RichText::new(sel_label).monospace().size(11.5))
+                .show_ui(ui, |ui| {
+                    for m in &self.rvc_models {
+                        let kind_tag = match m.kind {
+                            crate::rvc::ModelKind::Pth => "PTH",
+                            crate::rvc::ModelKind::Onnx => "ONNX",
+                        };
+                        let idx_tag = if m.index_path.is_some() { "+IDX" } else { "" };
+                        let label = format!("{} [{}{}]", m.name, kind_tag, idx_tag);
+                        let selected = self.s.ai_model == m.name;
+                        if ui.selectable_label(selected, RichText::new(label).monospace().size(11.5)).clicked() {
+                            picked = Some(m.clone());
+                        }
+                    }
+                });
+            if let Some(m) = picked {
+                self.s.ai_model = m.name.clone();
+                self.s.ai_on = true;
+                self.rvc.load_model(&m);
+            }
+            ui.add_space(8.0);
+            for (lbl, st) in [("-12", -12.0f32), ("0", 0.0), ("+12", 12.0)] {
+                if ink_button(ui, pal, lbl, (self.s.ai_pitch_st - st).abs() < 0.2, true, 22.0) {
+                    self.s.ai_pitch_st = st;
+                }
+            }
+        });
+        ui.add_space(5.0);
+        let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
+        ui.horizontal(|ui| {
+            ink_scrub_bar(ui, pal, "PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, " st", self.s.ai_on, w4);
+            ink_scrub_bar_fmt(ui, pal, "INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.50, self.s.ai_on, w4, |v| {
+                format!("{:.0}%", v * 100.0)
+            });
+            ink_scrub_bar(ui, pal, "CHUNK", &mut self.s.ai_chunk_ms, 80.0..=240.0, 140.0, " ms", self.s.ai_on, w4);
+            ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.ai_mix, 0.0..=1.0, 1.0, self.s.ai_on, w4, |v| {
+                format!("{:.0}%", v * 100.0)
+            });
+        });
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(format!(
+                "Drop RVC v2 .pth (+ .index) or .onnx models into {} and click REFRESH. (+12 male->female, -12 female->male)",
+                crate::rvc::voices_dir().display()
+            ))
+            .size(11.0)
+            .color(pal.muted),
+        );
+        ui.label(
+            RichText::new("Only use voice models of your own voice, or voices you have permission to use. Don't use AI Voice to pass yourself off as a real person.")
+                .size(11.0)
+                .color(pal.amber),
+        );
     }
 
     fn patch_inspector_ui(&mut self, ui: &mut egui::Ui, pal: Palette, eq_avail_h: f32) {
@@ -5805,9 +6033,10 @@ impl VoiceApp {
                 }
                 if ink_segmented(ui, pal, &mut m, &modes, !recording)
                     && (!m.is_nvidia() || rtx_ready) {
-                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() {
+                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() && self.s.nv_profile_consent == Some(true) {
                             // The driver reads the GPU power profile at startup, so this
-                            // helps from the next start (nvprofile.rs).
+                            // helps from the next start (nvprofile.rs). Only with the user's OK
+                            // (asked by nv_profile_prompt_ui the first time an RTX mode is chosen).
                             #[cfg(windows)]
                             std::thread::spawn(|| {
                                 let _ = crate::nvprofile::ensure();
@@ -6122,109 +6351,10 @@ impl VoiceApp {
                 });
             }
             BlueprintKind::AiVoice => {
-                let status = self.rvc.status();
-                let installed = crate::rvc::is_runtime_installed();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
-                    ui.add_space(6.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.ai_on);
-                    ui.add_space(6.0);
-                    let (st_txt, st_col) = match &status {
-                        crate::rvc::RvcStatus::NotInstalled => ("SETUP NEEDED".to_string(), pal.amber),
-                        crate::rvc::RvcStatus::Idle => ("IDLE".to_string(), pal.muted),
-                        crate::rvc::RvcStatus::Loading(m) => (format!("LOADING {}...", m), pal.amber),
-                        crate::rvc::RvcStatus::Ready { device, infer_ms, .. } => {
-                            if *infer_ms > 0.1 {
-                                (format!("READY · {} · {:.0}ms", device, infer_ms), pal.ok)
-                            } else {
-                                (format!("READY · {}", device), pal.ok)
-                            }
-                        }
-                        crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
-                    };
-                    ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
-                        if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
-                            let _ = crate::rvc::launch_setup_script();
-                        }
-                        if ink_button(ui, pal, "REFRESH", false, true, 22.0) {
-                            self.rvc_models = crate::rvc::scan_voice_models(&crate::rvc::voices_dir());
-                        }
-                        if ink_button(ui, pal, "OPEN VOICES", false, true, 22.0) {
-                            crate::rvc::open_voices_folder();
-                        }
-                    });
-                });
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("MODEL").monospace().size(11.0).color(pal.muted));
-                    let sel_label = if self.s.ai_model.is_empty() {
-                        if self.rvc_models.is_empty() {
-                            "No .pth / .onnx models in voices\\".to_string()
-                        } else {
-                            "Select a voice model...".to_string()
-                        }
-                    } else {
-                        self.s.ai_model.clone()
-                    };
-                    let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
-                    egui::ComboBox::from_id_salt("ai_rvc_model_combo")
-                        .width(260.0)
-                        .selected_text(RichText::new(sel_label).monospace().size(11.5))
-                        .show_ui(ui, |ui| {
-                            for m in &self.rvc_models {
-                                let kind_tag = match m.kind {
-                                    crate::rvc::ModelKind::Pth => "PTH",
-                                    crate::rvc::ModelKind::Onnx => "ONNX",
-                                };
-                                let idx_tag = if m.index_path.is_some() { "+IDX" } else { "" };
-                                let label = format!("{} [{}{}]", m.name, kind_tag, idx_tag);
-                                let selected = self.s.ai_model == m.name;
-                                if ui.selectable_label(selected, RichText::new(label).monospace().size(11.5)).clicked() {
-                                    picked = Some(m.clone());
-                                }
-                            }
-                        });
-                    if let Some(m) = picked {
-                        self.s.ai_model = m.name.clone();
-                        self.s.ai_on = true;
-                        self.rvc.load_model(&m);
-                    }
-                    ui.add_space(8.0);
-                    for (lbl, st) in [("-12", -12.0f32), ("0", 0.0), ("+12", 12.0)] {
-                        if ink_button(ui, pal, lbl, (self.s.ai_pitch_st - st).abs() < 0.2, true, 22.0) {
-                            self.s.ai_pitch_st = st;
-                        }
-                    }
-                });
-                ui.add_space(5.0);
-                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, " st", self.s.ai_on, w4);
-                    ink_scrub_bar_fmt(ui, pal, "INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.50, self.s.ai_on, w4, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                    ink_scrub_bar(ui, pal, "CHUNK", &mut self.s.ai_chunk_ms, 80.0..=240.0, 140.0, " ms", self.s.ai_on, w4);
-                    ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.ai_mix, 0.0..=1.0, 1.0, self.s.ai_on, w4, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                });
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Drop RVC v2 .pth (+ .index) or .onnx models into {} and click REFRESH. (+12 male->female, -12 female->male)",
-                        crate::rvc::voices_dir().display()
-                    ))
-                    .size(11.0)
-                    .color(pal.muted),
-                );
-                ui.label(
-                    RichText::new("Only use voice models of your own voice, or voices you have permission to use. Don't use AI Voice to pass yourself off as a real person.")
-                        .size(11.0)
-                        .color(pal.amber),
-                );
+                #[cfg(feature = "ai-voice")]
+                self.ai_voice_panel_ui(ui, pal, avail_w);
             }
+
             BlueprintKind::Output | BlueprintKind::Studio => {
                 if sel_kind == BlueprintKind::Studio {
                     ui.label(RichText::new("STUDIO REC // RECORD IN A WORKSPACE").monospace().strong());
@@ -8032,7 +8162,8 @@ pub fn run() -> eframe::Result {
         // RTX noise removal needs the GPU at full clock; see nvprofile.rs.
         let saved = storage_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
         let mode = saved.as_deref().and_then(crate::nvprofile::saved_ns_mode).unwrap_or(0);
-        crate::nvprofile::sync_at_startup(NsMode::from_u32(mode).is_nvidia());
+        let consent = saved.as_deref().and_then(crate::nvprofile::saved_consent);
+        crate::nvprofile::sync_at_startup(NsMode::from_u32(mode).is_nvidia(), consent);
     }
     let icon = egui::IconData {
         rgba: crate::logo::render_rgba(64),
@@ -8063,6 +8194,18 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(not(windows))]
     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
+
+/// Opens the app folder with THIRD_PARTY_LICENSES.md selected (the installer puts the licence files next to the exe).
+fn open_licences_folder() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+    let file = dir.join("THIRD_PARTY_LICENSES.md");
+    #[cfg(windows)]
+    if file.exists() {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", file.display())).spawn();
+        return;
+    }
+    open_folder(&dir);
 }
 
 /// Live scrolling dB waveform scope with a directly draggable threshold line.

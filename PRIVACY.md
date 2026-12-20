@@ -1,14 +1,22 @@
 # Privacy Policy — Atomic Voice
 
-_Last updated: 19 December 2026_
+_Last updated: 20 December 2026_
 
 Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC. There is no account and no sign-in, and the app collects no analytics.
 
 ## What stays on your PC
-- **Audio:** Microphone capture, noise suppression (RNNoise, DeepFilterNet3, NVIDIA RTX when installed), EQ, dynamics, monitoring, recording and AI Voice (RVC) conversion all run on your PC. Atomic Voice never uploads your audio.
+- **Audio:** Microphone capture, noise suppression (RNNoise, DeepFilterNet3, NVIDIA RTX when installed), EQ, dynamics, monitoring and recording all run on your PC. Atomic Voice never uploads your audio.
 - **Speech recognition (Voice Follow):** The script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.
 - **Your files:** Scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC, mainly in `%APPDATA%\Atomic Voice` and `%LOCALAPPDATA%\Atomic Voice`. Uninstalling removes the program; your recordings stay where you saved them.
 - **No telemetry:** No usage statistics, crash reports, device IDs or personal details are collected or sent.
+- **Mute shortcut:** A shortcut made of a normal key or key combination is registered with Windows' hotkey function. A mouse button or a modifier key on its own (such as Right Ctrl) needs a Windows keyboard or mouse hook instead. That hook only checks whether your chosen mute key or button is pressed; it never records, stores or sends any other key or click.
+
+## Changes the app can make to your PC
+Besides its own files, Atomic Voice only changes these, and only in the cases listed:
+
+- **NVIDIA driver setting (only if you allow it):** the first time you use an RTX noise mode, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Power management mode: Prefer maximum performance" for `AtomicVoice.exe`, to stop RTX dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and it is removed when you turn it off or uninstall, or at the next start after you switch to a non-RTX mode.
+- **FlexASIO settings:** if you use the FlexASIO driver and change its settings in Atomic Voice, the app writes `%USERPROFILE%\FlexASIO.toml` (the file FlexASIO reads). A file it did not write is first kept once as `FlexASIO.toml.bak`.
+- **Start with Windows:** when this is on (Settings → General), the app adds a value named `Voice` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Turning it off, or uninstalling, removes it.
 
 ## Troubleshooting log (stays on your PC)
 To help find problems, Atomic Voice keeps a plain-text troubleshooting log **on your PC only**, in `%LOCALAPPDATA%\Atomic Voice\logs`. The app never uploads it. It leaves your PC only if you choose to send it to someone, for example when asking for help.
@@ -24,13 +32,12 @@ Atomic Voice only goes online in the cases below. Each one is a plain HTTPS down
 
 | When | Server | What is downloaded |
 |---|---|---|
-| Update check when the app opens (can be turned off) and when you press **CHECK FOR UPDATES** | `voice.lucideeper.com` (Cloudflare) | Version number, release notes and the installer, checked against a SHA-256 hash |
+| Update check when the app opens and every 6 hours while it runs (can be turned off), and when you press **CHECK FOR UPDATES** | `voice.lucideeper.com` (Cloudflare); if that address cannot be reached, the backup address `atomic-voice.quietpost-7k2.workers.dev` (also Cloudflare) | Version number, release notes and the installer. The version file must carry a valid signature, and the installer must match its SHA-256 hash and size |
 | You press Download for a Voice Follow speech model | `github.com` (k2-fsa/sherpa-onnx releases) | The speech model, checked against a pinned SHA-256 hash |
 | You install the PDF add-on | `github.com` (bblanchon/pdfium-binaries) | The PDFium library |
 | You install the OCR add-on | `huggingface.co` (PaddlePaddle) | The PP-OCRv5 text recognition models |
-| You press **SETUP AI ENGINE** for AI Voice | `pypi.org`, `download.pytorch.org`, `huggingface.co` | Python packages, PyTorch and the ContentVec / RMVPE base models |
 
-Those servers are run by their owners (Cloudflare, GitHub/Microsoft, Hugging Face, the Python Software Foundation, the PyTorch Foundation) under their own privacy policies. Atomic Voice does not control them.
+Those servers are run by their owners (Cloudflare, GitHub/Microsoft, Hugging Face) under their own privacy policies. Atomic Voice does not control them.
 
 **Turning off update checks:** Settings → **Check for updates automatically**. The troubleshooting log is never sent with an update check or any other download.
 

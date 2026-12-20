@@ -17,6 +17,9 @@ path = "src/bin/voice-cli.rs"
 [features]
 default = []
 asio = ["cpal/asio"]
+# AI Voice (RVC). Off in public builds until its legal requirements are reviewed;
+# developer builds: cargo build --release --features ai-voice
+ai-voice = []
 
 [dependencies]
 cpal = "0.18"

@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Atomic Voice — Free Low-Latency Windows Mic Processor &amp; Noise Suppression</title>
-  <meta name="description" content="Free, open-source low-latency Windows microphone processor with NVIDIA RTX &amp; DeepFilterNet3 noise suppression, 12-band parametric EQ, Blueprint DSP routing, Studio audiobook recorder, and local RTX AI Voice." />
-  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, open source voice changer" />
+  <meta name="description" content="Free, open-source low-latency Windows microphone processor with NVIDIA RTX &amp; DeepFilterNet3 noise suppression, 12-band parametric EQ, Blueprint DSP routing, and Studio audiobook recorder." />
+  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat" />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#ff3b00" />
   <link rel="canonical" href="https://voice.lucideeper.com/" />
@@ -67,7 +67,7 @@
     <h1>ATOMIC VOICE <span class="beta" title="Atomic Voice is in beta: new features are still arriving and some may change.">BETA</span></h1>
     <p>
       Low-latency mic processor for ASIO &amp; USB mics: NVIDIA RTX &amp; DeepFilterNet3 noise suppression,
-      12-band parametric EQ, Blueprint signal routing, Studio audiobook/singing recorder, and local RTX AI Voice (RVC).
+      12-band parametric EQ, Blueprint signal routing, and Studio audiobook/singing recorder.
     </p>
     <div class="btn-paused">PUBLIC DOWNLOAD PAUSED // AWAITING CODE SIGNING</div>
     <div class="meta" id="meta">Loading latest release info...</div>
@@ -81,6 +81,8 @@
         <a class="link" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a>
         &nbsp;|&nbsp;
         <a class="link" href="/privacy.html">Privacy Policy</a>
+        &nbsp;|&nbsp;
+        <a class="link" href="#code-signing">Code signing policy</a>
       </div>
     </div>
   </main>
@@ -100,9 +102,32 @@
       <li>In Discord, OBS, Zoom or your other app, choose <strong>CABLE Output</strong> as your microphone.</li>
     </ol>
     <p class="note">
-      VB-CABLE is donationware by VB-Audio Software. If you find it useful, please support its author on
-      <a class="link" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">vb-audio.com</a>.
+      VB-CABLE is made by VB-Audio Software: <a class="link" href="https://www.vb-cable.com" target="_blank" rel="noopener noreferrer">www.vb-cable.com</a>.
+      VB-CABLE is a donationware, all participations are welcome.
       Atomic Voice works with any virtual audio cable, and is not made by or affiliated with VB-Audio.
+    </p>
+  </section>
+
+  <section class="card" id="code-signing" aria-label="Code signing policy">
+    <h2>CODE SIGNING POLICY</h2>
+    <p>
+      Free code signing provided by <a class="link" href="https://signpath.io" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
+      certificate by <a class="link" href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
+    </p>
+    <p>
+      This applies once SignPath Foundation approves the project. Until then, releases are unsigned while awaiting approval.
+      Signed releases are built from the public source code on GitHub-hosted runners by the project's release workflow
+      (<code>.github/workflows/release.yml</code>), and every signing request is approved by hand.
+    </p>
+    <ul class="features-list">
+      <li><strong>Committers and reviewers:</strong> <a class="link" href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></li>
+      <li><strong>Approvers:</strong> <a class="link" href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></li>
+    </ul>
+    <p class="note">
+      <strong>Privacy:</strong> This program will not transfer any information to other networked systems unless specifically requested
+      by the user or the person installing or operating it. The only exception is the update check: when the app opens, and every 6 hours while it runs, it asks
+      voice.lucideeper.com whether a new version exists, sending no personal data. You can turn this off in
+      Settings &gt; General &gt; Check for updates automatically. See the <a class="link" href="/privacy.html">Privacy Policy</a>.
     </p>
   </section>
 
@@ -114,7 +139,6 @@
       <li><strong>Blueprint DSP Routing:</strong> Drag, connect, reorder, bypass, or cut wires between audio stages with zoom, pan, undo/redo, and custom presets.</li>
       <li><strong>Low-Latency Virtual Mic Routing:</strong> WASAPI Shared, Low-Latency, Exclusive (including Exclusive VB-Cable output), and native Windows ASIO with automatic device hot-plug &amp; reconnect.</li>
       <li><strong>Audiobook &amp; Booth Recording:</strong> raw and processed takes as 24-bit or 32-bit float WAV that line up sample for sample in your DAW, LUFS and ACX checks with ACX mastering, and a script reader that follows your voice word by word.</li>
-      <li><strong>Local AI Voice (RVC):</strong> only use voice models of your own voice, or voices you have permission to use. Atomic Voice ships no voice models.</li>
     </ul>
   </section>
 

@@ -317,15 +317,33 @@ pub fn saved_ns_mode(app_ron: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The user's answer to the NVIDIA profile question saved in `app.ron`
+/// (`Settings::nv_profile_consent`): None when it was never asked.
+pub fn saved_consent(app_ron: &str) -> Option<bool> {
+    let rest = app_ron[app_ron.find("nv_profile_consent:")? + "nv_profile_consent:".len()..].trim_start();
+    if rest.starts_with("Some(true)") {
+        Some(true)
+    } else if rest.starts_with("Some(false)") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Called once at startup, before the window and any GPU work exist, because the
 /// driver reads the profile only when the program first uses the GPU.
-/// With an NVIDIA noise mode saved, set the profile now. Otherwise remove it (in the
-/// background), so the GPU idles normally while RTX is not in use.
-pub fn sync_at_startup(nvidia_mode: bool) {
+/// The profile is only ever created when the user allowed it (`consent` = Some(true))
+/// and an NVIDIA noise mode is saved. Otherwise it is removed (in the background), so
+/// the GPU idles normally while RTX is not in use. Not asked yet (None) with an RTX
+/// mode saved: left as it is until the user answers the in-app question.
+pub fn sync_at_startup(nvidia_mode: bool, consent: Option<bool>) {
     if std::env::var_os("AV_NO_NV_PROFILE").is_some() {
         return;
     }
-    if nvidia_mode {
+    if nvidia_mode && consent.is_none() {
+        return;
+    }
+    if nvidia_mode && consent == Some(true) {
         if let Err(e) = ensure() {
             eprintln!("[nvprofile] could not set the NVIDIA profile: {e}");
             crate::applog::event("error", format!("Could not set the NVIDIA driver profile: {e}"));
@@ -349,6 +367,14 @@ pub fn sync_at_startup(nvidia_mode: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_saved_consent() {
+        assert_eq!(saved_consent("(ns_mode: 4, nv_profile_consent: Some(true))"), Some(true));
+        assert_eq!(saved_consent("nv_profile_consent: Some(false),"), Some(false));
+        assert_eq!(saved_consent("nv_profile_consent: None,"), None);
+        assert_eq!(saved_consent("(ns_mode: 4)"), None);
+    }
 
     #[test]
     fn reads_saved_ns_mode() {
