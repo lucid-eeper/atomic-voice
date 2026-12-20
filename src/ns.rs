@@ -90,7 +90,12 @@ pub struct Suppressor {
     /// Times the model state was thrown away because it produced NaN/inf. A single bad
     /// number left in RNNoise or DeepFilterNet's state silences them for good.
     pub resets: u64,
+    /// Frames whose input held NaN/inf or a sample beyond +-16; cleaned before the models.
+    pub bad_inputs: u64,
 }
+
+/// Largest sample value passed to the noise models (same limit as the engine's input stage).
+const INPUT_LIMIT: f32 = 16.0;
 
 impl Suppressor {
     /// Load only the active engine up front so RAM/VRAM stays minimal; other modes load lazily on switch.
@@ -121,6 +126,7 @@ impl Suppressor {
             last_vad: 0.0,
             last_guard_gain: 1.0,
             resets: 0,
+            bad_inputs: 0,
         };
         if initial_mode != NsMode::Off {
             sup.ensure_active(initial_mode, atten_lim_db, pf_beta, rtx_intensity);
@@ -216,6 +222,21 @@ impl Suppressor {
         kb_guard: f32,
         rtx_intensity: f32,
     ) -> (f32, f32) {
+        // NaN/inf must never reach the models: RNNoise's inverse FFT (easyfft) calls
+        // `unwrap_unchecked` on realfft's result, which is an error for non-finite
+        // spectra. That panics in debug builds and is undefined behaviour in release.
+        // Bad samples become silence and every sample is kept within +-16 (as in
+        // the engine's input stage), so the models only ever see sane numbers.
+        let mut clean = [0f32; FRAME];
+        let input = if input.iter().all(|x| x.is_finite() && x.abs() <= INPUT_LIMIT) {
+            input
+        } else {
+            for (c, &x) in clean.iter_mut().zip(input) {
+                *c = if x.is_finite() { x.clamp(-INPUT_LIMIT, INPUT_LIMIT) } else { 0.0 };
+            }
+            self.bad_inputs += 1;
+            &clean[..input.len().min(FRAME)]
+        };
         let r = self.process_inner(mode, input, output, atten_lim_db, pf_beta, kb_guard, rtx_intensity);
         if output.iter().all(|x| x.is_finite()) {
             return r;
@@ -440,7 +461,14 @@ mod tests {
             bad[3] = f32::NAN;
             sup.process(mode, &bad, &mut out, 100.0, 0.02, 0.0, 1.0);
             assert!(out.iter().all(|x| x.is_finite()), "{mode:?} passed NaN through");
-            assert_eq!(sup.resets, 1, "{mode:?}");
+            // The NaN is cleaned before the model sees it, so the model is never poisoned.
+            assert_eq!(sup.bad_inputs, 1, "{mode:?}");
+            assert_eq!(sup.resets, 0, "{mode:?}");
+            for v in [f32::INFINITY, f32::NEG_INFINITY, 1e30] {
+                bad[3] = v;
+                sup.process(mode, &bad, &mut out, 100.0, 0.02, 0.0, 1.0);
+                assert!(out.iter().all(|x| x.is_finite()), "{mode:?} passed {v} through");
+            }
             let mut t = 0usize;
             let mut frame = [0f32; FRAME];
             let mut finite = true;
@@ -453,7 +481,7 @@ mod tests {
                 finite &= out.iter().all(|x| x.is_finite());
             }
             assert!(finite, "{mode:?} stayed broken after the bad frame");
-            assert_eq!(sup.resets, 1, "{mode:?} kept resetting");
+            assert_eq!(sup.resets, 0, "{mode:?} had to reset");
         }
     }
 
