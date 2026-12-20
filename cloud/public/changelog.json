@@ -1,5 +1,12 @@
 [
     {
+        "version":  "v0.2.32",
+        "title":  "Steadier Mic \u0026 Hearing Safety",
+        "items":  [
+                      "Your voice no longer goes silent until you restart audio, RTX noise removal asks before adding its NVIDIA setting, the headphone monitor is capped at -1 dBFS, and a new Licences row lists every library in the app. AI Voice is paused in public builds while its legal requirements are reviewed."
+                  ]
+    },
+    {
         "version":  "v0.2.31",
         "title":  "Updates That Just Work",
         "items":  [

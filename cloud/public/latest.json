@@ -1,15 +1,15 @@
 {
-    "version":  "0.2.31",
-    "sha256":  "27ecc06a4af6acfdd116fdd85da8231f9d2699114f4b2c46aa6c86207b0a1a71",
-    "size":  59064111,
+    "version":  "0.2.32",
+    "sha256":  "726fa1bfd9dce3fa198b011a920de5730e068b59450e4527fe2a93c38419efc0",
+    "size":  59072411,
     "chunks":  [
-                   "v0.2.31-part00",
-                   "v0.2.31-part01",
-                   "v0.2.31-part02",
-                   "v0.2.31-part03"
+                   "v0.2.32-part00",
+                   "v0.2.32-part01",
+                   "v0.2.32-part02",
+                   "v0.2.32-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Updates are signed, so a fake or swapped file is refused; If the main update address is blocked, a second address is used, with security checks fully on; Slow internet no longer makes updates fail, and cut-off downloads are retried; Clear update errors with an OPEN WEBSITE button; The app tells you if an update did not finish installing; Download percentage, and update checks every 6 hours from the tray",
-    "sig":  "067f3d0d1e42f44b377a0bc4ac0e38f1bc52c7482586d3593449a220a1af1860628b18b0f5ade011b8943ffe92fcca468b34596a7f8a8062c165cfa68b1d000e",
-    "released_at":  "2026-12-19T23:32:02.7823333Z"
+    "notes":  "Your voice no longer goes silent until you restart audio, RTX noise removal asks before adding its NVIDIA setting, the headphone monitor is capped at -1 dBFS, and a new Licences row lists every library in the app. AI Voice is paused in public builds while its legal requirements are reviewed.",
+    "sig":  "9872202a3a42d131a9d9efcd80250bcff03011e91063f8bc737c6507d18ca37db57f578ec754549d5e908dc24c2cdd781b68c2b4005254529d819f4549468c01",
+    "released_at":  "2026-12-20T17:25:30.4018616Z"
 }

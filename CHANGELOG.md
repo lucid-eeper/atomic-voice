@@ -1,6 +1,6 @@
 # Atomic Voice — Changelog
 
-## Unreleased
+## v0.2.32 — Steadier Mic & Hearing Safety
 - Your voice no longer goes silent until you restart audio: a glitch from the mic is turned into a moment of silence, and noise removal and effects rebuild themselves if one goes wrong (each time is written to the troubleshooting log). STANDARD mode now ignores the leftover audio Windows marks as silence.
 - AI Voice is paused in public builds while its legal requirements are reviewed.
 - RTX noise removal now asks once before adding its NVIDIA driver setting (keeps the GPU at full speed to stop dropouts). You can change the answer in Settings > Audio.
