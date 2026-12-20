@@ -37,7 +37,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement at **[CONTACT: a private GitHub security advisory at <https://github.com/lucid-eeper/atomic-voice/security/advisories/new>, or an issue at <https://github.com/lucid-eeper/atomic-voice/issues> if it can be public. TODO (Lucid): add a contact e-mail address here.]**. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the community leader responsible for enforcement, the maintainer [@lucid-eeper](https://github.com/lucid-eeper), through a private report at <https://github.com/lucid-eeper/atomic-voice/security/advisories/new> (please say it is a Code of Conduct report), or through an issue at <https://github.com/lucid-eeper/atomic-voice/issues> if it does not need to be private. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
