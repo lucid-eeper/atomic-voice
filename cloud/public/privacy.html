@@ -16,7 +16,7 @@
   <main class="card">
     <div class="tag"><a class="link" href="/">ATOMIC VOICE</a> // PRIVACY POLICY</div>
     <h1>PRIVACY POLICY</h1>
-    <p>Last updated: 19 December 2026</p>
+    <p>Last updated: 20 December 2026</p>
     <p>
       Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC.
       There is no account and no sign-in, and the app collects no analytics.
@@ -30,6 +30,17 @@
       <li><strong>Speech recognition:</strong> the script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.</li>
       <li><strong>Your files:</strong> scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC.</li>
       <li><strong>No telemetry:</strong> no usage statistics, crash reports, device IDs or personal details are collected or sent.</li>
+      <li><strong>Mute shortcut:</strong> a normal key or key combination is registered with Windows' hotkey function. A mouse button or a modifier key on its own (such as Right Ctrl) needs a Windows keyboard or mouse hook instead. That hook only checks whether your chosen mute key or button is pressed; it never records, stores or sends any other key or click.</li>
+    </ul>
+  </section>
+
+  <section class="card" aria-label="Changes the app can make to your PC">
+    <h2>CHANGES THE APP CAN MAKE TO YOUR PC</h2>
+    <p>Besides its own files, Atomic Voice only changes these, and only in the cases listed:</p>
+    <ul class="features-list">
+      <li><strong>NVIDIA driver setting (only if you allow it):</strong> the first time you use an RTX noise mode, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Prefer maximum performance" for <code>AtomicVoice.exe</code>, to stop RTX dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and removed when you turn it off or uninstall, or at the next start after you switch to a non-RTX mode.</li>
+      <li><strong>FlexASIO settings:</strong> if you use the FlexASIO driver and change its settings in Atomic Voice, the app writes <code>%USERPROFILE%\FlexASIO.toml</code>. A file it did not write is first kept once as <code>FlexASIO.toml.bak</code>.</li>
+      <li><strong>Start with Windows:</strong> when this is on (Settings → General), the app adds a value named <code>Voice</code> under <code>HKEY_CURRENT_USER\…\CurrentVersion\Run</code>. Turning it off, or uninstalling, removes it.</li>
     </ul>
   </section>
 
@@ -54,7 +65,7 @@
       but the server you download from sees your IP address and basic request details, as with any download.
     </p>
     <ul class="features-list">
-      <li><strong>Update check</strong> when the app opens (turn it off in Settings → Check for updates automatically) and when you press CHECK FOR UPDATES: <code>voice.lucideeper.com</code> (Cloudflare). The installer is checked against a SHA-256 hash.</li>
+      <li><strong>Update check</strong> when the app opens and every 6 hours while it runs (turn it off in Settings → Check for updates automatically) and when you press CHECK FOR UPDATES: <code>voice.lucideeper.com</code> (Cloudflare), or the backup address <code>atomic-voice.quietpost-7k2.workers.dev</code> (Cloudflare) if the main one cannot be reached. The version file must carry a valid signature, and the installer must match its SHA-256 hash and size.</li>
       <li><strong>Voice Follow speech models</strong>, when you press Download: <code>github.com</code> (k2-fsa/sherpa-onnx releases), checked against a pinned SHA-256 hash.</li>
       <li><strong>PDF add-on</strong>, when you install it: <code>github.com</code> (bblanchon/pdfium-binaries).</li>
       <li><strong>OCR add-on</strong>, when you install it: <code>huggingface.co</code> (PaddlePaddle PP-OCRv5 models).</li>

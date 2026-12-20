@@ -59,6 +59,10 @@ Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_CRATES.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ONNXRUNTIME_THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
+[Registry]
+; Removes the "Start with Windows" entry (startup.rs) on uninstall. Creates nothing.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Voice"; Flags: uninsdeletevalue dontcreatekey
+
 [Icons]
 Name: "{group}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"
 Name: "{group}\Uninstall Atomic Voice"; Filename: "{uninstallexe}"
