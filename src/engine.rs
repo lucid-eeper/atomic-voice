@@ -123,6 +123,11 @@ pub struct Stats {
     pub input_recovering: AtomicBool,
     /// How often the mic was reopened on its own since START.
     pub input_recoveries: AtomicU64,
+    /// NaN/inf samples from the mic that were replaced by silence.
+    pub bad_input_samples: AtomicU64,
+    /// Times the effects chain or noise removal was rebuilt after producing NaN/inf.
+    pub dsp_resets: AtomicU64,
+    pub ns_resets: AtomicU64,
     /// Windows itself has this mic muted or at 0 %: no reconnect can fix the silence.
     pub input_os_muted: AtomicBool,
     /// Virtual mic output callbacks; the mic watch notices when they stop.
@@ -182,6 +187,9 @@ impl Default for Stats {
             input_had_signal: AtomicBool::new(false),
             input_recovering: AtomicBool::new(false),
             input_recoveries: AtomicU64::new(0),
+            bad_input_samples: AtomicU64::new(0),
+            dsp_resets: AtomicU64::new(0),
+            ns_resets: AtomicU64::new(0),
             input_os_muted: AtomicBool::new(false),
             cable_callbacks: AtomicU64::new(0),
             proc_stalled: AtomicBool::new(false),
@@ -663,6 +671,18 @@ impl InputState {
         let mut sum_sq = 0f32;
         let mut overrun = 0u64;
         let mut nonzero = false;
+        let mut bad = 0u64;
+        // A single NaN or inf from the driver would stay in every filter's memory and
+        // silence the voice until the engine restarts, so it never gets past here.
+        let mut sample_at = |f: usize, c: usize| {
+            let s = sample_at(f, c);
+            if s.is_finite() {
+                s.clamp(-16.0, 16.0)
+            } else {
+                bad += 1;
+                0.0
+            }
+        };
         for f in 0..frames {
             let mut x = 0f32;
             for c in 0..tracked_ch {
@@ -695,6 +715,9 @@ impl InputState {
                     let _ = tx.push(m);
                 }
             }
+        }
+        if bad > 0 {
+            self.stats.bad_input_samples.fetch_add(bad, Ordering::Relaxed);
         }
         peak_hold(&self.stats.input_peak, peak);
         for c in 0..tracked_ch {
@@ -761,6 +784,16 @@ impl InputHandle {
 fn open_input(spec: &InputSpec, shared: &SharedInput) -> Result<(InputHandle, String)> {
     match spec.mode {
         InputMode::Standard => {
+            // On Windows, open the mic through our own WASAPI code (it clears packets that
+            // Windows flags as silent); cpal stays as the fallback.
+            #[cfg(windows)]
+            if spec.backend == Backend::Wasapi {
+                let stop = Arc::new(AtomicBool::new(false));
+                match crate::wasapi_in::spawn(&spec.name, spec.mode, shared.clone(), stop.clone()) {
+                    Ok((thread, desc)) => return Ok((InputHandle::Wasapi { thread, stop }, desc)),
+                    Err(e) => crate::applog::once("audio", format!("Standard mic path failed ({e:#}); trying the fallback path")),
+                }
+            }
             let host = devices::host(spec.backend)?;
             let dev = devices::find(&host, &spec.name, true)?;
             let sup = devices::pick_config(&dev, true)?;
@@ -863,6 +896,11 @@ fn input_watch(
     let mut proc_window = (Instant::now(), stats.proc_overruns.load(Ordering::Relaxed));
     let mut proc_strikes = 0u32;
     let mut proc_worst_us = 0u64;
+    let mut bad_seen = (
+        stats.bad_input_samples.load(Ordering::Relaxed),
+        stats.dsp_resets.load(Ordering::Relaxed),
+        stats.ns_resets.load(Ordering::Relaxed),
+    );
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(100));
@@ -870,6 +908,24 @@ fn input_watch(
             break;
         }
         let now = Instant::now();
+        let bad_now = (
+            stats.bad_input_samples.load(Ordering::Relaxed),
+            stats.dsp_resets.load(Ordering::Relaxed),
+            stats.ns_resets.load(Ordering::Relaxed),
+        );
+        if bad_now.0 > bad_seen.0 {
+            watch_log(format!(
+                "mic sent {} invalid samples (NaN/inf); replaced with silence so the voice keeps going",
+                bad_now.0 - bad_seen.0
+            ));
+        }
+        if bad_now.1 > bad_seen.1 {
+            watch_log("an effect produced invalid numbers; effects restarted so the voice keeps going");
+        }
+        if bad_now.2 > bad_seen.2 {
+            watch_log("noise removal produced invalid numbers; it was restarted so the voice keeps going");
+        }
+        bad_seen = bad_now;
         let de = crate::audio_watch::device_epoch();
         let devices_changed = de != dev_epoch;
         dev_epoch = de;
@@ -1298,6 +1354,7 @@ fn processing_thread(
     let mut pcm_i = 0usize;
     let mut meter_tap = crate::meters::MeterTap::new();
     let mut last_frame_done: Option<Instant> = None;
+    let mut ns_resets_seen = 0u64;
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -1434,6 +1491,18 @@ fn processing_thread(
                         }
                     }
                 }
+            }
+            if ns.resets != ns_resets_seen {
+                ns_resets_seen = ns.resets;
+                stats.ns_resets.fetch_add(1, Ordering::Relaxed);
+            }
+            if !frame_out[..n].iter().all(|x| x.is_finite()) {
+                // Some effect's memory holds NaN/inf: it would stay silent for good.
+                // Start the effects over (cheap) and send silence for this frame.
+                frame_out[..n].fill(0.0);
+                tone = ToneChain::new(sr, true);
+                tone.update(p);
+                stats.dsp_resets.fetch_add(1, Ordering::Relaxed);
             }
             for s in frame_out[..n].iter_mut() {
                 let cg = conn_gain.next();
@@ -1684,6 +1753,24 @@ mod tests {
 
     /// Noise removal that falls behind (the mic ring overflowing) is reported after two 3 s
     /// windows, and a healthy one is not.
+    /// A NaN or inf from the driver must never reach the effects: it would stay in their
+    /// memory and silence the voice until the engine restarts.
+    #[test]
+    fn invalid_mic_samples_are_replaced_with_silence() {
+        let stats = Arc::new(Stats::default());
+        let (shared, _rec, mut rx) = test_input_state(stats.clone());
+        let input = [0.1f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30, -0.2];
+        shared.lock().unwrap().process_block(input.len(), 1, |f, _| input[f]);
+        let mut got = Vec::new();
+        while let Ok(v) = rx.pop() {
+            got.push(v);
+        }
+        assert_eq!(got.len(), input.len());
+        assert!(got.iter().all(|v| v.is_finite() && v.abs() <= 16.0), "{got:?}");
+        assert_eq!(got[1], 0.0);
+        assert_eq!(stats.bad_input_samples.load(Ordering::Relaxed), 3);
+    }
+
     #[test]
     fn watch_reports_stalled_noise_removal() {
         let stats = Arc::new(Stats::default());

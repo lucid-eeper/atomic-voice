@@ -87,6 +87,9 @@ pub struct Suppressor {
     speech_streak: u32,
     last_vad: f32,
     last_guard_gain: f32,
+    /// Times the model state was thrown away because it produced NaN/inf. A single bad
+    /// number left in RNNoise or DeepFilterNet's state silences them for good.
+    pub resets: u64,
 }
 
 impl Suppressor {
@@ -117,6 +120,7 @@ impl Suppressor {
             speech_streak: 0,
             last_vad: 0.0,
             last_guard_gain: 1.0,
+            resets: 0,
         };
         if initial_mode != NsMode::Off {
             sup.ensure_active(initial_mode, atten_lim_db, pf_beta, rtx_intensity);
@@ -203,6 +207,31 @@ impl Suppressor {
     /// Process exactly one 480-sample frame. `Off` copies the input.
     /// Returns `(voice_prob, guard_gain)` for live VAD/keyboard-shield telemetry.
     pub fn process(
+        &mut self,
+        mode: NsMode,
+        input: &[f32],
+        output: &mut [f32],
+        atten_lim_db: f32,
+        pf_beta: f32,
+        kb_guard: f32,
+        rtx_intensity: f32,
+    ) -> (f32, f32) {
+        let r = self.process_inner(mode, input, output, atten_lim_db, pf_beta, kb_guard, rtx_intensity);
+        if output.iter().all(|x| x.is_finite()) {
+            return r;
+        }
+        // The model's state is poisoned: drop it so it is rebuilt from scratch on the next
+        // frame, and send silence for this one frame instead of NaN.
+        output.fill(0.0);
+        self.active = ActiveModel::None;
+        self.rnnoise = None;
+        self.guard_gain = 1.0;
+        self.resets += 1;
+        (0.0, 1.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_inner(
         &mut self,
         mode: NsMode,
         input: &[f32],
@@ -397,5 +426,99 @@ mod tests {
         let atten_db = 20.0 * (in_rms / out_rms.max(1e-9)).log10();
         assert!(g < 0.15, "expected keyboard shield to stay closed, got gain {g}");
         assert!(atten_db > 20.0, "expected >20 dB attenuation of keyboard click, got {atten_db:.1} dB");
+    }
+
+    /// After a frame containing NaN, noise removal must come back on its own instead of
+    /// staying silent until the engine restarts.
+    #[test]
+    fn noise_removal_recovers_from_invalid_numbers() {
+        let voice = |i: usize| 0.2 * ((i as f32 * 0.031).sin() + 0.5 * (i as f32 * 0.173).sin());
+        for mode in [NsMode::Light, NsMode::Fast] {
+            let mut sup = Suppressor::new(true, mode, 100.0, 0.02, 1.0).unwrap();
+            let mut out = [0f32; FRAME];
+            let mut bad = [0.1f32; FRAME];
+            bad[3] = f32::NAN;
+            sup.process(mode, &bad, &mut out, 100.0, 0.02, 0.0, 1.0);
+            assert!(out.iter().all(|x| x.is_finite()), "{mode:?} passed NaN through");
+            assert_eq!(sup.resets, 1, "{mode:?}");
+            let mut t = 0usize;
+            let mut frame = [0f32; FRAME];
+            let mut finite = true;
+            for _ in 0..50 {
+                for f in frame.iter_mut() {
+                    *f = voice(t);
+                    t += 1;
+                }
+                sup.process(mode, &frame, &mut out, 100.0, 0.02, 0.0, 1.0);
+                finite &= out.iter().all(|x| x.is_finite());
+            }
+            assert!(finite, "{mode:?} stayed broken after the bad frame");
+            assert_eq!(sup.resets, 1, "{mode:?} kept resetting");
+        }
+    }
+
+    /// Feeds each noise mode edge-case input, then voice, and reports modes whose
+    /// output is not finite or stays silent afterwards.
+    #[test]
+    #[ignore]
+    fn report_ns_stuck_after_bad_input() {
+        // AV_SPEECH_WAV: 48 kHz mono speech (falls back to a tone mix the models may treat as noise).
+        let speech: Vec<f32> = std::env::var("AV_SPEECH_WAV")
+            .ok()
+            .and_then(|p| hound::WavReader::open(p).ok())
+            .map(|r| r.into_samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect())
+            .unwrap_or_default();
+        let voice = |i: usize| {
+            if speech.is_empty() {
+                0.2 * ((i as f32 * 0.031).sin() + 0.5 * (i as f32 * 0.173).sin()) * (1.0 + (i as f32 * 0.0007).sin()) * 0.5
+            } else {
+                speech[i % speech.len()]
+            }
+        };
+        let cases: Vec<(&str, Vec<f32>)> = vec![
+            ("nothing (baseline)", vec![]),
+            ("one NaN", { let mut v = vec![0.1f32; FRAME]; v[7] = f32::NAN; v }),
+            ("one inf", { let mut v = vec![0.1f32; FRAME]; v[7] = f32::INFINITY; v }),
+            ("huge 1e30", vec![1e30; FRAME]),
+            ("loud 50.0", (0..FRAME * 10).map(|i| if i % 40 < 20 { 50.0 } else { -50.0 }).collect()),
+            ("30 s exact zeros", vec![0.0; 48_000 * 30]),
+            ("denormals", vec![1e-40; 48_000]),
+            ("full-scale DC", vec![1.0; 48_000]),
+        ];
+        let mut modes = vec![NsMode::Light, NsMode::Fast, NsMode::Best];
+        #[cfg(windows)]
+        if crate::nvafx::NvDenoiser::is_available() {
+            modes.push(NsMode::NvidiaRtx);
+        }
+        for mode in modes {
+            for (name, bad) in &cases {
+                let mut sup = Suppressor::new(true, mode, 100.0, 0.02, 1.0).unwrap();
+                let mut out = [0f32; FRAME];
+                let mut t = 0usize;
+                let mut frame = [0f32; FRAME];
+                for _ in 0..100 {
+                    for f in frame.iter_mut() { *f = voice(t); t += 1; }
+                    sup.process(mode, &frame, &mut out, 100.0, 0.02, 0.0, 1.0);
+                }
+                for c in bad.chunks(FRAME) {
+                    frame[..c.len()].copy_from_slice(c);
+                    frame[c.len()..].fill(0.0);
+                    sup.process(mode, &frame, &mut out, 100.0, 0.02, 0.0, 1.0);
+                }
+                let (mut sum, mut finite) = (0f64, true);
+                t = 0;
+                for k in 0..300 {
+                    for f in frame.iter_mut() { *f = voice(t); t += 1; }
+                    sup.process(mode, &frame, &mut out, 100.0, 0.02, 0.0, 1.0);
+                    if k >= 200 {
+                        finite &= out.iter().all(|x| x.is_finite());
+                        sum += out.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>();
+                    }
+                }
+                let rms = (sum / (100.0 * FRAME as f64)).sqrt();
+                let bad_out = !finite || rms < 1e-4;
+                println!("{mode:?} after {name}: finite {finite}, rms {rms:.2e}{}", if bad_out { "  <-- STUCK" } else { "" });
+            }
+        }
     }
 }

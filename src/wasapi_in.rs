@@ -1,6 +1,9 @@
-//! Windows-only mic capture that talks to WASAPI directly, for lower delay than the
-//! standard shared path:
+//! Windows-only mic capture that talks to WASAPI directly:
 //!
+//! - `Standard`: ordinary shared mode at Windows' default period, with Windows
+//!   converting the mic's own rate to 48 kHz. Used instead of cpal because cpal hands
+//!   over packets Windows marks "silent" without clearing them, so whatever happens to
+//!   be in that buffer reaches the effects (the `wasapi` crate zeroes them).
 //! - `LowLatency`: shared mode with the smallest engine period Windows allows
 //!   (IAudioClient3). Other apps can still use the mic.
 //! - `Exclusive`: the app owns the mic and the driver's smallest period is used.
@@ -253,7 +256,21 @@ fn open(name: &str, mode: InputMode) -> Result<Opened> {
             );
             fmt_used = f;
         }
-        InputMode::Standard | InputMode::Asio => bail!("this mode uses the normal audio path"),
+        InputMode::Standard => {
+            let want = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE as usize, channels, None);
+            client
+                .initialize_client(
+                    &want,
+                    Direction::Capture,
+                    StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 0 },
+                    None,
+                )
+                .map_err(e)?;
+            let period_ms = client.get_device_period().map(|(def, _)| def as f32 / 10_000.0).unwrap_or(10.0);
+            desc = format!("standard shared, {} Hz -> 48000 Hz, period {period_ms:.1} ms", mix.get_samplespersec());
+            fmt_used = want;
+        }
+        InputMode::Asio => bail!("ASIO opens its own driver"),
     }
 
     let fmt = Fmt::of(&fmt_used)?;

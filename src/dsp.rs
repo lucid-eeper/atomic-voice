@@ -1260,6 +1260,56 @@ impl SpectrumAnalyzer {
 mod tests {
     use super::*;
 
+    /// Runs `bad` through every stage, then a normal voice-like signal, and reports the
+    /// stages whose output is not finite or stays silent afterwards.
+    fn stages_stuck_after(bad: &[f32]) -> Vec<String> {
+        let p = Params::default();
+        let mut stuck = Vec::new();
+        for k in 1..=17u32 {
+            let Some(stage) = StageKind::from_u32(k) else { continue };
+            let mut t = ToneChain::new(48_000.0, true);
+            t.update(&p);
+            let mut fx = p.read_fx2();
+            fx.lev_on = true; fx.pop_on = true; fx.br_on = true; fx.warm_on = true;
+            fx.sp_on = true; fx.clk_on = true; fx.deq_on = true; fx.pt_on = true;
+            t.ext.configure(&fx);
+            let voice = |i: usize| 0.2 * ((i as f32 * 0.031).sin() + 0.5 * (i as f32 * 0.173).sin()) * (1.0 + (i as f32 * 0.0007).sin()) * 0.5;
+            for i in 0..48_000 { t.process_stage(stage, voice(i)); }
+            for &b in bad { t.process_stage(stage, b); }
+            let mut sum = 0.0f64;
+            let mut finite = true;
+            for i in 0..96_000 {
+                let y = t.process_stage(stage, voice(i));
+                if i >= 48_000 {
+                    finite &= y.is_finite();
+                    sum += (y as f64) * (y as f64);
+                }
+            }
+            let rms = (sum / 48_000.0).sqrt();
+            if !finite || rms < 1e-4 {
+                stuck.push(format!("{stage:?} (finite {finite}, rms {rms:.2e})"));
+            }
+        }
+        stuck
+    }
+
+    #[test]
+    #[ignore]
+    fn report_stages_stuck_after_bad_input() {
+        let cases: Vec<(&str, Vec<f32>)> = vec![
+            ("one NaN", vec![f32::NAN]),
+            ("one inf", vec![f32::INFINITY]),
+            ("huge 1e30", vec![1e30; 10]),
+            ("loud 50.0 burst", (0..4800).map(|i| if i % 40 < 20 { 50.0 } else { -50.0 }).collect()),
+            ("10 s exact zeros", vec![0.0; 480_000]),
+            ("denormals", vec![1e-40; 48_000]),
+            ("full-scale DC", vec![1.0; 48_000]),
+        ];
+        for (name, bad) in cases {
+            println!("{name}: {:?}", stages_stuck_after(&bad));
+        }
+    }
+
     #[test]
     fn limiter_never_exceeds_ceiling() {
         let p = Params::default();
