@@ -1125,6 +1125,13 @@ impl VoiceApp {
                                 self.refresh_devices();
                             }
                         }
+                        // Credit asked for by VB-Audio's licensing page.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(RichText::new("We recommend VB-CABLE by VB-Audio: ").monospace().size(11.0).color(pal.muted));
+                            ui.hyperlink_to(RichText::new("www.vb-cable.com").monospace().size(11.0).color(pal.ink).underline(), "https://www.vb-cable.com");
+                            ui.label(RichText::new(". VB-CABLE is a donationware, all participations are welcome.").monospace().size(11.0).color(pal.muted));
+                        });
                     }
                     3 => {
                         ui.label(RichText::new("4. TEST IT").monospace().strong().size(13.0).color(pal.ink));

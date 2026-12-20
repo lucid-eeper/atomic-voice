@@ -121,7 +121,7 @@ The full list of Rust crates in the app, with each crate's license text, is in `
 
 ## Optional External Software (Not Bundled)
 
-- **VB-Cable** — VB-Audio Software (donationware; installed separately by the user).
+- **VB-Cable** — VB-Audio Software, <https://www.vb-cable.com> (installed separately by the user; not bundled). VB-CABLE is a donationware, all participations are welcome.
 - **NVIDIA Audio Effects SDK (`NVAudioEffects.dll`)** — NVIDIA Corporation (proprietary; detected and loaded only if installed separately by the user).
 - **FlexASIO** — Copyright (c) Etienne Dechamps (`MIT`), installed separately by the user. Atomic Voice only reads and writes its settings file `%USERPROFILE%\FlexASIO.toml`. — <https://github.com/dechamps/FlexASIO>
 - **ASIO drivers** — Atomic Voice talks to ASIO drivers you have installed through its own code (`src/asio_in.rs`). It contains no Steinberg SDK code, and the Steinberg ASIO SDK is not in this repository or in the installer. Released builds do not use it. Only an optional developer build with `--features asio` (cpal's ASIO backend) needs the SDK, which you obtain from Steinberg under Steinberg's license.

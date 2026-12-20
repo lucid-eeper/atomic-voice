@@ -19,7 +19,7 @@ Low-latency Windows microphone processor with a Blueprint-style signal router, N
 
 ## Before You Start
 
-1. Install **VB-Cable** (<https://vb-audio.com/Cable/>) as administrator, then restart Windows.
+1. Install **VB-Cable** (<https://www.vb-cable.com>) as administrator, then restart Windows. VB-CABLE is a donationware, all participations are welcome.
 2. In Windows Sound settings, set your mic and both `CABLE` devices to **48000 Hz** (Properties → Advanced).
 3. In Discord / OBS, choose **CABLE Output** as your microphone and disable Discord's built-in noise suppression, echo cancellation, and automatic gain.
 4. *(Optional, RTX GPUs)* Install the free **NVIDIA Audio Effects SDK** to unlock `RTX` and `RTX+ECHO` modes.
@@ -41,7 +41,7 @@ cargo build --release --features asio
 
 - Atomic Voice: `MIT OR Apache-2.0` (see [LICENSE](LICENSE) and [LICENSE-APACHE](LICENSE-APACHE))
 - Third-party libraries & embedded models: see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
-- VB-Cable: VB-Audio Software (donationware)
+- VB-Cable: VB-Audio Software, <https://www.vb-cable.com>. VB-CABLE is a donationware, all participations are welcome.
 - ASIO is a registered trademark of Steinberg Media Technologies GmbH. NVIDIA and RTX are trademarks of NVIDIA Corporation. ACX is a trademark of Amazon.com, Inc. or its affiliates.
 
 ## Disclaimer & Responsible Use
