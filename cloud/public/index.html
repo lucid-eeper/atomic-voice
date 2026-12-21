@@ -3,20 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Atomic Voice — Free Low-Latency Windows Mic Processor &amp; Noise Suppression</title>
-  <meta name="description" content="Free, open-source low-latency Windows microphone processor with NVIDIA RTX &amp; DeepFilterNet3 noise suppression, 12-band parametric EQ, Blueprint DSP routing, and Studio audiobook recorder." />
-  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat" />
+  <title>Atomic Voice: free mic processor for Windows with AI noise removal</title>
+  <meta name="description" content="Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers." />
+  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, audiobook recorder, ACX" />
   <meta name="robots" content="index, follow" />
-  <meta name="theme-color" content="#ff3b00" />
+  <meta name="theme-color" content="#0b0c0e" />
   <link rel="canonical" href="https://voice.lucideeper.com/" />
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64" />
   <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/site.webmanifest" />
+  <link rel="preload" href="/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
 
-  <meta property="og:title" content="Atomic Voice — Low-Latency Windows Mic Processor" />
-  <meta property="og:description" content="Free open-source mic DSP for Discord, OBS &amp; recording: NVIDIA RTX &amp; DeepFilterNet3 noise suppression, 12-band EQ, Blueprint routing, and Studio audiobook recorder." />
+  <meta property="og:title" content="Atomic Voice: free mic processor for Windows" />
+  <meta property="og:description" content="Clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers. Free and open source." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://voice.lucideeper.com/" />
   <meta property="og:site_name" content="Atomic Voice" />
@@ -26,9 +27,9 @@
   <meta property="og:image:alt" content="Atomic Voice: low-latency Windows mic processor" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Atomic Voice — Low-Latency Windows Mic Processor" />
+  <meta name="twitter:title" content="Atomic Voice: free mic processor for Windows" />
   <meta name="twitter:image" content="https://voice.lucideeper.com/og-image.png" />
-  <meta name="twitter:description" content="Free open-source Windows mic processor with NVIDIA RTX &amp; DeepFilterNet3 noise suppression, 12-band EQ, and Blueprint DSP routing." />
+  <meta name="twitter:description" content="Clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers." />
 
   <script type="application/ld+json">
   {
@@ -38,9 +39,10 @@
     "operatingSystem": "Windows 10, Windows 11",
     "applicationCategory": "MultimediaApplication",
     "image": "https://voice.lucideeper.com/icon-512.png",
+    "screenshot": "https://voice.lucideeper.com/shots/eq-realistic.jpg",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://voice.lucideeper.com/",
-    "description": "Free, open-source low-latency Windows microphone processor with NVIDIA RTX and DeepFilterNet3 noise suppression, 12-band parametric EQ, Blueprint signal routing, and Studio audiobook recording.",
+    "description": "Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -58,99 +60,236 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css" />
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-21" />
+  <script src="/app.js?v=2026-12-21" defer></script>
 </head>
 <body>
-  <main class="card">
-    <div class="tag">WINDOWS 10 / 11 (x64) // FREE &amp; OPEN SOURCE</div>
-    <h1>ATOMIC VOICE <span class="beta" title="Atomic Voice is in beta: new features are still arriving and some may change.">BETA</span></h1>
-    <p>
-      Low-latency mic processor for ASIO &amp; USB mics: NVIDIA RTX &amp; DeepFilterNet3 noise suppression,
-      12-band parametric EQ, Blueprint signal routing, and Studio audiobook/singing recorder.
-    </p>
-    <div class="btn-paused">PUBLIC DOWNLOAD PAUSED // AWAITING CODE SIGNING</div>
-    <div class="meta" id="meta">Loading latest release info...</div>
-    <div class="meta">
-      <div>Have an NVIDIA RTX GPU? Install the free
-        <a class="link" href="https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-sdk/resources/" target="_blank" rel="noopener noreferrer">NVIDIA Audio Effects SDK</a>
-        to unlock <strong>RTX</strong> &amp; <strong>RTX+ECHO</strong> noise suppression.
-      </div>
-      <div>
-        Open source (MIT / Apache-2.0):
-        <a class="link" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a>
-        &nbsp;|&nbsp;
-        <a class="link" href="/privacy.html">Privacy Policy</a>
-        &nbsp;|&nbsp;
-        <a class="link" href="#code-signing">Code signing policy</a>
-      </div>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap nav-row">
+      <a class="brand" href="/" aria-label="Atomic Voice home">
+        <img src="/favicon.svg" alt="" width="22" height="22" />
+        <span>Atomic Voice</span>
+        <span class="beta" title="Atomic Voice is in beta: new features are still arriving and some may change.">BETA</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav-links">
+          <li><a href="/#features">Features</a></li>
+          <li><a href="/#setup">Setup</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </nav>
     </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="hero-stage">
+        <div class="wrap hero-text">
+          <h1 id="hero-title">A cleaner voice in every call, stream and recording on Windows.</h1>
+          <p class="lede">
+            Atomic Voice is a free, open-source mic app. It removes background noise as you speak,
+            shapes your sound with EQ and voice effects, and records audiobooks and voiceovers.
+          </p>
+          <ul class="facts" aria-label="At a glance">
+            <li>Free and open source</li>
+            <li>Windows 10 and 11, 64-bit</li>
+            <li>Noise removal in 20 ms</li>
+          </ul>
+          <div class="actions">
+            <span class="status" role="status">
+              <span class="dot" aria-hidden="true"></span>
+              Public download paused while we wait for code signing
+            </span>
+            <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
+          </div>
+          <div class="release" id="meta">Loading the latest release…</div>
+        </div>
+        <div class="hero-shot-wrap">
+          <figure class="shot shot-hero">
+            <img src="/shots/eq-realistic.jpg" width="1600" height="1000"
+                 alt="Atomic Voice on the Chain tab: input, noise removal, gate, EQ, de-esser, compressor, limiter and output linked in two tidy rows, with the 12-band EQ curve open below" />
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="story" id="features" aria-label="Features">
+      <div class="story-stage">
+        <div class="wrap story-grid">
+          <nav class="story-index" aria-label="Features">
+            <a href="#step-noise" data-go="0">Noise removal</a>
+            <a href="#step-chain" data-go="1">Chain</a>
+            <a href="#step-book" data-go="2">Audiobook</a>
+            <a href="#step-booth" data-go="3">Booth</a>
+          </nav>
+
+          <article class="step" id="step-noise" aria-labelledby="f-noise">
+            <div class="copy">
+              <h2 id="f-noise">Noise removal that keeps your voice natural</h2>
+              <p>
+                Pick how hard it works. Fast removes fans, traffic and room hum in 20 ms; Best goes further in loud rooms;
+                Keyboard Shield hides key clicks while you talk.
+              </p>
+              <ul class="list">
+                <li><strong>DeepFilterNet3</strong> Fast and Best, built in</li>
+                <li><strong>RNNoise</strong> Light for older PCs</li>
+                <li><strong>NVIDIA RTX</strong>, RTX + Echo and De-Echo on RTX graphics cards, in 10 ms</li>
+              </ul>
+              <p class="aside">
+                Have an NVIDIA RTX card? Install the free
+                <a href="https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-sdk/resources/" target="_blank" rel="noopener noreferrer">NVIDIA Audio Effects SDK</a>
+                to turn on the RTX modes.
+              </p>
+            </div>
+            <figure class="shot">
+              <img src="/shots/chain-realistic.jpg" width="1600" height="1000" loading="lazy"
+                   alt="The Chain tab with the noise removal block selected, and its panel below: the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-chain" aria-labelledby="f-chain">
+            <div class="copy">
+              <h2 id="f-chain">Your sound, built one block at a time</h2>
+              <p>
+                Every step your voice goes through is a block on the Chain tab. Drag blocks to reorder them,
+                switch one off to compare, and save the result as a preset.
+              </p>
+              <ul class="list">
+                <li><strong>12-band EQ</strong> with low and high cut, and a live view of your voice</li>
+                <li><strong>Gate, de-esser, compressor and limiter</strong></li>
+                <li><strong>8 voice effects:</strong> auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction</li>
+                <li><strong>Low delay:</strong> WASAPI shared, low-latency and exclusive modes, or ASIO, with automatic reconnect when a mic is unplugged</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/comp-realistic.jpg" width="1600" height="1000" loading="lazy"
+                   alt="The Chain tab: eight processing blocks wired in two tidy rows, a recorder block branching off after the limiter, and the compressor's curve and settings open below" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-book" aria-labelledby="f-book">
+            <div class="copy">
+              <h2 id="f-book">An audiobook studio that follows your voice</h2>
+              <p>
+                Open your script and start reading. The page follows along word by word, every sentence gets its own take,
+                and a retake is one key away.
+              </p>
+              <ul class="list">
+                <li><strong>Raw and processed takes</strong> as 24-bit or 32-bit float WAV, lined up sample for sample in your editor</li>
+                <li><strong>LUFS and ACX checks</strong> with one-click ACX mastering</li>
+                <li><strong>Chapters</strong> found for you in text and PDF scripts</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/audiobook-realistic.jpg" width="1600" height="1000" loading="lazy"
+                   alt="The Audiobook tab: a chapter list, the script with the current word highlighted, and a recording panel with waveform, loudness meters and LUFS readings" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-booth" aria-labelledby="f-booth">
+            <div class="copy">
+              <h2 id="f-booth">A vocal booth for singing and voiceover</h2>
+              <p>
+                A big waveform, a frequency view and live meters, so you can see a clipped note or a boomy room
+                before you hear it in the mix.
+              </p>
+              <ul class="list">
+                <li><strong>Singing setup</strong> in one click, with a lyrics pad beside the waveform</li>
+                <li><strong>Loudness, true peak and gain reduction</strong> while you record</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/booth-realistic.jpg" width="1600" height="1000" loading="lazy"
+                   alt="The Booth tab: a large waveform of a vocal take, a frequency analyser below it, and input and output meters on the right" />
+            </figure>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="setup" id="setup" aria-labelledby="setup-title">
+      <div class="setup-stage">
+        <div class="wrap split">
+          <div class="copy">
+            <h2 id="setup-title">Use your new voice in Discord, OBS and Zoom</h2>
+            <p>
+              Atomic Voice sends your cleaned-up voice into a virtual audio cable, and your other apps pick it up as a microphone.
+              We recommend <strong>VB-CABLE</strong>, a free virtual audio cable made by VB-Audio Software. Atomic Voice does not include it:
+              download it from VB-Audio's own website. You only need it for live calls and streaming; recording inside Atomic Voice works without it.
+            </p>
+            <p class="aside">
+              VB-CABLE is made by VB-Audio Software: <a href="https://www.vb-cable.com" target="_blank" rel="noopener noreferrer">www.vb-cable.com</a>.
+              VB-CABLE is a donationware, all participations are welcome.
+              Atomic Voice works with any virtual audio cable, and is not made by or affiliated with VB-Audio.
+            </p>
+          </div>
+          <ol class="steps">
+            <li>Download VB-CABLE for Windows from the official page:
+              <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">vb-audio.com/Cable</a>.</li>
+            <li>Extract the zip, right-click <strong>VBCABLE_Setup_x64.exe</strong>, choose <strong>Run as administrator</strong>, click <strong>Install Driver</strong>, then restart your PC.</li>
+            <li>In Atomic Voice, open the <strong>OUTPUT</strong> block and check that <strong>SEND TO</strong> is set to <strong>CABLE Input</strong>. Atomic Voice usually picks it for you.</li>
+            <li>In Discord, OBS, Zoom or your other app, choose <strong>CABLE Output</strong> as your microphone.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="policy" id="code-signing" aria-labelledby="sign-title">
+      <div class="wrap split">
+        <div class="copy">
+          <h2 id="sign-title">Code signing policy</h2>
+          <p>
+            Free code signing provided by <a href="https://signpath.io" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
+            certificate by <a href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
+          </p>
+          <p>
+            This applies once SignPath Foundation approves the project. Until then, releases are unsigned while awaiting approval.
+            Signed releases are built from the public source code on GitHub-hosted runners by the project's release workflow
+            (<code>.github/workflows/release.yml</code>), and every signing request is approved by hand.
+          </p>
+          <dl class="roles">
+            <div><dt>Committers and reviewers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
+            <div><dt>Approvers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
+          </dl>
+        </div>
+        <div class="copy">
+          <h3>Privacy</h3>
+          <p>
+            This program will not transfer any information to other networked systems unless specifically requested
+            by the user or the person installing or operating it. The only exception is the update check: when the app opens, and every 6 hours while it runs, it asks
+            voice.lucideeper.com whether a new version exists, sending no personal data. You can turn this off in
+            Settings &gt; General &gt; Check for updates automatically. See the <a href="/privacy.html">Privacy Policy</a>.
+          </p>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <section class="card" aria-label="Before you start: VB-CABLE">
-    <h2>BEFORE YOU START // INSTALL VB-CABLE</h2>
-    <p>
-      To use your cleaned-up voice in Discord, OBS, Zoom or any other app, Atomic Voice sends it into a virtual audio cable.
-      We recommend <strong>VB-CABLE</strong>, a free virtual audio cable made by VB-Audio Software. Atomic Voice does not include it:
-      download it from VB-Audio's own website. You only need it for live calls and streaming; recording inside Atomic Voice works without it.
-    </p>
-    <ol class="features-list">
-      <li>Download VB-CABLE for Windows from the official page:
-        <a class="link" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">vb-audio.com/Cable</a>.</li>
-      <li>Extract the zip, right-click <strong>VBCABLE_Setup_x64.exe</strong>, choose <strong>Run as administrator</strong>, click <strong>Install Driver</strong>, then restart your PC.</li>
-      <li>In Atomic Voice, open the <strong>OUTPUT</strong> node and check that <strong>SEND TO</strong> is set to <strong>CABLE Input</strong>. Atomic Voice usually picks it for you.</li>
-      <li>In Discord, OBS, Zoom or your other app, choose <strong>CABLE Output</strong> as your microphone.</li>
-    </ol>
-    <p class="note">
-      VB-CABLE is made by VB-Audio Software: <a class="link" href="https://www.vb-cable.com" target="_blank" rel="noopener noreferrer">www.vb-cable.com</a>.
-      VB-CABLE is a donationware, all participations are welcome.
-      Atomic Voice works with any virtual audio cable, and is not made by or affiliated with VB-Audio.
-    </p>
-  </section>
-
-  <section class="card" id="code-signing" aria-label="Code signing policy">
-    <h2>CODE SIGNING POLICY</h2>
-    <p>
-      Free code signing provided by <a class="link" href="https://signpath.io" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
-      certificate by <a class="link" href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
-    </p>
-    <p>
-      This applies once SignPath Foundation approves the project. Until then, releases are unsigned while awaiting approval.
-      Signed releases are built from the public source code on GitHub-hosted runners by the project's release workflow
-      (<code>.github/workflows/release.yml</code>), and every signing request is approved by hand.
-    </p>
-    <ul class="features-list">
-      <li><strong>Committers and reviewers:</strong> <a class="link" href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></li>
-      <li><strong>Approvers:</strong> <a class="link" href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></li>
-    </ul>
-    <p class="note">
-      <strong>Privacy:</strong> This program will not transfer any information to other networked systems unless specifically requested
-      by the user or the person installing or operating it. The only exception is the update check: when the app opens, and every 6 hours while it runs, it asks
-      voice.lucideeper.com whether a new version exists, sending no personal data. You can turn this off in
-      Settings &gt; General &gt; Check for updates automatically. See the <a class="link" href="/privacy.html">Privacy Policy</a>.
-    </p>
-  </section>
-
-  <section class="card" aria-label="Features">
-    <h2>KEY FEATURES</h2>
-    <ul class="features-list">
-      <li><strong>Real-Time Noise Suppression:</strong> Embedded DeepFilterNet3 (Fast / Best), RNNoise (Light), neural Keyboard Shield, and native NVIDIA RTX / De-Echo support.</li>
-      <li><strong>12-Band Parametric EQ &amp; Dynamics:</strong> Live pre/post-EQ spectrogram, integrated HPF/LPF, band soloing, Noise Gate, De-Esser, Compressor, Limiter, and live Frequency Activity Strip.</li>
-      <li><strong>Blueprint DSP Routing:</strong> Drag, connect, reorder, bypass, or cut wires between audio stages with zoom, pan, undo/redo, and custom presets.</li>
-      <li><strong>Low-Latency Virtual Mic Routing:</strong> WASAPI Shared, Low-Latency, Exclusive (including Exclusive VB-Cable output), and native Windows ASIO with automatic device hot-plug &amp; reconnect.</li>
-      <li><strong>Audiobook &amp; Booth Recording:</strong> raw and processed takes as 24-bit or 32-bit float WAV that line up sample for sample in your DAW, LUFS and ACX checks with ACX mastering, and a script reader that follows your voice word by word.</li>
-    </ul>
-  </section>
-
-  <section class="card" aria-label="Changelog">
-    <h2>CHANGELOG</h2>
-    <div class="changelog-list" id="changelog">Loading changelog...</div>
-  </section>
-  <footer class="meta legal">
-    Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by
-    NVIDIA, Steinberg, VB-Audio, Discord, OBS Project, Amazon (ACX), Focusrite or Shure.
-    NVIDIA and RTX are trademarks of NVIDIA Corporation. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
-    ACX is a trademark of Amazon.com, Inc. or its affiliates. VB-CABLE and VB-Audio are trademarks of VB-Audio Software. Other names are trademarks of their respective owners.
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer-row">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="18" height="18" />
+          <span>Atomic Voice</span>
+        </a>
+        <ul class="footer-links">
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="/privacy.html">Privacy Policy</a></li>
+          <li><a href="/#code-signing">Code signing policy</a></li>
+        </ul>
+      </div>
+      <p class="legal">
+        Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by
+        NVIDIA, Steinberg, VB-Audio, Discord, OBS Project, Amazon (ACX), Focusrite or Shure.
+        NVIDIA and RTX are trademarks of NVIDIA Corporation. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+        ACX is a trademark of Amazon.com, Inc. or its affiliates. VB-CABLE and VB-Audio are trademarks of VB-Audio Software. Other names are trademarks of their respective owners.
+        Set in IBM Plex (SIL Open Font License).
+      </p>
+    </div>
   </footer>
 </body>
 </html>

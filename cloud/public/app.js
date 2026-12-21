@@ -1,98 +1,167 @@
 (function () {
-  function makeStrong(label) {
-    const s = document.createElement('strong');
-    s.textContent = label;
-    return s;
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
   }
 
-  fetch('/latest.json', { cache: 'no-cache' })
-    .then((r) => {
+  function getJson(url) {
+    return fetch(url, { cache: 'no-cache' }).then((r) => {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
-    })
-    .then((m) => {
-      const meta = document.getElementById('meta');
-      meta.textContent = '';
-
-      const row1 = document.createElement('div');
-      row1.appendChild(makeStrong('VERSION: '));
-      const ver = document.createElement('span');
-      ver.className = 'ok';
-      ver.textContent = 'v' + (m.version || '') + ' BETA';
-      row1.appendChild(ver);
-      row1.appendChild(document.createTextNode('  |  '));
-      row1.appendChild(makeStrong('SIZE: '));
-      const mb = m.size ? (m.size / (1024 * 1024)).toFixed(2) + ' MB' : 'Unknown';
-      row1.appendChild(document.createTextNode(mb));
-      meta.appendChild(row1);
-
-      const row2 = document.createElement('div');
-      row2.appendChild(makeStrong('NOTES: '));
-      row2.appendChild(document.createTextNode(m.notes || 'Latest release'));
-      meta.appendChild(row2);
-
-      const row3 = document.createElement('div');
-      row3.className = 'sha';
-      row3.appendChild(makeStrong('SHA-256: '));
-      row3.appendChild(document.createTextNode(m.sha256 || ''));
-      meta.appendChild(row3);
-    })
-    .catch(() => {
-      document.getElementById('meta').textContent = 'Release info could not be loaded. Try again in a minute.';
     });
+  }
 
-  fetch('/changelog.json', { cache: 'no-cache' })
-    .then((r) => {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    })
-    .then((list) => {
-      const container = document.getElementById('changelog');
-      container.textContent = '';
-      if (!Array.isArray(list) || list.length === 0) {
-        container.textContent = 'No changelog entries yet.';
-        return;
-      }
-      list.forEach((rel, idx) => {
-        const art = document.createElement('article');
-        art.className = idx === 0 ? 'release latest' : 'release';
+  // Pinned scroll story: on wide screens the hero, features and setup stay in place while
+  // scrolling swaps and zooms what is inside them. Phones, reduced motion and no JavaScript
+  // get the plain stacked page.
+  const root = document.documentElement;
+  const calmQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const wideQuery = window.matchMedia('(min-width: 961px) and (min-height: 600px)');
+  const hero = document.querySelector('.hero');
+  const story = document.querySelector('.story');
+  const setup = document.querySelector('.setup');
+  const steps = story ? [...story.querySelectorAll('.step')] : [];
+  const tabs = story ? [...story.querySelectorAll('.story-index a')] : [];
+  const cards = setup ? [...setup.querySelectorAll('.steps > li')] : [];
+  let on = false;
+  let ticking = false;
 
-        const head = document.createElement('div');
-        head.className = 'rel-head';
+  // 0 when the section's top reaches the top of the screen, 1 when its pinned run ends.
+  function progress(sec) {
+    const r = sec.getBoundingClientRect();
+    const run = sec.offsetHeight - (window.innerHeight - 65);
+    if (run <= 0) return 0;
+    return Math.min(1, Math.max(0, (65 - r.top) / run));
+  }
 
-        const ver = document.createElement('span');
-        ver.className = 'rel-ver';
-        ver.textContent = rel.version || '';
-        head.appendChild(ver);
-
-        if (idx === 0) {
-          const badge = document.createElement('span');
-          badge.className = 'rel-badge';
-          badge.textContent = 'LATEST';
-          head.appendChild(badge);
-        }
-
-        if (rel.title) {
-          const title = document.createElement('span');
-          title.className = 'rel-title';
-          title.textContent = rel.title;
-          head.appendChild(title);
-        }
-        art.appendChild(head);
-
-        if (Array.isArray(rel.items) && rel.items.length > 0) {
-          const ul = document.createElement('ul');
-          rel.items.forEach((item) => {
-            const li = document.createElement('li');
-            li.textContent = item;
-            ul.appendChild(li);
-          });
-          art.appendChild(ul);
-        }
-        container.appendChild(art);
+  function update() {
+    ticking = false;
+    if (!on) return;
+    if (hero) hero.style.setProperty('--p', progress(hero).toFixed(4));
+    if (steps.length) {
+      const p = progress(story) * steps.length;
+      const idx = Math.min(steps.length - 1, Math.floor(p));
+      steps.forEach((st, i) => {
+        st.classList.toggle('on', i === idx);
+        st.classList.toggle('past', i < idx);
+        st.setAttribute('aria-hidden', i === idx ? 'false' : 'true');
       });
-    })
-    .catch(() => {
-      document.getElementById('changelog').textContent = 'Could not load changelog.';
+      tabs.forEach((t, i) => t.classList.toggle('on', i === idx));
+    }
+    if (cards.length) {
+      const p = progress(setup) * (cards.length + 0.5);
+      cards.forEach((c, i) => {
+        c.classList.toggle('on', p >= i);
+        c.classList.toggle('now', p >= i && p < i + 1);
+      });
+    }
+  }
+  function queue() {
+    if (!ticking) {
+      ticking = true;
+      requestAnimationFrame(update);
+    }
+  }
+  function setMode() {
+    const want = wideQuery.matches && !calmQuery.matches;
+    if (want === on) return;
+    on = want;
+    root.classList.toggle('story-on', on);
+    if (!on) {
+      steps.forEach((st) => { st.classList.remove('on', 'past'); st.removeAttribute('aria-hidden'); });
+      cards.forEach((c) => c.classList.remove('on', 'now'));
+      if (hero) hero.style.removeProperty('--p');
+    }
+    queue();
+  }
+  if (story) story.style.setProperty('--n', String(steps.length || 1));
+  setMode();
+  wideQuery.addEventListener('change', setMode);
+  calmQuery.addEventListener('change', setMode);
+  window.addEventListener('scroll', queue, { passive: true });
+  window.addEventListener('resize', queue);
+
+  // The feature tabs scroll to the place in the story where that step shows.
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', (e) => {
+      if (!on) return;
+      e.preventDefault();
+      const run = story.offsetHeight - (window.innerHeight - 65);
+      const y = story.getBoundingClientRect().top + window.scrollY - 65 + run * ((i + 0.35) / steps.length);
+      window.scrollTo({ top: y, behavior: 'smooth' });
     });
+  });
+  // Keyboard users tabbing into a hidden step jump the story to it.
+  steps.forEach((st, i) => {
+    st.addEventListener('focusin', () => {
+      if (on && !st.classList.contains('on')) tabs[i] && tabs[i].click();
+    });
+  });
+
+  // Latest release line under the hero.
+  const meta = document.getElementById('meta');
+  if (meta) {
+    getJson('/latest.json')
+      .then((m) => {
+        meta.textContent = '';
+        const line = el('span');
+        line.appendChild(document.createTextNode('Latest release '));
+        line.appendChild(el('span', 'ver', 'v' + (m.version || '') + ' beta'));
+        if (m.size) {
+          line.appendChild(document.createTextNode(' · ' + (m.size / (1024 * 1024)).toFixed(1) + ' MB installer · '));
+        }
+        const link = el('a', null, "What's new");
+        link.href = '/changelog.html';
+        line.appendChild(link);
+        meta.appendChild(line);
+
+        if (m.sha256) {
+          const d = el('details');
+          d.appendChild(el('summary', null, 'Installer checksum (SHA-256)'));
+          d.appendChild(el('p', 'sha', m.sha256));
+          meta.appendChild(d);
+        }
+      })
+      .catch(() => {
+        meta.textContent = 'Release info could not be loaded. Try again in a minute.';
+      });
+  }
+
+  // Changelog page: every release, newest first.
+  function release(rel, isLatest) {
+    const art = el('article', 'rel');
+    const ver = el('div', 'rel-ver', rel.version || '');
+    if (isLatest) ver.appendChild(el('span', 'rel-badge', 'LATEST'));
+    art.appendChild(ver);
+    const body = el('div');
+    if (rel.title) body.appendChild(el('h2', 'rel-title', rel.title));
+    if (Array.isArray(rel.items) && rel.items.length > 0) {
+      const ul = el('ul');
+      rel.items.forEach((item) => ul.appendChild(el('li', null, item)));
+      body.appendChild(ul);
+    }
+    art.appendChild(body);
+    return art;
+  }
+
+  const box = document.getElementById('releases');
+  if (box) {
+    getJson('/changelog.json')
+      .then((list) => {
+        box.textContent = '';
+        if (!Array.isArray(list) || list.length === 0) {
+          box.textContent = 'No changelog entries yet.';
+          return;
+        }
+        const lede = document.getElementById('log-lede');
+        if (lede) lede.textContent = 'All ' + list.length + ' Atomic Voice releases, newest first.';
+        const arts = list.map((rel, i) => release(rel, i === 0));
+        arts.forEach((a) => box.appendChild(a));
+      })
+      .catch(() => {
+        box.textContent = 'Could not load the changelog.';
+      });
+  }
 })();
