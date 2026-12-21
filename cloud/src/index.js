@@ -147,7 +147,7 @@ export default {
     }
 
     const res = await env.ASSETS.fetch(request);
-    const isHtml = url.pathname === "/" || url.pathname.endsWith(".html");
+    const isHtml = url.pathname === "/" || url.pathname.endsWith(".html") || url.pathname === "/changelog" || url.pathname === "/privacy";
     const isStatic = url.pathname === "/app.js" || url.pathname === "/styles.css";
     const kind = isHtml ? "html" : "static";
     const cache = isHtml

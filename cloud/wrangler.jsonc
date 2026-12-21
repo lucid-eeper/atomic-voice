@@ -18,6 +18,8 @@
       "/index.html",
       "/privacy.html",
       "/changelog.html",
+      "/changelog",
+      "/privacy",
       "/app.js",
       "/styles.css",
       "/latest.json",
