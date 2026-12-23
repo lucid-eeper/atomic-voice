@@ -13,7 +13,7 @@
 - Older Windows text and RTF books keep their curly quotes and dashes. Text files open again when the PDF add-on is installed. Damaged books show an error instead of closing the app.
 - Muting always fades, also in bypass, and silences echo and reverb tails. The high cut now also applies to the direct monitor.
 - A failed audio start no longer leaves work running in the background, and the log starts again the day after it was full.
-- CHAIN: the starting layout no longer has boxes on top of each other, and auto-align puts STUDIO REC under OUTPUT, so its cable no longer loops. A layout you arranged yourself stays as it is.
+- CHAIN: the starting layout no longer has boxes on top of each other, and auto-align puts STUDIO REC under OUTPUT, so its cable no longer loops. If you never moved the boxes you get the new layout too; one you arranged yourself stays as it is.
 - Pitch Correction and the voice effects that change pitch no longer sound metallic: the voice is moved without the ringing the old method added.
 - CTRL+C, CTRL+X and CTRL+V now work, for boxes in CHAIN and for audio in EDIT. New and pasted boxes land where you click, and cutting a wire from the menu can be undone.
 - Holding a key down no longer switches things over and over (SPACE used to start and stop recording in bursts). Choosing a mute shortcut no longer also triggers what that key does in the app.

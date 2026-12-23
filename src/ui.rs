@@ -646,6 +646,7 @@ impl VoiceApp {
             }
         }
         app.drop_ai_voice_nodes();
+        app.s.refresh_old_default_layout();
         app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
         if app.s.ws_audiobook {
             app.sync_takes_with_doc();

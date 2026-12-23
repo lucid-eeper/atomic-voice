@@ -492,6 +492,31 @@ impl Settings {
         }
     }
 
+    /// Up to v0.2.32 the starting layout had boxes on top of each other. A chain whose boxes
+    /// still sit exactly there gets the new places; one moved box means it was arranged by hand.
+    pub fn refresh_old_default_layout(&mut self) {
+        const OLD: [(BlueprintKind, f32, f32); 9] = [
+            (BlueprintKind::Input, 0.02, 0.30),
+            (BlueprintKind::Denoise, 0.17, 0.14),
+            (BlueprintKind::Gate, 0.34, 0.14),
+            (BlueprintKind::Eq, 0.24, 0.50),
+            (BlueprintKind::DeEss, 0.41, 0.50),
+            (BlueprintKind::Comp, 0.56, 0.50),
+            (BlueprintKind::Limiter, 0.69, 0.26),
+            (BlueprintKind::Output, 0.84, 0.26),
+            (BlueprintKind::Studio, 0.84, 0.64),
+        ];
+        let (new, wires) = Self::default_graph();
+        let untouched = self.graph_nodes.len() == OLD.len()
+            && self.graph_wires == wires
+            && self.graph_nodes.iter().zip(&new).zip(&OLD).all(|((n, d), o)| {
+                n.id == d.id && n.kind == o.0 && (n.x - o.1).abs() < 1e-4 && (n.y - o.2).abs() < 1e-4
+            });
+        if untouched {
+            self.graph_nodes = new;
+        }
+    }
+
     pub fn default_graph() -> (Vec<BlueprintNode>, Vec<BlueprintWire>) {
         let nodes = vec![
             BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.12 },
@@ -985,6 +1010,22 @@ mod tests {
                 assert!((a.x - b.x).abs() >= w || (a.y - b.y).abs() >= h, "{:?} and {:?}", a.kind, b.kind);
             }
         }
+    }
+
+    #[test]
+    fn only_an_untouched_old_layout_is_replaced() {
+        let old = [(0.02, 0.30), (0.17, 0.14), (0.34, 0.14), (0.24, 0.50), (0.41, 0.50), (0.56, 0.50), (0.69, 0.26), (0.84, 0.26), (0.84, 0.64)];
+        let mut s = Settings::default();
+        for (n, (x, y)) in s.graph_nodes.iter_mut().zip(old) {
+            (n.x, n.y) = (x, y);
+        }
+        let mut moved = s.clone();
+        moved.graph_nodes[3].x += 0.01;
+        s.refresh_old_default_layout();
+        let new = Settings::default_graph().0;
+        assert!(s.graph_nodes.iter().zip(&new).all(|(a, b)| a.id == b.id && a.x == b.x && a.y == b.y));
+        moved.refresh_old_default_layout();
+        assert_eq!((moved.graph_nodes[0].x, moved.graph_nodes[0].y), (0.02, 0.30));
     }
 
     /// Everything a preset saves comes back when it is loaded.
