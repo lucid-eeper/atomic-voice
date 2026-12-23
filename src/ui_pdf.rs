@@ -67,7 +67,7 @@ fn is_pdf_path(p: &str) -> bool {
 impl VoiceApp {
     /// Open a PDF through PDFium when it is installed. Returns false to use the text scraper.
     pub(super) fn try_open_pdf(&mut self, path: &std::path::Path, as_script: bool) -> bool {
-        if !pdf::available() || !path.is_file() {
+        if !is_pdf_path(&path.to_string_lossy()) || !pdf::available() || !path.is_file() {
             return false;
         }
         let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();

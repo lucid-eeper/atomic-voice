@@ -325,9 +325,31 @@ pub fn normalize_word(w: &str) -> String {
     for c in w.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
+        } else if !c.is_ascii() {
+            out.push_str(plain_letters(c));
         }
     }
     out
+}
+
+/// Accented letters as the recognizer writes them ("café" is heard as "cafe").
+fn plain_letters(c: char) -> &'static str {
+    match c {
+        'à'..='å' | 'À'..='Å' | 'ā' | 'Ā' => "a",
+        'æ' | 'Æ' => "ae",
+        'ç' | 'Ç' | 'č' | 'Č' => "c",
+        'è'..='ë' | 'È'..='Ë' | 'ē' | 'Ē' => "e",
+        'ì'..='ï' | 'Ì'..='Ï' | 'ī' | 'Ī' => "i",
+        'ñ' | 'Ñ' => "n",
+        'ò'..='ö' | 'Ò'..='Ö' | 'ø' | 'Ø' | 'ō' | 'Ō' => "o",
+        'œ' | 'Œ' => "oe",
+        'ù'..='ü' | 'Ù'..='Ü' | 'ū' | 'Ū' => "u",
+        'ý' | 'ÿ' | 'Ý' => "y",
+        'š' | 'Š' => "s",
+        'ž' | 'Ž' => "z",
+        'ß' => "ss",
+        _ => "",
+    }
 }
 
 fn phonetic_stem(s: &str) -> String {
@@ -509,12 +531,13 @@ impl VoiceFollower {
         let mut moved = false;
         for w in tail {
             // Check immediate next word first (+1), then current (0), then +2/+3 for distinctive
-            // words. Offsets count words that are read aloud: skipped text is stepped over.
+            // words. Offsets count words that are read aloud: skipped text and lone punctuation
+            // (a dash between spaces) are stepped over.
             let mut ahead = [self.cursor; 4];
             let mut k = self.cursor;
             for slot in ahead.iter_mut().skip(1) {
                 k += 1;
-                while k < doc.tokens.len() && doc.tokens[k].skip {
+                while k < doc.tokens.len() && (doc.tokens[k].skip || doc.tokens[k].norm.is_empty()) {
                     k += 1;
                 }
                 *slot = k;
@@ -539,7 +562,7 @@ impl VoiceFollower {
             let win_lo = self.cursor.saturating_sub(18);
             let win_hi = (self.cursor + 45).min(doc.tokens.len());
             // Match against the words read aloud only, then map back to token indices.
-            let idx: Vec<usize> = (win_lo..win_hi).filter(|&i| !doc.tokens[i].skip).collect();
+            let idx: Vec<usize> = (win_lo..win_hi).filter(|&i| !doc.tokens[i].skip && !doc.tokens[i].norm.is_empty()).collect();
             let window: Vec<WordToken> = idx.iter().map(|&i| doc.tokens[i].clone()).collect();
             let rel = idx.partition_point(|&i| i < self.cursor);
             if let Some(target_end) = find_phrase_match(&window, &spoken, rel) {
@@ -772,7 +795,20 @@ fn decode_bytes_text(bytes: &[u8]) -> String {
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(body) {
         Ok(s) => s.to_string(),
-        Err(_) => body.iter().map(|&b| b as char).collect(),
+        Err(_) => body.iter().map(|&b| cp1252(b)).collect(),
+    }
+}
+
+/// Windows-1252, the usual encoding of older Windows text and RTF files. Unlike Latin-1 it has
+/// curly quotes, dashes and the ellipsis at 0x80..0x9F.
+fn cp1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', ' ', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', ' ', 'Ž', ' ', //
+        ' ', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', ' ', 'ž', 'Ÿ',
+    ];
+    match b {
+        0x80..=0x9F => HIGH[(b - 0x80) as usize],
+        _ => b as char,
     }
 }
 
@@ -855,7 +891,7 @@ fn extract_html(html: &str) -> String {
                 .iter()
                 .position(|&b| b == b'>')
                 .map(|p| i + 1 + p)
-                .unwrap_or(bytes.len() - 1);
+                .unwrap_or(bytes.len());
             let raw_tag = &html[i + 1..end];
             let lower = raw_tag.trim().to_ascii_lowercase();
             if let Some(closing) = skip_tag {
@@ -979,7 +1015,7 @@ fn extract_rtf(rtf: &str) -> String {
                             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                                 if let Ok(v) = u8::from_str_radix(hex, 16) {
                                     if skip_depth.is_none() {
-                                        out.push(v as char);
+                                        out.push(cp1252(v));
                                     }
                                 }
                             }
@@ -1141,7 +1177,7 @@ fn zip_read_entry(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, String> {
     let extra_len = le_u16(data, lfh + 28) as usize;
     let data_start = lfh + 30 + name_len + extra_len;
     let data_end = data_start.saturating_add(entry.comp_size).min(data.len());
-    let slice = &data[data_start..data_end];
+    let slice = data.get(data_start..data_end).ok_or_else(|| format!("{} is cut off: the file is incomplete", entry.name))?;
     match entry.method {
         0 => Ok(slice.to_vec()),
         8 => {
@@ -1742,6 +1778,37 @@ mod tests {
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
     use std::io::Write;
+
+    /// Damaged or half-downloaded files must give an error or partial text, never a crash.
+    #[test]
+    fn broken_files_do_not_crash() {
+        assert_eq!(extract_html("<p>one</p>two<").trim(), "one\ntwo".trim());
+        extract_html("text <");
+        extract_html("text <né");
+        extract_html("<");
+        let entry = ZipEntry { name: "a".into(), method: 0, comp_size: 10, local_header_offset: 0 };
+        let mut data = vec![0u8; 34];
+        data[..4].copy_from_slice(&0x0403_4B50u32.to_le_bytes());
+        data[26..28].copy_from_slice(&500u16.to_le_bytes());
+        assert!(zip_read_entry(&data, &entry).is_err());
+    }
+
+    #[test]
+    fn older_windows_text_keeps_its_quotes_and_dashes() {
+        assert_eq!(decode_bytes_text(b"\x93Go\x94 \x97 she\x92s caf\xe9"), "“Go” — she’s café");
+        assert!(extract_rtf("{\\rtf1 \\'93Go\\'94}").contains("“Go”"));
+    }
+
+    #[test]
+    fn follow_passes_a_lone_dash_and_accents() {
+        assert_eq!(normalize_word("Café,"), "cafe");
+        let doc = ReaderDoc::from_text("T", "She left — so we sat in the café alone.");
+        let mut vf = VoiceFollower::default();
+        vf.jump_to(&doc, 1);
+        // "so" is short, so only the very next word is tried: the dash must not be it.
+        assert!(vf.ingest_speech(&doc, 1, false, "so"));
+        assert_eq!(doc.tokens[vf.cursor].word, "so");
+    }
 
     #[test]
     fn paginates_and_retakes_sentences() {
