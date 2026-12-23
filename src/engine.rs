@@ -294,6 +294,24 @@ macro_rules! with_sample_type {
     };
 }
 
+/// Stops the audio threads if `Engine::start` gives up part-way. Without it, every failed start
+/// left a processing thread behind (with its noise models, waking every few milliseconds), and
+/// the app retries a failed start several times on its own.
+struct StopOnError {
+    stop: Arc<AtomicBool>,
+    worker: thread::Thread,
+    armed: bool,
+}
+
+impl Drop for StopOnError {
+    fn drop(&mut self) {
+        if self.armed {
+            self.stop.store(true, Ordering::SeqCst);
+            self.worker.unpark();
+        }
+    }
+}
+
 impl Engine {
     pub fn start(cfg: EngineConfig, params: Arc<Params>) -> Result<Engine> {
         let out_host = devices::host(Backend::Wasapi)?;
@@ -389,6 +407,7 @@ impl Engine {
                     processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx, rvc)
                 })?
         };
+        let mut stop_on_error = StopOnError { stop: stop.clone(), worker: worker.thread().clone(), armed: true };
         let (dfn_loaded, rtx_loaded, dfn_lookahead) = ready_rx
             .recv()
             .context("processing thread stopped while loading models")??;
@@ -550,6 +569,7 @@ impl Engine {
             spawn_audio_log(path.into(), &info, stats.clone(), params.clone(), stop.clone());
         }
 
+        stop_on_error.armed = false;
         Ok(Engine {
             capture_thread,
             cable_thread,
@@ -1342,6 +1362,54 @@ impl Visuals {
     }
 }
 
+/// 48 kHz to 16 kHz for speech recognition. Everything the 16 kHz side cannot hold (above
+/// 8 kHz) is filtered out first; left in, "s" and "sh" fold down over the vowels.
+struct SpeechDecimator {
+    taps: [f32; DECIM_TAPS],
+    hist: [f32; DECIM_TAPS * 2],
+    pos: usize,
+    count: u8,
+}
+
+const DECIM_TAPS: usize = 63;
+
+impl SpeechDecimator {
+    fn new() -> Self {
+        // Windowed sinc, half level at 7.2 kHz.
+        let fc = 7_200.0 / SAMPLE_RATE as f64;
+        let mid = (DECIM_TAPS - 1) as f64 / 2.0;
+        let mut taps = [0.0f32; DECIM_TAPS];
+        let mut sum = 0.0;
+        for (i, t) in taps.iter_mut().enumerate() {
+            let x = i as f64 - mid;
+            let sinc = if x == 0.0 { 2.0 * fc } else { (std::f64::consts::TAU * fc * x).sin() / (std::f64::consts::PI * x) };
+            let a = std::f64::consts::TAU * i as f64 / (DECIM_TAPS - 1) as f64;
+            let v = sinc * (0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos());
+            sum += v;
+            *t = v as f32;
+        }
+        for t in &mut taps {
+            *t /= sum as f32;
+        }
+        SpeechDecimator { taps, hist: [0.0; DECIM_TAPS * 2], pos: 0, count: 0 }
+    }
+
+    /// Feed one 48 kHz sample; every third returns a 16 kHz one.
+    #[inline]
+    fn push(&mut self, x: f32) -> Option<f32> {
+        self.hist[self.pos] = x;
+        self.hist[self.pos + DECIM_TAPS] = x;
+        self.pos = (self.pos + 1) % DECIM_TAPS;
+        self.count += 1;
+        if self.count < 3 {
+            return None;
+        }
+        self.count = 0;
+        let win = &self.hist[self.pos..self.pos + DECIM_TAPS];
+        Some(win.iter().zip(&self.taps).map(|(a, b)| a * b).sum())
+    }
+}
+
 fn processing_thread(
     sr: f32,
     mut ns: Suppressor,
@@ -1362,8 +1430,7 @@ fn processing_thread(
     let mut viz = Visuals::new(sr);
     let mut frame_in = [0f32; FRAME];
     let mut frame_out = [0f32; FRAME];
-    let mut decim_buf = [0.0f32; 3];
-    let mut decim_i = 0usize;
+    let mut decim = SpeechDecimator::new();
     let mut pcm_chunk = [0i16; 480];
     let mut pcm_i = 0usize;
     let mut meter_tap = crate::meters::MeterTap::new();
@@ -1387,7 +1454,9 @@ fn processing_thread(
         let bypass = p.bypass.load(Ordering::Relaxed);
         let muted = p.muted.load(Ordering::Relaxed);
         let connected = p.chain_connected.load(Ordering::Relaxed);
-        conn_gain.set_target(if connected { 1.0 } else { 0.0 });
+        // Mute is applied here too, after every effect, so it fades instead of cutting in
+        // bypass, and an echo placed after the limiter does not ring on while muted.
+        conn_gain.set_target(if connected && !muted { 1.0 } else { 0.0 });
         let mut mode = if bypass || !connected || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
         if matches!(mode, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) && !ns.has_rtx() {
             mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
@@ -1499,11 +1568,6 @@ fn processing_thread(
                             viz.push_spectra(s, s, &stats);
                         }
                     }
-                    if muted {
-                        for s in frame_out[..n].iter_mut() {
-                            *s = 0.0;
-                        }
-                    }
                 }
             }
             if ns.resets != ns_resets_seen {
@@ -1527,12 +1591,8 @@ fn processing_thread(
                 meter_tap.push_to(out_s, &stats.meter_tx);
                 if stt_active {
                     if let Some(stx) = &speech_tx {
-                        decim_buf[decim_i] = out_s;
-                        decim_i += 1;
-                        if decim_i >= 3 {
-                            decim_i = 0;
-                            let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                            pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                        if let Some(s16) = decim.push(out_s) {
+                            pcm_chunk[pcm_i] = (s16.clamp(-1.0, 1.0) * 32767.0) as i16;
                             pcm_i += 1;
                             if pcm_i >= 480 {
                                 pcm_i = 0;
@@ -1578,17 +1638,23 @@ fn processing_thread(
 ///
 /// Tracks the asynchronous clock skew between the capture device (e.g. Focusrite
 /// USB ASIO) and render device (e.g. VB-Cable) using a PI controller on ring fill
-/// and Catmull-Rom cubic interpolation, preventing periodic sample-drop clicks.
+/// and 32-tap windowed-sinc interpolation, preventing periodic sample-drop clicks
+/// without dulling the treble (a 4-point curve loses over 3 dB at 16 kHz, and by a
+/// different amount from moment to moment as the clocks drift past each other).
 pub(crate) struct DriftResampler {
-    s0: f32,
-    s1: f32,
-    s2: f32,
-    s3: f32,
+    /// The last `TAPS` input samples, stored twice so any window of them is one slice.
+    hist: [f32; TAPS * 2],
+    /// Next write position (0..TAPS); also where the oldest sample sits.
+    pos: usize,
+    kernel: &'static [[f32; TAPS]; PHASES + 1],
     phase: f64,
     fill_ema: f64,
     err_int: f64,
     primed: bool,
     fade_in: u32,
+    /// What the output fades from while `fade_in` runs: the old audio carried on past a
+    /// skip, or the held last sample after a gap.
+    fade_from: [f32; FADE],
     last_out: f32,
     /// Extra safety margin (samples) learned from underruns: when processing is
     /// jittery (e.g. GPU noise removal while a game or call uses the GPU), the
@@ -1604,22 +1670,104 @@ const MARGIN_STEP: usize = 96; // 2 ms
 const MARGIN_MAX: usize = 1440; // 30 ms
 const MARGIN_RELAX_AFTER: u64 = 48_000 * 120; // 2 minutes
 
+/// Interpolator length. The output sits `TAPS / 2` samples (0.33 ms) behind the newest input.
+const TAPS: usize = 32;
+/// Fractional positions in the kernel table; positions between two rows are interpolated.
+const PHASES: usize = 256;
+/// Crossfade length after a skip or a gap (1.3 ms).
+const FADE: usize = 64;
+
+/// Kaiser-windowed sinc rows for fractional delays 0..=1, each with a gain of exactly 1 at DC.
+fn sinc_kernel() -> &'static [[f32; TAPS]; PHASES + 1] {
+    static K: std::sync::OnceLock<Box<[[f32; TAPS]; PHASES + 1]>> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        fn bessel_i0(x: f64) -> f64 {
+            let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+            while term > sum * 1e-12 {
+                term *= (x / (2.0 * k)) * (x / (2.0 * k));
+                sum += term;
+                k += 1.0;
+            }
+            sum
+        }
+        const BETA: f64 = 7.0;
+        let half = TAPS as f64 / 2.0;
+        let mut table = Box::new([[0.0f32; TAPS]; PHASES + 1]);
+        for (pi, row) in table.iter_mut().enumerate() {
+            let t = pi as f64 / PHASES as f64;
+            let mut taps = [0.0f64; TAPS];
+            for (i, h) in taps.iter_mut().enumerate() {
+                // Distance from this input sample to the output position.
+                let x = i as f64 - (half - 1.0) - t;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+                let w = (1.0 - (x / half) * (x / half)).max(0.0).sqrt();
+                *h = sinc * bessel_i0(BETA * w) / bessel_i0(BETA);
+            }
+            let sum: f64 = taps.iter().sum();
+            for (o, h) in row.iter_mut().zip(taps) {
+                *o = (h / sum) as f32;
+            }
+        }
+        table
+    })
+}
+
 impl DriftResampler {
     pub(crate) fn new() -> Self {
         Self {
-            s0: 0.0,
-            s1: 0.0,
-            s2: 0.0,
-            s3: 0.0,
+            hist: [0.0; TAPS * 2],
+            pos: 0,
+            kernel: sinc_kernel(),
             phase: 0.0,
             fill_ema: 0.0,
             err_int: 0.0,
             primed: false,
             fade_in: 0,
+            fade_from: [0.0; FADE],
             last_out: 0.0,
             extra: 0,
             clean_samples: 0,
         }
+    }
+
+    #[inline]
+    fn push_hist(&mut self, x: f32) {
+        self.hist[self.pos] = x;
+        self.hist[self.pos + TAPS] = x;
+        self.pos = (self.pos + 1) % TAPS;
+    }
+
+    /// The input at the current fractional position.
+    #[inline]
+    fn interpolate(&self) -> f32 {
+        let p = self.phase * PHASES as f64;
+        let row = (p as usize).min(PHASES - 1);
+        let frac = (p - row as f64) as f32;
+        let (k0, k1) = (&self.kernel[row], &self.kernel[row + 1]);
+        let win = &self.hist[self.pos..self.pos + TAPS];
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        for i in 0..TAPS {
+            a += win[i] * k0[i];
+            b += win[i] * k1[i];
+        }
+        let v = a + (b - a) * frac;
+        if v.is_finite() { v } else { 0.0 }
+    }
+
+    /// Step to the next output position. Returns false when the ring ran dry.
+    #[inline]
+    fn advance(&mut self, rx: &mut Consumer<f32>, ratio: f64) -> bool {
+        let mut ok = true;
+        self.phase += ratio;
+        while self.phase >= 1.0 {
+            self.phase -= 1.0;
+            let next = rx.pop().unwrap_or_else(|_| {
+                ok = false;
+                self.hist[self.pos + TAPS - 1] * 0.96
+            });
+            self.push_hist(next);
+        }
+        ok
     }
 
     /// Current learned safety margin in samples.
@@ -1649,25 +1797,44 @@ impl DriftResampler {
         let mut dropped = 0u64;
 
         if avail > high {
-            let drop = avail.saturating_sub(target + FRAME);
+            // Too much queued (a stall upstream): skip ahead. Play the old audio on for one
+            // fade length and crossfade from it, so the skip is not heard as a click.
+            let mut tail = [0.0f32; FADE];
+            if self.primed {
+                for v in &mut tail {
+                    *v = self.interpolate();
+                    self.advance(rx, 1.0);
+                }
+            }
+            let drop = rx.slots().saturating_sub(target + FRAME + TAPS);
             if let Ok(c) = rx.read_chunk(drop) {
                 c.commit_all();
-                dropped = drop as u64;
-                self.fade_in = 32;
             }
+            if self.primed {
+                for _ in 0..TAPS {
+                    let x = rx.pop().unwrap_or(0.0);
+                    self.push_hist(x);
+                }
+                self.fade_from = tail;
+                self.fade_in = FADE as u32;
+            }
+            dropped = (avail - rx.slots()) as u64;
         }
 
         if !self.primed {
-            if rx.slots() >= target + FRAME + 4 {
-                self.s0 = rx.pop().unwrap_or(0.0);
-                self.s1 = rx.pop().unwrap_or(0.0);
-                self.s2 = rx.pop().unwrap_or(0.0);
-                self.s3 = rx.pop().unwrap_or(0.0);
+            if rx.slots() > target + FRAME + TAPS / 2 {
+                self.hist = [0.0; TAPS * 2];
+                self.pos = 0;
+                for _ in 0..=TAPS / 2 {
+                    let x = rx.pop().unwrap_or(0.0);
+                    self.push_hist(x);
+                }
                 self.phase = 0.0;
                 self.fill_ema = rx.slots() as f64;
                 self.err_int = 0.0;
                 self.primed = true;
-                self.fade_in = 64;
+                self.fade_from = [self.last_out; FADE];
+                self.fade_in = FADE as u32;
             } else {
                 for f in 0..frames {
                     self.last_out *= 0.96;
@@ -1687,40 +1854,18 @@ impl DriftResampler {
         let mut underrun = false;
 
         for f in 0..frames {
-            let t = self.phase as f32;
-            let a0 = -0.5 * self.s0 + 1.5 * self.s1 - 1.5 * self.s2 + 0.5 * self.s3;
-            let a1 = self.s0 - 2.5 * self.s1 + 2.0 * self.s2 - 0.5 * self.s3;
-            let a2 = -0.5 * self.s0 + 0.5 * self.s2;
-            let a3 = self.s1;
-            let mut v = ((a0 * t + a1) * t + a2) * t + a3;
-            if !v.is_finite() {
-                v = 0.0;
-            }
-
+            let mut v = self.interpolate();
             if self.fade_in > 0 {
-                let alpha = (64 - self.fade_in.min(64)) as f32 / 64.0;
-                v = self.last_out * (1.0 - alpha) + v * alpha;
+                let i = FADE - self.fade_in as usize;
+                let alpha = (i + 1) as f32 / (FADE + 1) as f32;
+                v = self.fade_from[i] * (1.0 - alpha) + v * alpha;
                 self.fade_in -= 1;
             }
             self.last_out = v;
             peak = peak.max(v.abs());
             sum_sq += v * v;
             emit(f, v);
-
-            self.phase += ratio;
-            while self.phase >= 1.0 {
-                self.phase -= 1.0;
-                self.s0 = self.s1;
-                self.s1 = self.s2;
-                self.s2 = self.s3;
-                match rx.pop() {
-                    Ok(next) => self.s3 = next,
-                    Err(_) => {
-                        underrun = true;
-                        self.s3 *= 0.96;
-                    }
-                }
-            }
+            underrun |= !self.advance(rx, ratio);
         }
 
         if underrun {
@@ -1744,6 +1889,97 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Level change (dB) of a sine at `hz` read at fractional position `t`.
+    fn interp_gain_db(hz: f64, t: f64, f: impl Fn(&[f32], f64) -> f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / SAMPLE_RATE as f64;
+        let mut sum = 0.0;
+        const N: usize = 4096;
+        for n in 0..N {
+            let win: Vec<f32> = (0..TAPS).map(|i| ((n + i) as f64 * w).sin() as f32).collect();
+            sum += f(&win, t).powi(2);
+        }
+        10.0 * (sum / N as f64 / 0.5).log10()
+    }
+
+    #[test]
+    fn resampler_keeps_treble_at_every_fraction() {
+        let k = sinc_kernel();
+        let sinc = |w: &[f32], t: f64| {
+            let row = &k[(t * PHASES as f64) as usize];
+            w.iter().zip(row).map(|(a, b)| (*a * *b) as f64).sum::<f64>()
+        };
+        // The 4-point curve used before, for comparison.
+        let cubic = |w: &[f32], t: f64| {
+            let s: Vec<f64> = w[14..18].iter().map(|v| *v as f64).collect();
+            let a0 = -0.5 * s[0] + 1.5 * s[1] - 1.5 * s[2] + 0.5 * s[3];
+            let a1 = s[0] - 2.5 * s[1] + 2.0 * s[2] - 0.5 * s[3];
+            let a2 = -0.5 * s[0] + 0.5 * s[2];
+            ((a0 * t + a1) * t + a2) * t + s[1]
+        };
+        for hz in [1000.0, 8000.0, 12000.0, 16000.0, 18000.0] {
+            println!("{hz} Hz at half a sample: before {:.2} dB, now {:.3} dB", interp_gain_db(hz, 0.5, cubic), interp_gain_db(hz, 0.5, sinc));
+            for t in [0.0, 0.125, 0.25, 0.5, 0.75, 0.875] {
+                let g = interp_gain_db(hz, t, sinc);
+                assert!(g.abs() < 0.1, "{hz} Hz at {t}: {g} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn speech_decimator_keeps_voice_and_removes_what_would_alias() {
+        let level = |hz: f32, new: bool| {
+            let mut d = SpeechDecimator::new();
+            let (mut sum, mut n, mut buf) = (0.0f64, 0, Vec::new());
+            for i in 0..48_000 {
+                let x = (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin();
+                let y = if new {
+                    d.push(x)
+                } else {
+                    buf.push(x);
+                    (buf.len() == 3).then(|| { let v = 0.25 * buf[0] + 0.5 * buf[1] + 0.25 * buf[2]; buf.clear(); v })
+                };
+                if let (Some(y), true) = (y, i > 1000) {
+                    sum += (y as f64).powi(2);
+                    n += 1;
+                }
+            }
+            10.0 * (sum / n as f64 / 0.5).log10()
+        };
+        for hz in [1000.0, 5000.0, 10_000.0, 13_000.0] {
+            println!("{hz} Hz: before {:.1} dB, now {:.1} dB", level(hz, false), level(hz, true));
+        }
+        assert!(level(1000.0, true).abs() < 0.1 && level(5000.0, true).abs() < 0.5);
+        assert!(level(10_000.0, true) < -50.0 && level(13_000.0, true) < -50.0);
+    }
+
+    /// Skipping ahead when too much audio is queued must not step the waveform.
+    #[test]
+    fn resampler_skip_has_no_click() {
+        let (mut tx, mut rx) = RingBuffer::<f32>::new(48_000);
+        let mut n = 0usize;
+        let mut feed = |tx: &mut Producer<f32>, count: usize| {
+            for _ in 0..count {
+                let _ = tx.push((n as f32 * 200.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5);
+                n += 1;
+            }
+        };
+        let mut r = DriftResampler::new();
+        let mut out = Vec::new();
+        let mut dropped = 0;
+        feed(&mut tx, 1200);
+        for i in 0..100 {
+            if i == 50 {
+                feed(&mut tx, 4000);
+            }
+            feed(&mut tx, 480);
+            dropped += r.read_block(&mut rx, 480, 240, |_, v| out.push(v)).0;
+        }
+        assert!(dropped > 1000, "nothing was skipped ({dropped})");
+        let step = out[2000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        // The sine itself moves at most 0.013 per sample.
+        assert!(step < 0.035, "step of {step}");
+    }
 
     #[test]
     fn monitor_never_exceeds_minus_1_dbfs() {

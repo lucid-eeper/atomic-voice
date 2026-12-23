@@ -88,6 +88,11 @@ pub enum FilterKind {
 }
 
 impl Biquad {
+    /// Forget the past signal, keep the settings.
+    pub fn reset(&mut self) {
+        (self.z1, self.z2) = (0.0, 0.0);
+    }
+
     pub fn passthrough() -> Self {
         Biquad {
             b0: 1.0,
@@ -404,7 +409,12 @@ impl Eq {
                 self.cached[i] = cur;
                 self.bands[i].set(shape_to_filter_kind(shape), self.sr, freq, q, gain);
             }
-            self.active_run[i] = enabled && (!shape.uses_gain() || gain.abs() > 0.01);
+            let run = enabled && (!shape.uses_gain() || gain.abs() > 0.01);
+            if run && !self.active_run[i] {
+                // Start clean: what the filter held when it was switched off would click.
+                self.bands[i].reset();
+            }
+            self.active_run[i] = run;
         }
 
         let solo = p.eq_solo_band.load(Ordering::Relaxed);
@@ -592,9 +602,18 @@ impl DeEsser {
 // Feed-forward compressor with soft knee (no look-ahead).
 // ---------------------------------------------------------------------------
 
+const PEAK_OVER_VOICE_DB: f32 = 4.0;
+
 pub struct Compressor {
     sr: f32,
     env_db: f32,
+    /// Highest sample of the current and of the previous hold block. Together they cover
+    /// 10 to 20 ms, longer than half a cycle of any voice, so the gain follows how loud the
+    /// voice is and not the shape of each wave (which is heard as distortion).
+    peak_now: f32,
+    peak_prev: f32,
+    held: u32,
+    hold_len: u32,
     on: bool,
     threshold: f32,
     ratio: f32,
@@ -611,6 +630,10 @@ impl Compressor {
         Compressor {
             sr,
             env_db: -120.0,
+            peak_now: 0.0,
+            peak_prev: 0.0,
+            held: 0,
+            hold_len: (sr * 0.010) as u32,
             on: true,
             threshold: -24.0,
             ratio: 3.0,
@@ -650,7 +673,16 @@ impl Compressor {
             self.last_gr_db = 0.0;
             return x;
         }
-        let level = lin_to_db(x.abs());
+        self.peak_now = self.peak_now.max(x.abs());
+        // Thresholds were tuned with a detector that read a voice this much under its true
+        // peak; keep that, so saved settings compress a voice as much as they did before.
+        let level = lin_to_db(self.peak_now.max(self.peak_prev)) - PEAK_OVER_VOICE_DB;
+        self.held += 1;
+        if self.held >= self.hold_len {
+            self.held = 0;
+            self.peak_prev = self.peak_now;
+            self.peak_now = 0.0;
+        }
         let c = if level > self.env_db { self.att } else { self.rel };
         self.env_db = level + c * (self.env_db - level);
         let gr = self.gain_reduction_db(self.env_db);
@@ -1002,6 +1034,7 @@ impl ToneChain {
         if self.use_gate {
             y = self.gate.process(y);
         }
+        y = self.lpf.process(y);
         y = self.eq.process(y);
         y = self.deesser.process(y);
         y = self.comp.process(y);
@@ -1259,6 +1292,85 @@ impl SpectrumAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Harmonic distortion the compressor adds to a steady tone, in percent, and its mean gain.
+    fn comp_thd(hz: f32, peak_db: f32) -> (f32, f32) {
+        let sr = 48_000.0;
+        let mut c = Compressor::new(sr);
+        let p = Params::default();
+        p.comp_makeup_db.set(0.0);
+        c.update(&p);
+        c.on = true;
+        let n = 48_000usize;
+        let amp = db_to_lin(peak_db);
+        let y: Vec<f64> = (0..2 * n).map(|i| c.process(amp * (i as f32 * hz * 2.0 * PI / sr).sin()) as f64).skip(n).collect();
+        let part = |h: f64| {
+            let w = std::f64::consts::TAU * hz as f64 * h / sr as f64;
+            let (mut s, mut k) = (0.0, 0.0);
+            for (i, v) in y.iter().enumerate() {
+                s += v * (w * i as f64).sin();
+                k += v * (w * i as f64).cos();
+            }
+            (s * s + k * k).sqrt() * 2.0 / n as f64
+        };
+        let f1 = part(1.0);
+        let h: f64 = (2..=8).map(|h| part(h as f64).powi(2)).sum::<f64>().sqrt();
+        ((h / f1 * 100.0) as f32, 20.0 * (f1 as f32 / amp).log10())
+    }
+
+    #[test]
+    fn compressor_does_not_distort_a_low_voice() {
+        for hz in [100.0, 150.0, 220.0] {
+            let (thd, gain) = comp_thd(hz, -10.0);
+            println!("compressor at {hz} Hz: {thd:.3} % distortion, {gain:.2} dB gain");
+            assert!(thd < 0.1, "{hz} Hz: {thd} %");
+        }
+    }
+
+    /// Level change over voice-like syllables, against the detector used before.
+    #[test]
+    fn compressor_keeps_the_loudness_of_saved_settings() {
+        let sr = 48_000.0f32;
+        let run = |hold: Option<u32>, offset: f32, peak_db: f32| {
+            let mut c = Compressor::new(sr);
+            let p = Params::default();
+            c.update(&p);
+            c.on = true;
+            if let Some(h) = hold {
+                c.hold_len = h;
+                c.threshold -= offset;
+            }
+            let mut e = 0.0f64;
+            for i in 0..192_000 {
+                let t = i as f32 / sr;
+                let syll = (0.5 - 0.5 * (t * 4.0 * 2.0 * PI).cos()).powi(2);
+                let v: f32 = (1..=12).map(|h| (t * 130.0 * h as f32 * 2.0 * PI).sin() / h as f32).sum::<f32>() * 0.55;
+                e += (c.process(v * syll * db_to_lin(peak_db)) as f64).powi(2);
+            }
+            10.0 * (e / 192_000.0).log10()
+        };
+        for peak in [-18.0, -12.0, -6.0] {
+            // Hold of one sample and no offset = the old detector.
+            let (old, new) = (run(Some(1), PEAK_OVER_VOICE_DB, peak), run(None, 0.0, peak));
+            println!("syllables at {peak} dB: before {old:.2} dB, now {new:.2} dB");
+            assert!((old - new).abs() < 0.5, "{old} vs {new}");
+        }
+    }
+
+    #[test]
+    fn direct_monitor_applies_the_high_cut() {
+        let p = Params::default();
+        p.highcut_on.store(true, Ordering::Relaxed);
+        p.highcut_hz.set(4_000.0);
+        let level = |p: &Params| {
+            let mut c = ToneChain::new(48_000.0, false);
+            c.update(p);
+            (0..24_000).map(|i| c.process(0.02 * (i as f32 * 12_000.0 * 2.0 * PI / 48_000.0).sin()).abs()).skip(4_800).fold(0.0f32, f32::max)
+        };
+        let on = level(&p);
+        p.highcut_on.store(false, Ordering::Relaxed);
+        assert!(on < level(&p) * 0.1);
+    }
 
     /// Runs `bad` through every stage, then a normal voice-like signal, and reports the
     /// stages whose output is not finite or stays silent afterwards.
