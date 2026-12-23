@@ -136,19 +136,20 @@ function gridTex() {
 }
 
 function grilleTex() {
-  const t = canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#000';
-    for (let row = 0; row < 16; row++) {
-      for (let col = 0; col < 16; col++) {
+  // A fine woven mesh as a colour map (not cut-out holes), so it stays smooth at any size.
+  const t = canvasTex(128, 128, (g, w, h) => {
+    g.fillStyle = '#4a4e56'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#16171a';
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
         const x = col * 16 + (row % 2 ? 8 : 0) + 4, y = row * 16 + 8;
-        g.beginPath(); g.arc(x, y, 5.2, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(x, y, 5.4, 0, Math.PI * 2); g.fill();
       }
     }
   });
-  t.colorSpace = THREE.NoColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(6, 3);
+  t.repeat.set(14, 5);
+  t.anisotropy = 2;
   return t;
 }
 
@@ -212,10 +213,10 @@ export function mount(opts) {
   const key = new THREE.DirectionalLight(0xfff3e6, 2.2);
   key.position.set(3, 6, 6);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0xff6a3a, 2.4);
+  const rim = new THREE.DirectionalLight(0xff6a3a, 1.7);
   rim.position.set(-4, 2, -6);
   scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x2ec4b6, 0.9);
+  const fill = new THREE.DirectionalLight(0x2ec4b6, 0.55);
   fill.position.set(6, -1, 3);
   scene.add(fill);
 
@@ -294,36 +295,72 @@ export function mount(opts) {
     return { group, parts, glyphMat, labelMat, screws, lock: 0 };
   });
 
-  // ---------- mic ----------
+  // ---------- mic: a large-diaphragm studio condenser in a shock mount ----------
   const mic = new THREE.Group();
   mic.position.set(MIC_X, 0.02, 0);
-  mic.rotation.set(0, 0.5, -0.06);
+  mic.rotation.set(0, 0.55, -0.04);
   mic.scale.setScalar(0.8);
   scene.add(mic);
-  const micBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.27, 0.95, 10, 32), metal);
-  micBody.position.y = -0.3;
-  mic.add(micBody);
-  const grille = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.3, 0.42, 12, 40),
-    new THREE.MeshStandardMaterial({ color: 0x8d9198, metalness: 1, roughness: 0.38, envMapIntensity: 0.6, alphaMap: grilleTex(), alphaTest: 0.5, side: THREE.DoubleSide })
-  );
-  grille.position.y = 0.12;
-  mic.add(grille);
-  const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.36, 8, 24), new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.9 }));
-  inner.position.y = 0.12;
-  mic.add(inner);
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.018, 12, 64), new THREE.MeshStandardMaterial({ color: 0xff3b00, emissive: 0xff3b00, emissiveIntensity: 0.6, roughness: 0.4 }));
-  band.rotation.x = Math.PI / 2;
-  band.position.y = -0.2;
-  mic.add(band);
-  const mount = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.022, 12, 64), steel);
-  mount.position.y = -0.38;
-  mic.add(mount);
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.9, 16), steel);
-  stem.position.y = -1.08;
+  const satin = new THREE.MeshPhysicalMaterial({ color: 0x1b1d21, metalness: 0.55, roughness: 0.46, clearcoat: 0.35, clearcoatRoughness: 0.4 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0xb59a6a, metalness: 1, roughness: 0.3, envMapIntensity: 0.7 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.75, metalness: 0 });
+  const lathe = (pts, seg = 72) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg);
+  const ring = (r, tube, y, mat) => { const m = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 16, 96), mat); m.rotation.x = Math.PI / 2; m.position.y = y; mic.add(m); return m; };
+
+  // body: slightly tapered, chamfered tube with an XLR end cap
+  const body = new THREE.Mesh(lathe([[0, -1.17], [0.2, -1.17], [0.235, -1.15], [0.248, -1.12], [0.262, -0.6], [0.272, -0.34], [0.272, -0.3]]), satin);
+  mic.add(body);
+  const badge = new THREE.Mesh(new THREE.CircleGeometry(0.03, 32), new THREE.MeshStandardMaterial({ color: 0xff3b00, emissive: 0xff3b00, emissiveIntensity: 0.35, roughness: 0.4 }));
+  badge.position.set(0, -0.48, 0.2725);
+  mic.add(badge);
+  // head: inner core, gold diaphragm, fine outer mesh with a domed top
+  const headPts = [[0.296, -0.3]];
+  for (let i = 0; i <= 12; i++) { const a = (i / 12) * Math.PI / 2; headPts.push([0.296 * Math.cos(a) + 0.0001, 0.3 + 0.2 * Math.sin(a)]); }
+  const mesh = new THREE.Mesh(lathe(headPts, 96), new THREE.MeshStandardMaterial({
+    color: 0xffffff, map: grilleTex(), metalness: 0.85, roughness: 0.42, envMapIntensity: 0.9,
+  }));
+  mic.add(mesh);
+  // head trims
+  ring(0.298, 0.016, -0.3, trim);
+  ring(0.298, 0.012, 0.3, trim);
+  ring(0.275, 0.006, -0.36, new THREE.MeshStandardMaterial({ color: 0xff3b00, emissive: 0xff3b00, emissiveIntensity: 0.25, roughness: 0.5 }));
+
+  // shock mount: two clamp rings held in an outer frame by crossed elastic cords
+  const cordGeo = new THREE.CylinderGeometry(0.008, 0.008, 1, 8);
+  const cord = (a, b) => {
+    const m = new THREE.Mesh(cordGeo, rubber);
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    m.position.copy(mid);
+    m.scale.y = a.distanceTo(b);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+    mic.add(m);
+  };
+  const RI = 0.285, RO = 0.47;
+  [-0.62, -0.98].forEach((y) => {
+    ring(RI, 0.022, y, rubber);
+    ring(RO, 0.016, y, trim);
+    for (let k = 0; k < 4; k++) {
+      const a0 = (k / 4) * Math.PI * 2 + Math.PI / 4;
+      const a1 = a0 + Math.PI / 4;
+      cord(new THREE.Vector3(Math.cos(a0) * RI, y + 0.05, Math.sin(a0) * RI), new THREE.Vector3(Math.cos(a1) * RO, y - 0.05, Math.sin(a1) * RO));
+      cord(new THREE.Vector3(Math.cos(a1 + Math.PI / 4) * RI, y + 0.05, Math.sin(a1 + Math.PI / 4) * RI), new THREE.Vector3(Math.cos(a1) * RO, y - 0.05, Math.sin(a1) * RO));
+    }
+  });
+  // frame posts, yoke and stand
+  const post = (x, y0, y1) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, y1 - y0, 16), trim); m.position.set(x, (y0 + y1) / 2, 0); mic.add(m); };
+  post(RO, -1.22, -0.6);
+  post(-RO, -1.22, -0.6);
+  const yoke = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, RO * 2, 16), trim);
+  yoke.rotation.z = Math.PI / 2;
+  yoke.position.y = -1.22;
+  mic.add(yoke);
+  const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.07, 32), satin);
+  knob.position.y = -1.25;
+  mic.add(knob);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.52, 20), trim);
+  stem.position.y = -1.54;
   mic.add(stem);
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.05, 48), metal);
-  base.position.y = -1.42;
+  const base = new THREE.Mesh(lathe([[0, -1.8], [0.46, -1.8], [0.48, -1.79], [0.47, -1.77], [0.4, -1.75], [0.06, -1.74], [0, -1.74]], 96), new THREE.MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.9, metalness: 0.2 }));
   mic.add(base);
 
   // ---------- output node (the app's OUTPUT block) ----------
