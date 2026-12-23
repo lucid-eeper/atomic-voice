@@ -3,7 +3,7 @@
 
 use crate::devices::{self, Backend};
 use crate::dsp::{
-    composite_parametric_eq_response_db, freq_to_norm_x, lin_to_db, norm_x_to_freq,
+    composite_parametric_eq_response_db, freq_to_norm_x, lin_to_db,
     single_band_response_db, SPECTRUM_BINS,
 };
 use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
@@ -33,6 +33,14 @@ mod edit_ui;
 mod ui_log;
 #[path = "ui_fx.rs"]
 mod fxui;
+#[path = "ui_shell.rs"]
+mod shell;
+#[path = "ui_chain.rs"]
+mod chainui;
+#[path = "ui_editor.rs"]
+mod editor;
+#[path = "ui_boxes.rs"]
+mod boxes;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -125,17 +133,6 @@ enum AppPage {
 }
 
 impl AppPage {
-    /// Fixed number shown on each workspace tab, whichever others are open.
-    fn tab_number(self) -> u32 {
-        match self {
-            AppPage::Chain => 1,
-            AppPage::Audiobook => 2,
-            AppPage::Booth => 3,
-            AppPage::Edit => 4,
-            AppPage::Workspaces => 0,
-        }
-    }
-
     fn tab_name(self) -> &'static str {
         match self {
             AppPage::Chain => "CHAIN",
@@ -236,6 +233,17 @@ pub struct VoiceApp {
     asio_drivers: Vec<String>,
     applied_theme: Option<(Theme, bool)>,
     page: AppPage,
+    /// Where the settings button goes back to.
+    settings_back: AppPage,
+    /// Open drop-down and the control it hangs from.
+    menu: Option<(shell::Menu, Rect)>,
+    /// Opened by the click still being handled, so that click must not close it.
+    menu_fresh: bool,
+    /// Put the cursor in the preset menu's name field when it opens.
+    focus_new_preset: bool,
+    ch: chainui::ChainUi,
+    /// Testing aid, see `shot::Poke`.
+    poke: Option<crate::shot::Poke>,
     book_show_chapters: bool,
     recorded_sentences: std::collections::HashSet<usize>,
     /// Recorded-sentence count per chapter, kept in step with `recorded_sentences`.
@@ -350,7 +358,6 @@ pub struct VoiceApp {
     drag_eq_band: Option<usize>,
     selected_eq_band: usize,
     eq_solo_band: Option<usize>,
-    eq_scale_18db: bool,
     graph_zoom: f32,
     graph_pan: egui::Vec2,
     panning_graph: bool,
@@ -571,10 +578,15 @@ impl VoiceApp {
             new_preset_name: String::new(),
             renaming_preset: None,
             confirm_delete_preset: None,
+            settings_back: AppPage::Chain,
+            menu: None,
+            menu_fresh: false,
+            focus_new_preset: false,
+            ch: Default::default(),
+            poke: crate::shot::Poke::from_env(),
             drag_eq_band: None,
             selected_eq_band: 0,
             eq_solo_band: None,
-            eq_scale_18db: false,
             graph_zoom: 1.0,
             graph_pan: egui::Vec2::ZERO,
             panning_graph: false,
@@ -1000,6 +1012,7 @@ impl VoiceApp {
             ),
             UpdateState::ReadyToRestart(_) => ("Restarting to install…".to_string(), pal.muted),
             UpdateState::Error(e) => (format!("Update failed: {e}"), pal.accent),
+            _ if crate::test_build::ON => ("This is a test build. It never updates itself.".to_string(), pal.muted),
             _ => ("Checks voice.lucideeper.com for a newer version.".to_string(), pal.muted),
         };
         let _ = desc_col;
@@ -1210,8 +1223,8 @@ impl VoiceApp {
                         ui.label(RichText::new("4. TEST IT").monospace().strong().size(13.0).color(pal.ink));
                         let running = matches!(self.state, EngineState::Running { .. });
                         if !running {
-                            body(ui, "Press START to turn the audio on.");
-                            if ink_button_w(ui, pal, "START", true, self.devices_ready(), 120.0, 28.0) {
+                            body(ui, "Press GO LIVE to turn the audio on.");
+                            if ink_button_w(ui, pal, "GO LIVE", true, self.devices_ready(), 120.0, 28.0) {
                                 self.start();
                             }
                             if !self.devices_ready() {
@@ -1232,10 +1245,10 @@ impl VoiceApp {
                                 self.channel_pills_ui(ui, pal);
                             });
                             if self.s.muted {
-                                ui.label(RichText::new("Your mic is muted. Press MUTE in the top bar to unmute.").monospace().size(11.0).color(pal.amber));
+                                ui.label(RichText::new("Your mic is muted. Press the mic button at the bottom left to unmute.").monospace().size(11.0).color(pal.amber));
                             }
                         }
-                        body(ui, "To hear yourself, wear headphones and turn on MONITOR in the top bar. Start with low headphone volume; feedback can be loud.");
+                        body(ui, "To hear yourself, wear headphones and turn on HEAR MYSELF at the bottom right. Start with low headphone volume; feedback can be loud.");
                     }
                     _ => {
                         ui.label(RichText::new("5. TROUBLESHOOTING LOG").monospace().strong().size(13.0).color(pal.ink));
@@ -1592,12 +1605,13 @@ impl VoiceApp {
                 },
             );
         });
+        settings_group(ui, pal, w, |ui, rw| self.voice_pictures_settings_ui(ui, pal, rw));
         settings_group(ui, pal, w, |ui, rw| self.visual_style_settings_ui(ui, pal, rw));
     }
 
     fn audio_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
         settings_group(ui, pal, w, |ui, rw| {
-            settings_row(ui, pal, rw, "Start audio when the app opens", "Starts your mic chain automatically every time Atomic Voice opens, so you never have to press START.", |ui| {
+            settings_row(ui, pal, rw, "Start audio when the app opens", "Starts your mic chain automatically every time Atomic Voice opens, so you never have to press GO LIVE.", |ui| {
                 ink_switch(ui, pal, &mut self.s.start_on_launch);
             });
             #[cfg(windows)]
@@ -1812,11 +1826,11 @@ impl VoiceApp {
     /// Tabs shown in the top bar, in order. Chain is always first.
     fn open_tabs(&self) -> Vec<AppPage> {
         let mut tabs = vec![AppPage::Chain];
-        if self.s.ws_audiobook {
-            tabs.push(AppPage::Audiobook);
-        }
         if self.s.ws_booth {
             tabs.push(AppPage::Booth);
+        }
+        if self.s.ws_audiobook {
+            tabs.push(AppPage::Audiobook);
         }
         if self.s.ws_edit {
             tabs.push(AppPage::Edit);
@@ -2605,6 +2619,27 @@ fn ink_scrub_bar_fmt(
     width: f32,
     fmt: impl Fn(f32) -> String,
 ) {
+    let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
+    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(100.0).floor(), 26.0), sense);
+    scrub_bar(ui, pal, snap_rect(raw_rect), resp, label, value, range, default, enabled, false, fmt);
+}
+
+/// Handling and drawing of every slider bar. `big` is the 36-point bar of the CHAIN page.
+#[allow(clippy::too_many_arguments)]
+fn scrub_bar(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    rect: Rect,
+    resp: egui::Response,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    default: f32,
+    enabled: bool,
+    big: bool,
+    fmt: impl Fn(f32) -> String,
+) {
+    let (label_fs, value_fs, pad) = if big { (13.0, 13.0, 9.0) } else { (10.5, 11.0, 4.0) };
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
@@ -2614,9 +2649,6 @@ fn ink_scrub_bar_fmt(
     let mut active_edit: Option<(egui::Id, String, bool)> =
         ui.ctx().data(|d| d.get_temp(edit_store_id));
 
-    let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(100.0).floor(), 26.0), sense);
-    let rect = snap_rect(raw_rect);
     let slider_id = resp.id;
     let is_editing = enabled && active_edit.as_ref().is_some_and(|(id, _, _)| *id == slider_id);
 
@@ -2626,10 +2658,10 @@ fn ink_scrub_bar_fmt(
         p.rect_filled(rect, 0.0, pal.recessed);
         p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
         p.text(
-            Pos2::new(rect.left() + 8.0, rect.center().y),
+            Pos2::new(rect.left() + pad + 4.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::monospace(10.5),
+            egui::FontId::monospace(label_fs),
             pal.ink,
         );
 
@@ -2644,7 +2676,7 @@ fn ink_scrub_bar_fmt(
                 ui.set_min_size(edit_rect.size());
                 egui::TextEdit::singleline(&mut buf)
                     .id(te_id)
-                    .font(egui::FontId::monospace(11.0))
+                    .font(egui::FontId::monospace(value_fs))
                     .text_color(pal.ink)
                     .frame(egui::Frame::NONE)
                     .align(egui::Align2::RIGHT_CENTER)
@@ -2716,6 +2748,36 @@ fn ink_scrub_bar_fmt(
                 *value = (*value + steps * step).clamp(min, max);
             }
         }
+    }
+
+    if big {
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, pal.recessed);
+        let inner = rect.shrink(2.0);
+        let norm = ((*value - min) / span).clamp(0.0, 1.0);
+        let edge = (inner.left() + inner.width() * norm).round();
+        shell::dotted_fill(p, pal, Rect::from_min_max(inner.min, Pos2::new(edge, inner.bottom())), enabled);
+        let hot = enabled && (resp.hovered() || resp.dragged());
+        if enabled {
+            let e = edge.clamp(inner.left() + 2.0, inner.right() - 1.0);
+            p.rect_filled(Rect::from_min_max(Pos2::new(e - 2.0, inner.top()), Pos2::new(e + 1.0, inner.bottom())), 0.0, pal.accent);
+        }
+        p.rect_stroke(rect, 0.0, Stroke::new(2.0, if hot { pal.dim() } else { pal.border }), egui::StrokeKind::Inside);
+        let col = if enabled { pal.ink } else { pal.faint() };
+        let val = fmt(*value);
+        if label.is_empty() {
+            // A bar without words only tells its value while it is being used.
+            if hot {
+                paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
+            }
+            return;
+        }
+        let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x;
+        let lr = Rect::from_min_max(Pos2::new(rect.left() + pad, rect.top()), Pos2::new(rect.right() - pad - vw - 10.0, rect.bottom()));
+        let vr = Rect::from_min_max(Pos2::new(rect.right() - pad - vw - 6.0, rect.top()), Pos2::new(rect.right() - pad, rect.bottom()));
+        paint_fitted_text(p, lr, egui::Align2::LEFT_CENTER, label, label_fs, 8.0, col);
+        paint_fitted_text(p, vr, egui::Align2::RIGHT_CENTER, &val, value_fs, 8.0, col);
+        return;
     }
 
     let p = ui.painter();
@@ -2880,56 +2942,9 @@ fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, 
     }
 }
 
-fn ink_toggle(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool) -> bool {
-    let w = (measure_mono_text_w(ui, label, 10.0) + 32.0).max(74.0);
-    ink_toggle_w(ui, pal, label, value, w, 26.0)
-}
-
 /// One heading style for every panel section, so sections read the same on every tab.
 fn section_title(ui: &mut egui::Ui, pal: Palette, text: &str) {
     ui.label(RichText::new(text).monospace().strong().size(11.5).color(pal.ink));
-}
-
-/// A small label painted at the vertical centre of a row of the given height, so it lines up with buttons.
-fn row_label(ui: &mut egui::Ui, text: &str, col: Color32, h: f32) {
-    let w = measure_mono_text_w(ui, text, 10.5);
-    let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::monospace(10.5), col);
-}
-
-/// A destructive action: red outline, red text and an × mark; fills red on hover.
-fn danger_button(ui: &mut egui::Ui, pal: Palette, label: &str, width: f32, height: f32) -> bool {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
-    let rect = snap_rect(raw_rect);
-    let hot = resp.hovered();
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, if hot { pal.accent } else { pal.recessed });
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-    let col = if hot { Color32::WHITE } else { pal.accent };
-    let c = Pos2::new(rect.left() + 12.0, rect.center().y);
-    let st = Stroke::new(1.6, col);
-    p.line_segment([c + egui::vec2(-3.5, -3.5), c + egui::vec2(3.5, 3.5)], st);
-    p.line_segment([c + egui::vec2(-3.5, 3.5), c + egui::vec2(3.5, -3.5)], st);
-    let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top()), Pos2::new(rect.right() - 4.0, rect.bottom()));
-    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, label, 10.5, 7.5, col);
-    resp.clicked()
-}
-
-/// A place you go to (like a workspace tab): ink fill while it is the open page.
-fn nav_button(ui: &mut egui::Ui, pal: Palette, label: &str, active: bool, width: f32, height: f32) -> bool {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
-    let rect = snap_rect(raw_rect);
-    let p = ui.painter();
-    let fill = if active { pal.ink } else if resp.hovered() { pal.surface } else { pal.recessed };
-    p.rect_filled(rect, 0.0, fill);
-    let border = if resp.hovered() && !active { pal.accent } else if active { pal.ink } else { pal.border };
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
-    let txt = if active { pal.bg } else { pal.ink };
-    paint_fitted_text(p, rect.shrink2(egui::vec2(4.0, 0.0)), egui::Align2::CENTER_CENTER, label, 10.5, 7.5, txt);
-    resp.clicked()
 }
 
 fn ink_button_w(
@@ -3034,83 +3049,6 @@ fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabl
     ink_button_w(ui, pal, label, primary, enabled, w, height)
 }
 
-#[derive(Clone, Copy)]
-enum WinIcon {
-    Fullscreen,
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
-}
-
-fn ink_win_icon_button(ui: &mut egui::Ui, pal: Palette, icon: WinIcon, active: bool) -> bool {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
-    let rect = snap_rect(raw_rect);
-    let p = ui.painter();
-    let hot = resp.hovered();
-    let is_close = matches!(icon, WinIcon::Close);
-    let fill = if (is_close && hot) || active {
-        pal.accent
-    } else if hot {
-        pal.surface
-    } else {
-        pal.recessed
-    };
-    let border = if hot || active { pal.accent } else { pal.border };
-    p.rect_filled(rect, 0.0, fill);
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
-    let fg = if (is_close && hot) || active { Color32::WHITE } else { pal.ink };
-    let c = rect.center() + egui::vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
-    let st = Stroke::new(1.5, fg);
-    match icon {
-        WinIcon::Close => {
-            p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], st);
-            p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], st);
-        }
-        WinIcon::Minimize => {
-            p.line_segment([c + egui::vec2(-5.0, 3.0), c + egui::vec2(5.0, 3.0)], st);
-        }
-        WinIcon::Maximize => {
-            p.rect_stroke(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, st, egui::StrokeKind::Inside);
-        }
-        WinIcon::Restore => {
-            p.rect_stroke(Rect::from_center_size(c + egui::vec2(-1.5, 1.5), egui::vec2(7.0, 7.0)), 0.0, st, egui::StrokeKind::Inside);
-            p.line_segment([c + egui::vec2(-1.0, -3.5), c + egui::vec2(4.5, -3.5)], st);
-            p.line_segment([c + egui::vec2(4.5, -3.5), c + egui::vec2(4.5, 2.0)], st);
-        }
-        WinIcon::Fullscreen => {
-            let d = 5.0;
-            let k = 2.5;
-            p.line_segment([c + egui::vec2(-d, -d + k), c + egui::vec2(-d, -d)], st);
-            p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(-d + k, -d)], st);
-            p.line_segment([c + egui::vec2(d - k, -d), c + egui::vec2(d, -d)], st);
-            p.line_segment([c + egui::vec2(d, -d), c + egui::vec2(d, -d + k)], st);
-            p.line_segment([c + egui::vec2(-d, d - k), c + egui::vec2(-d, d)], st);
-            p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(-d + k, d)], st);
-            p.line_segment([c + egui::vec2(d - k, d), c + egui::vec2(d, d)], st);
-            p.line_segment([c + egui::vec2(d, d), c + egui::vec2(d, d - k)], st);
-        }
-    }
-    resp.clicked()
-}
-
-fn splitter_h(ui: &mut egui::Ui, pal: Palette, width: f32) -> f32 {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::drag());
-    let rect = snap_rect(raw_rect);
-    let hot = resp.hovered() || resp.dragged();
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-    }
-    let p = ui.painter();
-    let col = if hot { pal.accent } else { pal.border.linear_multiply(0.8) };
-    p.line_segment([Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)], Stroke::new(1.0, col));
-    // A visible pill so the panel reads as resizable.
-    p.rect_filled(Rect::from_center_size(rect.center(), egui::vec2(44.0, 4.0)), 2.0, if hot { pal.accent } else { pal.border });
-    let dy = if resp.dragged() { resp.drag_delta().y } else { 0.0 };
-    let _ = resp.on_hover_text("Drag to resize the panel");
-    dy
-}
-
 /// A grip under (or above, with `invert`) a graph: drag to change `h`, double-click to reset it.
 fn graph_resize_grip(ui: &mut egui::Ui, pal: Palette, h: &mut f32, min: f32, max: f32, default: f32, invert: bool) {
     let w = ui.available_width();
@@ -3206,20 +3144,6 @@ fn ink_segmented<T: PartialEq + Copy>(
     enabled: bool,
 ) -> bool {
     ink_segmented_h(ui, pal, value, items, enabled, 26.0)
-}
-
-fn draw_cad_dots(p: &egui::Painter, rect: Rect, pal: Palette) {
-    let col = pal.ink.linear_multiply(0.14);
-    let step = 18.0;
-    let mut x = (rect.left() + 10.0).round();
-    while x < rect.right() - 6.0 {
-        let mut y = (rect.top() + 10.0).round();
-        while y < rect.bottom() - 6.0 {
-            p.circle_filled(Pos2::new(x, y), 0.9, col);
-            y += step;
-        }
-        x += step;
-    }
 }
 
 fn draw_bayer_wave(
@@ -3466,6 +3390,12 @@ fn index_after_remove(idx: Option<usize>, removed: usize) -> Option<usize> {
 }
 
 impl eframe::App for VoiceApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(p) = &mut self.poke {
+            p.feed(raw);
+        }
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.s.ws_audiobook {
             self.s.reader_word_idx = self.reader_follower.cursor;
@@ -4006,7 +3936,7 @@ impl VoiceApp {
         let live_stats = match &self.state {
             EngineState::Running { stats, .. } => Some(stats.clone()),
             _ => self.rv.demo.as_mut().map(|d| {
-                d.tick(dt);
+                d.tick(dt, &self.params);
                 d.stats.clone()
             }),
         };
@@ -4046,6 +3976,7 @@ impl VoiceApp {
                 self.disp_text_timer += VISUAL_STEP;
                 if self.disp_text_timer >= 0.14 {
                     self.disp_text_timer = 0.0;
+                    self.rv.bar_text = (self.rv.hold_in, self.rv.hold_out);
                     self.shown_in_db = self.disp_in_db;
                     self.shown_out_db = self.disp_out_db;
                     if self.out_is_silent && self.disp_out_db > -57.0 {
@@ -4187,353 +4118,9 @@ impl VoiceApp {
 
         prof::add("pre", t_frame.elapsed());
         let t_bar = std::time::Instant::now();
-        // --- Zero-Jitter Frameless Top Bar -----------------------------------
-        egui::Panel::top("dither_topbar").show(ui, |ui| {
-            // 7 above and 1 below: the window's outer frame sits above the bar, so this centres
-            // the buttons between that frame and the line under the bar.
-            ui.add_space(7.0);
-            let full_w = ui.available_width();
-            let (raw_row, _) = ui.allocate_exact_size(egui::vec2(full_w, 26.0), egui::Sense::hover());
-            let row = snap_rect(raw_row);
-
-            // The whole title row is a drag handle. It is registered before the buttons, so any
-            // button on top of it still gets its clicks; every empty spot drags the window.
-            let drag_resp = ui.interact(row.expand2(egui::vec2(0.0, 4.0)), ui.scope_id().with("titlebar_drag"), egui::Sense::click_and_drag());
-            if drag_resp.drag_started() && !self.is_fullscreen {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            if drag_resp.double_clicked() && !self.is_fullscreen {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
-            }
-
-            let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
-            let dot = match &self.state {
-                EngineState::Running { .. } if self.s.muted || recording => pal.accent,
-                EngineState::Running { .. } => pal.ok,
-                EngineState::Starting { .. } => pal.amber,
-                EngineState::Failed(_) => pal.accent,
-                EngineState::Stopped => pal.muted,
-            };
-
-            // Left Fixed Cluster
-            let left_w = 640.0_f32.min(row.width() * 0.62);
-            let left_rect = Rect::from_min_size(row.min, egui::vec2(left_w, 26.0));
-            let mut left_used_max_x = left_rect.left();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (logo_r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                    draw_logo_vector(ui.painter(), snap_rect(logo_r));
-                    let (led_r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                    ui.painter().rect_filled(snap_rect(led_r), 0.0, dot);
-                    ui.add(egui::Label::new(RichText::new("ATOMIC VOICE").monospace().strong().size(13.0).color(pal.ink)).selectable(false));
-                    beta_badge(ui, pal);
-                    ui.add_space(4.0);
-
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    // Workspace tabs: Chain is pinned; others have a close box that frees their memory.
-                    let mut close_req = None;
-                    for pg in self.open_tabs() {
-                        let active = self.page == pg;
-                        let closable = pg != AppPage::Chain;
-                        let lbl = format!("{:02} // {}", pg.tab_number(), pg.tab_name());
-                        let x_w = if closable { 22.0 } else { 0.0 };
-                        let tab_w = (measure_mono_text_w(ui, &lbl, 10.5) + 24.0 + x_w).max(96.0);
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(tab_w, 24.0), egui::Sense::click());
-                        let r = snap_rect(r);
-                        let x_r = Rect::from_min_max(Pos2::new(r.right() - x_w, r.top()), r.max);
-                        let over_x = closable && resp.hover_pos().is_some_and(|p| x_r.contains(p));
-                        let p = ui.painter();
-                        p.rect_filled(r, 0.0, if active { pal.ink } else { pal.recessed });
-                        p.rect_stroke(
-                            r,
-                            0.0,
-                            Stroke::new(1.5, if resp.hovered() { pal.accent } else { pal.border }),
-                            egui::StrokeKind::Inside,
-                        );
-                        let fg = if active { pal.bg } else { pal.ink };
-                        let has_rec_dot = recording && active && matches!(pg, AppPage::Audiobook | AppPage::Booth);
-                        if has_rec_dot {
-                            p.circle_filled(Pos2::new(r.left() + 8.0, r.center().y), 3.0, pal.accent);
-                        }
-                        let lbl_r = Rect::from_min_max(
-                            Pos2::new(r.left() + if has_rec_dot { 12.0 } else { 0.0 }, r.top()),
-                            Pos2::new(r.right() - x_w, r.bottom()),
-                        );
-                        paint_fitted_text(p, lbl_r, egui::Align2::CENTER_CENTER, &lbl, 10.5, 8.0, fg);
-                        if closable {
-                            let blocked = recording;
-                            if over_x && !blocked {
-                                p.rect_filled(x_r.shrink(3.0), 0.0, pal.accent);
-                            }
-                            let c = x_r.center();
-                            let col = if over_x && !blocked { pal.bg } else if blocked { pal.muted } else { fg };
-                            let st = Stroke::new(1.5, col);
-                            p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], st);
-                            p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], st);
-                            let close_click = (resp.clicked() && over_x) || resp.middle_clicked();
-                            if over_x {
-                                let _ = resp.clone().on_hover_text(if blocked {
-                                    "Stop recording before closing a tab"
-                                } else {
-                                    "Close tab (frees its memory)"
-                                });
-                            }
-                            if close_click && !blocked {
-                                close_req = Some(pg);
-                            } else if resp.clicked() && !over_x {
-                                self.page = pg;
-                            }
-                        } else if resp.clicked() {
-                            self.page = pg;
-                        }
-                    }
-                    // + tab: add a closed workspace. Hidden once every workspace is open.
-                    if !(self.s.ws_audiobook && self.s.ws_booth && self.s.ws_edit) {
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
-                        let r = snap_rect(r);
-                        let on = self.add_menu_open;
-                        let p = ui.painter();
-                        p.rect_filled(r, 0.0, if on { pal.ink } else { pal.recessed });
-                        p.rect_stroke(
-                            r,
-                            0.0,
-                            Stroke::new(1.5, if resp.hovered() || on { pal.accent } else { pal.border }),
-                            egui::StrokeKind::Inside,
-                        );
-                        let c = r.center();
-                        let st = Stroke::new(1.5, if on { pal.bg } else { pal.ink });
-                        p.line_segment([c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)], st);
-                        p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 5.0)], st);
-                        if resp.clicked() {
-                            self.add_menu_open = !self.add_menu_open;
-                        }
-                        self.add_anchor = r;
-                        let _ = resp.on_hover_text("Open a workspace tab");
-                    } else {
-                        self.add_menu_open = false;
-                    }
-                    if let Some(pg) = close_req {
-                        self.close_workspace(pg);
-                    }
-
-                    // Update button only while there is something to act on; the version and
-                    // "check for updates" live at the top of Settings.
-                    ui.add_space(6.0);
-                    match self.updater.state() {
-                        crate::updater::UpdateState::Available(m) => {
-                            let lbl = format!("UPDATE v{} · WHAT'S NEW", m.version);
-                            if ink_button(ui, pal, &lbl, true, true, 24.0) {
-                                // Show what's in it first; the install button is at the top of Settings.
-                                self.page = AppPage::Workspaces;
-                                self.settings_section = SettingsSection::General;
-                            }
-                        }
-                        crate::updater::UpdateState::Downloading(_) => {
-                            let _ = ink_button(ui, pal, "UPDATING...", true, false, 24.0);
-                        }
-                        crate::updater::UpdateState::ReadyToRestart(_) => {
-                            let _ = ink_button(ui, pal, "RESTART...", true, false, 24.0);
-                        }
-                        crate::updater::UpdateState::Error(err) => {
-                            let resp = ui
-                                .horizontal(|ui| {
-                                    if ink_button(ui, pal, "UPDATE ERROR", true, true, 24.0) {
-                                        self.updater.check_now();
-                                    }
-                                })
-                                .response;
-                            let _ = resp.on_hover_text(format!("Update failed: {err}\nClick to retry, or see Settings for a link to the website."));
-                        }
-                        _ => {}
-                    }
-                    left_used_max_x = ui.min_rect().right();
-                });
-            });
-
-            // Right Fixed Cluster (invariant total width: no layout shift ever)
-            let right_w = 608.0_f32.min((row.width() - left_w - 8.0).max(340.0));
-            let right_rect = Rect::from_min_max(
-                Pos2::new((row.right() - right_w).max(left_used_max_x + 8.0), row.top()),
-                row.max,
-            );
-            // Keep at least 24 px of empty, draggable title bar: drop the meter pill first and then
-            // the telemetry capsule (still shown when it carries an error) when the window is narrow.
-            // Widths match the buttons below: 4 window icons (26), SETTINGS 76, START 56,
-            // MUTE 60, MONITOR 84, 4 px gaps; then the 176 px status capsule and 124 px meter.
-            const RIGHT_CORE_W: f32 = 4.0 * 26.0 + 76.0 + 56.0 + 60.0 + 84.0 + 8.0 * 4.0;
-            let right_room = row.right() - left_used_max_x - 8.0 - 24.0;
-            let show_tel = right_room >= RIGHT_CORE_W + 180.0;
-            let show_meter = right_room >= RIGHT_CORE_W + 180.0 + 128.0;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if ink_win_icon_button(ui, pal, WinIcon::Close, false) {
-                        if cfg!(windows) {
-                            self.hide_to_tray(&ctx);
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
-                    if ink_win_icon_button(ui, pal, if self.is_maximized { WinIcon::Restore } else { WinIcon::Maximize }, self.is_maximized) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.is_maximized));
-                    }
-                    if ink_win_icon_button(ui, pal, WinIcon::Minimize, false) {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                    if ink_win_icon_button(ui, pal, WinIcon::Fullscreen, self.is_fullscreen) {
-                        self.is_fullscreen = !self.is_fullscreen;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
-                    }
-
-                    // One way into Settings (the old ☰ menu only repeated it; version and updates now
-                    // live at the top of the Settings page). Open SETTINGS uses the workspace tabs'
-                    // ink fill, so START stays the only orange.
-                    if nav_button(ui, pal, "SETTINGS", self.page == AppPage::Workspaces, 76.0, 24.0) {
-                        self.page = AppPage::Workspaces;
-                    }
-
-                    let running = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
-                    if running {
-                        if ink_button_w(ui, pal, "STOP", false, true, 56.0, 24.0) {
-                            self.stop();
-                        }
-                    } else if ink_button_w(ui, pal, "START", true, self.devices_ready(), 56.0, 24.0) {
-                        self.start();
-                    }
-
-                    ink_toggle_w(ui, pal, "MUTE", &mut self.s.muted, 60.0, 24.0);
-                    if ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 84.0, 24.0)
-                        && self.s.monitor_on
-                        && self.active_monitor().is_empty()
-                    {
-                        self.refresh_devices();
-                        if !self.active_monitor().is_empty() && matches!(self.state, EngineState::Running { .. }) {
-                            self.start();
-                        }
-                    }
-
-                    // Fixed-width Telemetry Capsule (148 x 24)
-                    let (tel_txt, tel_col, has_err, tel_tip) = match &self.state {
-                        EngineState::Running { stats, .. } => {
-                            let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
-                            if stream_err.is_some() {
-                                ("RECONNECT!".to_string(), pal.accent, true, stream_err)
-                            } else if stats.input_recovering.load(Ordering::Relaxed) {
-                                (
-                                    "MIC LOST · RECONNECTING".to_string(),
-                                    pal.amber,
-                                    false,
-                                    Some("The mic stopped sending audio (unplugged, asleep, or reset by Windows).\nAtomic Voice is reopening it on its own; the virtual mic stays on meanwhile.".to_string()),
-                                )
-                            } else if stats.input_os_muted.load(Ordering::Relaxed) {
-                                (
-                                    "MIC MUTED IN WINDOWS".to_string(),
-                                    pal.amber,
-                                    false,
-                                    Some("Windows has this mic muted or at 0 %, so it only sends silence.\nUnmute it in Windows Sound settings > Input (or press the mic's own mute button).".to_string()),
-                                )
-                            } else {
-                                let mode = self.params.ns_mode();
-                                let in_ms = stats.input_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
-                                let cable_ms = stats.cable_cb_frames.load(Ordering::Relaxed) as f32 / 48.0;
-                                let fill_ms = stats.cable_fill.load(Ordering::Relaxed) as f32 / 48.0;
-                                let ns_ms = mode.nominal_delay_ms();
-                                let delay = in_ms + ns_ms + fill_ms + cable_ms;
-                                let glitches = stats.cable_underruns.load(Ordering::Relaxed);
-                                let tip = format!(
-                                    "Mic on input channel {ch}. Total delay {delay:.0} ms:\n  mic {in_ms:.1} ms + denoise {ns_ms:.0} ms + buffer {fill_ms:.1} ms + virtual mic {cable_ms:.1} ms\nDropouts (short gaps in the virtual mic) since START: {glitches}\nTip: DENOISE FAST and an ASIO driver give the lowest delay.",
-                                    ch = self.s.input_channel
-                                );
-                                let no_mon = self.s.monitor_on
-                                    && matches!(&self.state, EngineState::Running { devices, .. } if devices.3.is_empty());
-                                if no_mon {
-                                    (
-                                        "NO MONITOR".to_string(),
-                                        pal.amber,
-                                        false,
-                                        Some("No monitor device is connected, so you can't hear yourself. Your mic and virtual mic keep working.\nPlug one in, or add backups under OUTPUT → MONITOR.".to_string()),
-                                    )
-                                } else {
-                                    (
-                                        if glitches > 0 {
-                                            format!("CH {} · {:.0} MS · {} DROPOUT{}", self.s.input_channel, delay, glitches, if glitches == 1 { "" } else { "S" })
-                                        } else {
-                                            format!("CH {} · {:.0} MS DELAY", self.s.input_channel, delay)
-                                        },
-                                        if glitches > 0 { pal.amber } else { pal.muted },
-                                        false,
-                                        Some(tip),
-                                    )
-                                }
-                            }
-                        }
-                        EngineState::Starting { .. } => ("LOADING…".to_string(), pal.amber, false, None),
-                        EngineState::Failed(err) => ("ERR · CLICK".to_string(), pal.accent, true, Some(err.clone())),
-                        EngineState::Stopped => ("STANDBY".to_string(), pal.muted, false, None),
-                    };
-                    if show_tel || has_err {
-                        let (tel_r, tel_resp) = ui.allocate_exact_size(egui::vec2(176.0, 24.0), egui::Sense::click());
-                        let tel_r = snap_rect(tel_r);
-                        let tp = ui.painter();
-                        tp.rect_filled(tel_r, 0.0, pal.recessed);
-                        tp.rect_stroke(
-                            tel_r,
-                            0.0,
-                            Stroke::new(1.5, if has_err { pal.accent } else { pal.border }),
-                            egui::StrokeKind::Inside,
-                        );
-                        paint_fitted_text(tp, tel_r, egui::Align2::CENTER_CENTER, &tel_txt, 10.0, 7.5, tel_col);
-                        if let Some(tip) = tel_tip {
-                            let _ = tel_resp.clone().on_hover_text(tip);
-                        }
-                        if has_err && tel_resp.clicked() {
-                            self.start();
-                        }
-
-                    }
-
-                    if show_meter && (show_tel || !has_err) && self.is_real(VisualPanel::Meters) {
-                        self.real_meter_pill(ui, pal);
-                    } else if show_meter && (show_tel || !has_err) {
-                        // Labelled level meter: mic in, virtual mic out, and gain reduction.
-                        let (mr, mresp) = ui.allocate_exact_size(egui::vec2(124.0, 24.0), egui::Sense::hover());
-                        let mr = snap_rect(mr);
-                        let mp = ui.painter();
-                        mp.rect_filled(mr, 0.0, pal.recessed);
-                        mp.rect_stroke(mr, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-                        let in_n = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
-                        let out_n = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
-                        let gr_n = ((-self.comp_gr_db - self.lim_gr_db) / 16.0).clamp(0.0, 1.0);
-                        let lbl_w = 26.0;
-                        let bx = mr.left() + 4.0 + lbl_w;
-                        let bar_w = mr.right() - 5.0 - bx;
-                        let f = egui::FontId::monospace(8.0);
-                        mp.text(Pos2::new(mr.left() + 5.0, mr.top() + 7.5), egui::Align2::LEFT_CENTER, "IN", f.clone(), pal.muted);
-                        mp.text(Pos2::new(mr.left() + 5.0, mr.top() + 16.5), egui::Align2::LEFT_CENTER, "OUT", f, pal.muted);
-                        for (k, (y, n)) in [(mr.top() + 5.0, in_n), (mr.top() + 14.0, out_n)].into_iter().enumerate() {
-                            mp.rect_filled(Rect::from_min_size(Pos2::new(bx, y), egui::vec2(bar_w, 5.0)), 0.0, pal.border.linear_multiply(0.35));
-                            let col = if k == 0 { pal.ok } else if self.meter_out > -1.0 { pal.accent } else { pal.ink };
-                            mp.rect_filled(Rect::from_min_size(Pos2::new(bx, y), egui::vec2(bar_w * n, 5.0)), 0.0, col);
-                        }
-                        if gr_n > 0.02 {
-                            mp.rect_filled(
-                                Rect::from_min_size(Pos2::new(mr.right() - 5.0 - bar_w * gr_n, mr.top() + 20.5), egui::vec2(bar_w * gr_n, 2.0)),
-                                0.0,
-                                pal.accent,
-                            );
-                        }
-                        let _ = mresp.on_hover_text(format!(
-                            "IN: your mic ({:.0} dB)\nOUT: what apps hear from the virtual mic ({})\nThin red line: how much the compressor and limiter are turning you down",
-                            self.meter_in,
-                            if self.s.muted { "muted".to_string() } else { format!("{:.0} dB", self.meter_out) }
-                        ));
-                    }
-                });
-            });
-
-            ui.add_space(1.0);
-        });
+        let none = egui::Frame::NONE;
+        egui::Panel::top("top_bar").frame(none).exact_size(shell::TOP_H).show_separator_line(false).show(ui, |ui| self.top_bar_ui(ui, pal));
+        egui::Panel::bottom("bottom_bar").frame(none).exact_size(shell::BAR_H).show_separator_line(false).show(ui, |ui| self.bottom_bar_ui(ui, pal));
 
         prof::add("bar", t_bar.elapsed());
         if self.add_menu_open {
@@ -4546,16 +4133,19 @@ impl VoiceApp {
         }
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
+        // The Chain page draws right up to the window's edges; the others keep a margin.
+        let margin = if self.page == AppPage::Chain { Margin::ZERO } else { Margin::symmetric(14, 10) };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(10)))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(margin))
             .show(ui, |ui| match self.page {
-                AppPage::Chain => self.patch_page_ui(ui, pal),
+                AppPage::Chain => self.chain_page_ui(ui, pal),
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
                 AppPage::Edit => self.edit_page_ui(ui, pal),
                 AppPage::Workspaces => self.workspaces_page_ui(ui, pal),
             });
         prof::add("page", t_page.elapsed());
+        self.menus_ui(&ctx, pal);
 
         // Bottom-right resize grip + crisp 1.5px outer frame
         let vp_rect = ctx.content_rect();
@@ -4653,39 +4243,6 @@ impl VoiceApp {
         }
     }
 
-    fn active_path_ids(&self) -> Vec<u32> {
-        let Some(start) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id) else {
-            return vec![];
-        };
-        let Some(end) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id) else {
-            return vec![];
-        };
-        let mut cur = start;
-        let mut path = vec![start];
-        for _ in 0..32 {
-            if cur == end {
-                return path;
-            }
-            let next = self
-                .s
-                .graph_wires
-                .iter()
-                .filter(|w| w.from == cur && !path.contains(&w.to))
-                .find(|w| {
-                    self.s
-                        .graph_nodes
-                        .iter()
-                        .find(|n| n.id == w.to)
-                        .is_some_and(|n| n.kind != BlueprintKind::Studio)
-                })
-                .map(|w| w.to);
-            let Some(nxt) = next else { break; };
-            path.push(nxt);
-            cur = nxt;
-        }
-        vec![]
-    }
-
     fn would_create_cycle(&self, from: u32, to: u32) -> bool {
         if from == to {
             return true;
@@ -4718,22 +4275,6 @@ impl VoiceApp {
         self.s.graph_wires.push(BlueprintWire { from, to });
     }
 
-    fn wire_near_point(&self, pt: Pos2, node_rect: &dyn Fn(f32, f32) -> Rect) -> Option<BlueprintWire> {
-        for w in &self.s.graph_wires {
-            let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
-            let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
-            let ra = node_rect(na.x, na.y);
-            let rb = node_rect(nb.x, nb.y);
-            let poly = blueprint_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
-            for seg in poly.windows(2) {
-                if dist_point_to_seg(pt, seg[0], seg[1]) < 11.0 {
-                    return Some(*w);
-                }
-            }
-        }
-        None
-    }
-
     fn push_undo(&mut self) {
         if self.undo_stack.len() >= 60 {
             self.undo_stack.remove(0);
@@ -4747,11 +4288,22 @@ impl VoiceApp {
         if let Some((nodes, wires)) = self.undo_stack.pop() {
             self.redo_stack
                 .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+            let kind = self.s.node(self.selected_node_id).map(|n| n.kind);
             self.s.graph_nodes = nodes;
             self.s.graph_wires = wires;
             self.selected_nodes
                 .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
             self.ensure_valid_graph();
+            self.keep_selected_kind(kind);
+        }
+    }
+
+    /// Moving an effect swaps what the boxes hold, so undo follows the effect, not the box.
+    fn keep_selected_kind(&mut self, kind: Option<BlueprintKind>) {
+        if self.s.node(self.selected_node_id).map(|n| n.kind) != kind {
+            if let Some(id) = self.s.graph_nodes.iter().find(|n| Some(n.kind) == kind).map(|n| n.id) {
+                self.select_box(id);
+            }
         }
     }
 
@@ -4759,11 +4311,13 @@ impl VoiceApp {
         if let Some((nodes, wires)) = self.redo_stack.pop() {
             self.undo_stack
                 .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+            let kind = self.s.node(self.selected_node_id).map(|n| n.kind);
             self.s.graph_nodes = nodes;
             self.s.graph_wires = wires;
             self.selected_nodes
                 .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
             self.ensure_valid_graph();
+            self.keep_selected_kind(kind);
         }
     }
 
@@ -4921,961 +4475,6 @@ impl VoiceApp {
         }
     }
 
-    fn auto_align_graph(&mut self) {
-        let path = self.active_path_ids();
-        let mut placed = Vec::new();
-        if !path.is_empty() {
-            let n = path.len().max(2);
-            let split = n.div_ceil(2);
-            let step_x = 0.215f32;
-            for (idx, id) in path.iter().enumerate() {
-                if let Some(node) = self.s.graph_nodes.iter_mut().find(|x| x.id == *id) {
-                    if idx < split {
-                        node.x = 0.02 + idx as f32 * step_x;
-                        node.y = 0.12;
-                    } else {
-                        let j = idx - split;
-                        node.x = 0.08 + j as f32 * step_x;
-                        node.y = 0.62;
-                    }
-                    placed.push(*id);
-                }
-            }
-        }
-        // STUDIO REC goes straight under OUTPUT: both are fed by the same box, and its cable
-        // then runs down beside OUTPUT instead of looping around it.
-        let out_x = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map_or(0.84, |n| n.x);
-        let mut extra_x = 0.04f32;
-        for node in &mut self.s.graph_nodes {
-            if !placed.contains(&node.id) {
-                if node.kind == BlueprintKind::Studio {
-                    node.x = out_x;
-                    node.y = 1.0;
-                } else {
-                    if (extra_x - out_x).abs() < 0.2 {
-                        extra_x += 0.43;
-                    }
-                    node.x = extra_x;
-                    node.y = 1.05;
-                    extra_x += 0.215;
-                }
-            }
-        }
-    }
-
-    fn node_meta(&self, kind: BlueprintKind) -> (&'static str, String, bool) {
-        match kind {
-            BlueprintKind::Input => ("INPUT", format!("CH{} · {:+.1} dB", self.s.input_channel, self.s.input_gain_db), true),
-            BlueprintKind::Hpf => ("HPF", format!("{:.0} Hz", self.s.lowcut_hz), self.s.lowcut_on),
-            BlueprintKind::Denoise => {
-                let m = match NsMode::from_u32(self.s.ns_mode) {
-                    NsMode::Off => "OFF",
-                    NsMode::Light => "LIGHT · 20ms",
-                    NsMode::Fast => "FAST · 20ms",
-                    NsMode::Best => "BEST · 40ms",
-                    NsMode::NvidiaRtx => "RTX · 10ms",
-                    NsMode::NvidiaRtxDereverb => "RTX+ECHO · 10ms",
-                    NsMode::NvidiaDereverb => "DE-ECHO · 10ms",
-                };
-                ("DENOISE", m.to_string(), self.s.ns_mode != NsMode::Off as u32)
-            }
-            BlueprintKind::Gate => {
-                let st = if !self.s.gate_on {
-                    "BYPASSED".to_string()
-                } else if self.gate_open {
-                    format!("{:.0} dB · OPEN", self.s.gate_threshold_db)
-                } else {
-                    format!("{:.0} dB · SHUT", self.s.gate_threshold_db)
-                };
-                ("GATE", st, self.s.gate_on)
-            }
-            BlueprintKind::Eq => {
-                let txt = if self.s.lowcut_on {
-                    format!("HPF {:.0}Hz · {}B", self.s.lowcut_hz, self.s.eq_bands.len())
-                } else {
-                    format!("{} BANDS", self.s.eq_bands.len())
-                };
-                ("EQ // PRO", txt, self.s.eq_on || self.s.lowcut_on)
-            }
-            BlueprintKind::DeEss => {
-                let txt = if self.deess_gr_db < -0.2 {
-                    format!("GR {:.1} dB", self.deess_gr_db)
-                } else {
-                    format!("{:.0} dB", self.s.deesser_threshold_db)
-                };
-                ("DE-ESS", txt, self.s.deesser_on)
-            }
-            BlueprintKind::Comp => {
-                let txt = if self.comp_gr_db < -0.2 {
-                    format!("{:.1}:1 · {:.1}dB", self.s.comp_ratio, self.comp_gr_db)
-                } else {
-                    format!("{:.1}:1", self.s.comp_ratio)
-                };
-                ("COMP", txt, self.s.comp_on)
-            }
-            BlueprintKind::Limiter => {
-                let txt = if self.lim_gr_db < -0.2 {
-                    format!("GR {:.1} dB", self.lim_gr_db)
-                } else {
-                    format!("{:.1} dB", self.s.limiter_ceiling_db)
-                };
-                ("LIMITER", txt, true)
-            }
-            BlueprintKind::VoiceFx => {
-                let txt = if !self.s.fx_on {
-                    "OFF".into()
-                } else {
-                    format!("{} · {:+.1}st", VoicePreset::from_u32(self.s.fx_preset).label(), self.s.fx_pitch_st)
-                };
-                ("VOICE FX", txt, self.s.fx_on)
-            }
-            BlueprintKind::AiVoice => {
-                let txt = if !self.s.ai_on {
-                    "OFF".into()
-                } else if self.s.ai_model.is_empty() {
-                    "NO MODEL".into()
-                } else {
-                    let short: String = self.s.ai_model.chars().take(12).collect();
-                    format!("{} · {:+.0}st", short, self.s.ai_pitch_st)
-                };
-                ("AI VOICE", txt, self.s.ai_on)
-            }
-            k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.native_fx_meta(k),
-            BlueprintKind::Output => ("OUTPUT", if self.s.muted { "MUTED".into() } else { format!("{:+.1} dB", self.s.output_gain_db) }, !self.s.muted),
-            BlueprintKind::Studio => (
-                "STUDIO REC",
-                match (self.s.ws_audiobook, self.s.ws_booth) {
-                    (true, true) => "AUDIOBOOK · BOOTH".into(),
-                    (true, false) => "AUDIOBOOK".into(),
-                    (false, true) => "BOOTH".into(),
-                    (false, false) => "NONE OPEN".into(),
-                },
-                true,
-            ),
-        }
-    }
-
-    fn patch_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        self.ensure_valid_graph();
-        let total_h = ui.available_height();
-        let sel_kind = self
-            .s
-            .graph_nodes
-            .iter()
-            .find(|n| n.id == self.selected_node_id)
-            .map(|n| n.kind)
-            .unwrap_or(BlueprintKind::Denoise);
-        let min_insp = if sel_kind == BlueprintKind::Eq { 270.0 } else { 245.0 };
-        let max_insp = (total_h - 170.0).max(min_insp);
-        let insp_h = self.s.patch_inspector_h.clamp(min_insp, max_insp);
-        let canvas_h = (total_h - insp_h - 10.0).max(160.0);
-        let canvas_w = ui.available_width();
-
-        let (raw_canvas_rect, canvas_resp) = ui.allocate_exact_size(egui::vec2(canvas_w, canvas_h), egui::Sense::click_and_drag());
-        let canvas_rect = snap_rect(raw_canvas_rect);
-        let pointer_pos = ui.ctx().pointer_latest_pos();
-        let pointer_released = ui.input(|i| i.pointer.any_released());
-        let pointer_clicked = ui.input(|i| i.pointer.primary_clicked());
-        let shift_held = ui.input(|i| i.modifiers.shift);
-        let alt_held = ui.input(|i| i.modifiers.alt);
-        let ctrl_held = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let space_held = ui.input(|i| i.key_down(egui::Key::Space));
-        let mid_down = ui.input(|i| i.pointer.middle_down());
-
-        // Fixed world-space Blueprint workspace (resizing inspector covers workspace cleanly instead of squishing nodes)
-        const WORLD_W: f32 = 1220.0;
-        const WORLD_H: f32 = 460.0;
-        const BASE_CARD_W: f32 = 158.0;
-        const BASE_CARD_H: f32 = 72.0;
-        const WORLD_SPAN_X: f32 = WORLD_W - BASE_CARD_W - 36.0;
-        const WORLD_SPAN_Y: f32 = WORLD_H - BASE_CARD_H - 52.0;
-
-        if self.spawn_menu_pos.is_none() {
-            if let Some(ptr) = pointer_pos {
-                if canvas_rect.contains(ptr) {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                    if scroll.abs() > 0.1 {
-                        let old_z = self.graph_zoom;
-                        let factor = (scroll * 0.0018).exp().clamp(0.94, 1.06);
-                        let new_z = (old_z * factor).clamp(0.45, 1.85);
-                        let rel = ptr - canvas_rect.min - self.graph_pan;
-                        self.graph_pan -= rel * (new_z / old_z - 1.0);
-                        self.graph_zoom = new_z;
-                    }
-                }
-            }
-        }
-
-        let over_canvas = pointer_pos.is_some_and(|pt| canvas_rect.contains(pt));
-        if over_canvas && (mid_down || (space_held && canvas_resp.dragged())) {
-            self.panning_graph = true;
-            self.graph_pan += ui.input(|i| i.pointer.delta());
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if pointer_released || !mid_down {
-            self.panning_graph = false;
-        }
-
-        let z = self.graph_zoom;
-        let pan = self.graph_pan;
-        let card_w = (BASE_CARD_W * z).round();
-        let card_h = (BASE_CARD_H * z).round();
-        let node_rect = |x: f32, y: f32| -> Rect {
-            let wx = 18.0 + x * WORLD_SPAN_X;
-            let wy = 36.0 + y * WORLD_SPAN_Y;
-            let px = (canvas_rect.left() + pan.x + wx * z).round();
-            let py = (canvas_rect.top() + pan.y + wy * z).round();
-            Rect::from_min_size(Pos2::new(px, py), egui::vec2(card_w, card_h))
-        };
-
-        let hovered_wire = if self.active_wire.is_none() {
-            pointer_pos.and_then(|pt| {
-                let over_node = self.s.graph_nodes.iter().any(|n| node_rect(n.x, n.y).expand(12.0).contains(pt));
-                if over_node { None } else { self.wire_near_point(pt, &node_rect) }
-            })
-        } else {
-            None
-        };
-
-        if canvas_resp.secondary_clicked() {
-            self.spawn_menu_pos = canvas_resp.interact_pointer_pos();
-            self.active_wire = None;
-            self.wire_click_mode = false;
-        }
-        if canvas_resp.clicked() {
-            self.spawn_menu_pos = None;
-            if let Some(hw) = hovered_wire {
-                if alt_held {
-                    self.push_undo();
-                    self.s.graph_wires.retain(|w| *w != hw);
-                }
-            } else if !shift_held && !ctrl_held {
-                self.selected_nodes.clear();
-            }
-            if self.wire_click_mode {
-                self.active_wire = None;
-                self.wire_click_mode = false;
-            }
-        }
-        if canvas_resp.drag_started() && self.active_wire.is_none() && !self.panning_graph && !mid_down && !space_held {
-            if let Some(pos) = pointer_pos {
-                self.marquee_start = Some(pos);
-            }
-        }
-        if !ui.ctx().egui_wants_keyboard_input()
-            && self.setup_step.is_none()
-            && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
-        {
-            self.delete_selected_nodes(shift_held);
-        }
-
-        ui.painter().rect_filled(canvas_rect, 0.0, pal.recessed);
-        let p = &ui.painter().with_clip_rect(canvas_rect);
-        draw_cad_dots(p, canvas_rect, pal);
-
-        let active_path = self.active_path_ids();
-        let running = matches!(self.state, EngineState::Running { .. }) || self.rv.demo.is_some();
-        let pulse_r = 3.0 + ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) * 2.5;
-        let shadow_col = if pal.dark { Color32::from_black_alpha(185) } else { Color32::from_black_alpha(60) };
-
-        // Draw Bezier wires (under-shadow casing + directional arrowheads + 3 signal beads)
-        for (w_idx, w) in self.s.graph_wires.iter().enumerate() {
-            let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == w.from) else { continue; };
-            let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == w.to) else { continue; };
-            let ra = node_rect(na.x, na.y);
-            let rb = node_rect(nb.x, nb.y);
-            let poly = blueprint_wire_polyline(Pos2::new(ra.right(), ra.center().y), Pos2::new(rb.left(), rb.center().y));
-
-            let is_hovered = hovered_wire == Some(*w);
-            let is_sel_in = w.to == self.selected_node_id;
-            let is_sel_out = w.from == self.selected_node_id;
-            let on_active_path = active_path.contains(&w.from) && (active_path.contains(&w.to) || nb.kind == BlueprintKind::Studio);
-
-            let (wire_col, stroke_w) = if is_hovered {
-                (pal.accent, 3.4)
-            } else if is_sel_in {
-                (pal.ok, 3.0)
-            } else if is_sel_out {
-                (pal.accent, 3.0)
-            } else if on_active_path && !self.s.muted {
-                (pal.ink.linear_multiply(0.9), 2.4)
-            } else {
-                (pal.border, 1.8)
-            };
-
-            for seg in poly.windows(2) {
-                p.line_segment([seg[0], seg[1]], Stroke::new(stroke_w + 2.6, shadow_col));
-            }
-            for (s_idx, seg) in poly.windows(2).enumerate() {
-                if on_active_path || is_sel_in || is_sel_out || is_hovered || s_idx % 2 == 0 {
-                    p.line_segment([seg[0], seg[1]], Stroke::new(stroke_w, wire_col));
-                }
-            }
-
-            // Directional arrowheads at midpoint (t = 0.52) and pin entry (t = 0.96)
-            let (mid_pt, mid_dir) = sample_polyline(&poly, 0.52);
-            draw_arrowhead(p, mid_pt, mid_dir, 6.5, wire_col);
-            let (end_pt, end_dir) = sample_polyline(&poly, 0.96);
-            draw_arrowhead(p, end_pt, end_dir, 5.0, wire_col);
-
-            if running && on_active_path && !self.s.muted {
-                // Signal beads: full orange only on the hovered or selected wire; elsewhere one small bead in the wire's colour.
-                let focus = is_hovered || is_sel_in || is_sel_out;
-                let (beads, r, col) = if focus { (3, pulse_r, pal.accent) } else { (1, pulse_r * 0.6, wire_col) };
-                for bead in 0..beads {
-                    let t = (self.anim_t * 0.42 + w_idx as f32 * 0.17 + bead as f32 * 0.333) % 1.0;
-                    let (pt, _) = sample_polyline(&poly, t);
-                    p.circle_filled(pt, r, col);
-                }
-            }
-        }
-
-        // Draw live drag/click wiring preview
-        if let Some(aw) = self.active_wire {
-            if let Some(ptr) = pointer_pos {
-                let (p0, p3) = match aw {
-                    ActiveWire::FromOut(id) => {
-                        let Some(na) = self.s.graph_nodes.iter().find(|n| n.id == id) else { return; };
-                        let ra = node_rect(na.x, na.y);
-                        (Pos2::new(ra.right(), ra.center().y), ptr)
-                    }
-                    ActiveWire::FromIn(id) => {
-                        let Some(nb) = self.s.graph_nodes.iter().find(|n| n.id == id) else { return; };
-                        let rb = node_rect(nb.x, nb.y);
-                        (ptr, Pos2::new(rb.left(), rb.center().y))
-                    }
-                };
-                let pts = blueprint_bezier_points(p0, p3);
-                let mut prev = pts[0];
-                for s in 1..=28 {
-                    let cur = eval_bezier(pts, s as f32 / 28.0);
-                    p.line_segment([prev, cur], Stroke::new(5.0, shadow_col));
-                    p.line_segment([prev, cur], Stroke::new(2.5, pal.accent));
-                    prev = cur;
-                }
-                draw_arrowhead(p, eval_bezier(pts, 0.55), eval_bezier_tangent(pts, 0.55), 6.5, pal.accent);
-            }
-        }
-
-        // Paint Node Visuals first, then register interactive hitboxes in strict Z-order:
-        // 1) Node body (shrunk horizontally so pins stay clear)
-        // 2) Delete × button
-        // 3) Input & Output pins (highest Z-order — never stolen by node drag!)
-        let mut to_delete: Option<u32> = None;
-        let mut connect_pair: Option<(u32, u32)> = None;
-        let mut unlink_in: Option<u32> = None;
-        let mut unlink_out: Option<u32> = None;
-        let mut new_wire_start: Option<(ActiveWire, bool)> = None;
-        let mut finish_wire = false;
-
-        let nodes_snapshot = self.s.graph_nodes.clone();
-        for n in &nodes_snapshot {
-            let rect = node_rect(n.x, n.y);
-            let (title, val, active) = self.node_meta(n.kind);
-            let sel = self.selected_node_id == n.id || self.selected_nodes.contains(&n.id);
-            let on_path = active_path.contains(&n.id);
-            let path_order = active_path.iter().position(|&id| id == n.id);
-            let can_delete = !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output);
-            let has_in = n.kind != BlueprintKind::Input;
-            let has_out = !matches!(n.kind, BlueprintKind::Output | BlueprintKind::Studio);
-
-            let in_pin_pos = Pos2::new(rect.left(), rect.center().y);
-            let out_pin_pos = Pos2::new(rect.right(), rect.center().y);
-            let in_wired = self.s.graph_wires.iter().any(|w| w.to == n.id);
-            let out_wired = self.s.graph_wires.iter().any(|w| w.from == n.id);
-
-            let (can_drop_here, would_cycle) = match self.active_wire {
-                Some(ActiveWire::FromOut(f)) if has_in && f != n.id => {
-                    let cyc = self.would_create_cycle(f, n.id);
-                    (!cyc, cyc)
-                }
-                Some(ActiveWire::FromIn(t)) if has_out && t != n.id => {
-                    let cyc = self.would_create_cycle(n.id, t);
-                    (!cyc, cyc)
-                }
-                _ => (false, false),
-            };
-            let pointer_inside = pointer_pos.is_some_and(|pos| rect.expand(10.0).contains(pos));
-
-            // Paint Node Card
-            let fill = if sel { pal.surface } else { pal.bg };
-            let border = if pointer_inside && would_cycle {
-                pal.accent
-            } else if pointer_inside && can_drop_here {
-                pal.ok
-            } else if sel {
-                pal.accent
-            } else if on_path {
-                pal.ink
-            } else {
-                pal.border
-            };
-            p.rect_filled(rect, 0.0, fill);
-            p.rect_stroke(rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.5 }, border), egui::StrokeKind::Inside);
-
-            // Colored Category Header Bar (scaled by zoom)
-            let hdr_h = (19.0 * z).round();
-            let hdr_rect = Rect::from_min_size(rect.min, egui::vec2(card_w, hdr_h));
-            let hdr_col = node_header_color(n.kind, active, pal);
-            p.rect_filled(hdr_rect, 0.0, hdr_col);
-            let title_lbl = if let Some(ord) = path_order {
-                if n.kind.as_stage().is_some() {
-                    format!("#{ord} {title}")
-                } else {
-                    title.to_string()
-                }
-            } else {
-                title.to_string()
-            };
-            let title_fs = (9.5 * z).clamp(7.0, 14.0);
-            let body_fs = (9.5 * z).clamp(7.0, 14.0);
-            let pin_fs = (8.5 * z).clamp(6.5, 12.0);
-            let title_rect = Rect::from_min_max(
-                Pos2::new(hdr_rect.left() + 5.0 * z, hdr_rect.top()),
-                Pos2::new(hdr_rect.right() - 18.0 * z, hdr_rect.bottom()),
-            );
-            let title_col = if hdr_col == pal.ink { pal.bg } else { Color32::WHITE };
-            paint_fitted_text(p, title_rect, egui::Align2::LEFT_CENTER, &title_lbl, title_fs, 6.5, title_col);
-
-            // Pin labels inside card body + main parameter value
-            if has_in {
-                p.text(Pos2::new(rect.left() + 10.0 * z, rect.center().y), egui::Align2::LEFT_CENTER, "IN", egui::FontId::monospace(pin_fs), pal.muted);
-            }
-            if has_out {
-                p.text(Pos2::new(rect.right() - 10.0 * z, rect.center().y), egui::Align2::RIGHT_CENTER, "OUT", egui::FontId::monospace(pin_fs), pal.muted);
-            }
-            let body_rect = Rect::from_min_max(
-                Pos2::new(rect.left() + if has_in { 24.0 * z } else { 6.0 * z }, rect.top() + hdr_h),
-                Pos2::new(rect.right() - if has_out { 28.0 * z } else { 6.0 * z }, rect.bottom() - 12.0 * z),
-            );
-            paint_fitted_text(
-                p,
-                body_rect,
-                egui::Align2::CENTER_CENTER,
-                if active { val.as_str() } else { "BYPASSED" },
-                body_fs,
-                6.5,
-                if active { pal.ink } else { pal.muted },
-            );
-
-            // Bottom live telemetry strip
-            let bar_rect = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0 * z, rect.bottom() - 11.0 * z),
-                Pos2::new(rect.right() - 8.0 * z, rect.bottom() - 5.0 * z),
-            );
-            match n.kind {
-                BlueprintKind::Input => {
-                    let lvl = ((self.meter_in + 60.0) / 60.0).clamp(0.0, 1.0);
-                    p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    p.rect_filled(Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())), 0.0, pal.ok);
-                }
-                BlueprintKind::Output => {
-                    let lvl = if self.s.muted { 0.0 } else { ((self.meter_out + 60.0) / 60.0).clamp(0.0, 1.0) };
-                    p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    p.rect_filled(Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width() * lvl, bar_rect.height())), 0.0, if self.s.muted { pal.border } else { pal.ink });
-                }
-                BlueprintKind::Gate => {
-                    p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    if self.s.gate_on {
-                        p.rect_filled(
-                            Rect::from_min_size(bar_rect.min, egui::vec2(if self.gate_open { bar_rect.width() } else { bar_rect.width() * 0.15 }, bar_rect.height())),
-                            0.0,
-                            if self.gate_open { pal.ok } else { pal.amber },
-                        );
-                    }
-                }
-                BlueprintKind::DeEss | BlueprintKind::Comp | BlueprintKind::Limiter => {
-                    let gr = match n.kind {
-                        BlueprintKind::DeEss => -self.deess_gr_db,
-                        BlueprintKind::Comp => -self.comp_gr_db,
-                        _ => -self.lim_gr_db,
-                    };
-                    let gr_n = (gr / 12.0).clamp(0.0, 1.0);
-                    p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    if gr_n > 0.01 {
-                        let w = bar_rect.width() * gr_n;
-                        p.rect_filled(Rect::from_min_size(Pos2::new(bar_rect.right() - w, bar_rect.top()), egui::vec2(w, bar_rect.height())), 0.0, pal.accent);
-                    }
-                }
-                BlueprintKind::Eq => {
-                    let mini = Rect::from_min_max(Pos2::new(rect.left() + 8.0, rect.bottom() - 16.0), Pos2::new(rect.right() - 8.0, rect.bottom() - 4.0));
-                    p.rect_filled(mini, 0.0, pal.recessed);
-                    let mut prev = None;
-                    for s in 0..16 {
-                        let nx = s as f32 / 15.0;
-                        let freq = norm_x_to_freq(nx);
-                        let db = composite_parametric_eq_response_db(48_000.0, false, 80.0, self.s.eq_on, &self.s.eq_bands, false, 0.0, freq);
-                        let pt = Pos2::new(mini.left() + nx * mini.width(), (mini.center().y - (db / 14.0) * (mini.height() * 0.45)).clamp(mini.top() + 1.0, mini.bottom() - 1.0));
-                        if let Some(pr) = prev {
-                            p.line_segment([pr, pt], Stroke::new(1.2, if self.s.eq_on { pal.accent } else { pal.muted }));
-                        }
-                        prev = Some(pt);
-                    }
-                }
-                k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => {
-                    let fill = self.native_fx_bar(k);
-                    p.rect_filled(bar_rect, 0.0, pal.recessed);
-                    if fill > 0.01 {
-                        let w = bar_rect.width() * fill;
-                        p.rect_filled(Rect::from_min_size(Pos2::new(bar_rect.right() - w, bar_rect.top()), egui::vec2(w, bar_rect.height())), 0.0, pal.accent);
-                    }
-                }
-                _ => {}
-            }
-
-            if !rect.intersects(canvas_rect) {
-                continue;
-            }
-
-            // 1) Node body hitbox (clipped to canvas_rect and shrunk left/right so pins are unobstructed)
-            let body_rect = rect.shrink2(egui::vec2(11.0 * z, 0.0)).intersect(canvas_rect);
-            let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
-            if resp.drag_started() && self.active_wire.is_none() {
-                if !self.selected_nodes.contains(&n.id) {
-                    if !shift_held && !ctrl_held {
-                        self.selected_nodes.clear();
-                    }
-                    self.selected_nodes.push(n.id);
-                    self.selected_node_id = n.id;
-                }
-                if !self.drag_undo_pushed {
-                    self.push_undo();
-                    self.drag_undo_pushed = true;
-                }
-            }
-            if resp.dragged() && self.active_wire.is_none() {
-                let d = resp.drag_delta();
-                let dx = d.x / (WORLD_SPAN_X * z).max(1.0);
-                let dy = d.y / (WORLD_SPAN_Y * z).max(1.0);
-                let move_ids = if self.selected_nodes.contains(&n.id) {
-                    self.selected_nodes.clone()
-                } else {
-                    vec![n.id]
-                };
-                for node in &mut self.s.graph_nodes {
-                    if move_ids.contains(&node.id) {
-                        node.x = (node.x + dx).clamp(-0.5, 2.0);
-                        node.y = (node.y + dy).clamp(-0.5, 2.0);
-                    }
-                }
-            }
-            if resp.drag_stopped() && self.active_wire.is_none() {
-                self.drag_undo_pushed = false;
-                if self.snap_grid && !shift_held {
-                    let move_ids = if self.selected_nodes.contains(&n.id) {
-                        self.selected_nodes.clone()
-                    } else {
-                        vec![n.id]
-                    };
-                    for node in &mut self.s.graph_nodes {
-                        if move_ids.contains(&node.id) {
-                            node.x = (node.x * 50.0).round() / 50.0;
-                            node.y = (node.y * 50.0).round() / 50.0;
-                        }
-                    }
-                }
-            }
-            if resp.clicked() {
-                if let Some(aw) = self.active_wire {
-                    if can_drop_here {
-                        match aw {
-                            ActiveWire::FromOut(f) => connect_pair = Some((f, n.id)),
-                            ActiveWire::FromIn(t) => connect_pair = Some((n.id, t)),
-                        }
-                        finish_wire = true;
-                    }
-                } else if shift_held || ctrl_held {
-                    if let Some(pos_i) = self.selected_nodes.iter().position(|&id| id == n.id) {
-                        self.selected_nodes.remove(pos_i);
-                    } else {
-                        self.selected_nodes.push(n.id);
-                    }
-                    self.selected_node_id = n.id;
-                } else {
-                    self.selected_node_id = n.id;
-                    self.selected_nodes = vec![n.id];
-                }
-            }
-            if resp.double_clicked() {
-                match n.kind {
-                    BlueprintKind::Hpf => self.s.lowcut_on = !self.s.lowcut_on,
-                    BlueprintKind::Gate => self.s.gate_on = !self.s.gate_on,
-                    BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
-                    BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
-                    BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
-                    BlueprintKind::VoiceFx => self.s.fx_on = !self.s.fx_on,
-                    BlueprintKind::AiVoice => self.s.ai_on = !self.s.ai_on,
-                    BlueprintKind::Output => self.s.muted = !self.s.muted,
-                    k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.toggle_native_fx(k),
-                    _ => {}
-                }
-            }
-
-            // 2) Delete × hitbox (AFTER body_rect so it wins Z-order)
-            let del_rect = Rect::from_min_size(Pos2::new(rect.right() - 21.0 * z, rect.top() + 2.0 * z), egui::vec2(18.0 * z, 16.0 * z));
-            if can_delete && del_rect.intersects(canvas_rect) {
-                let del_resp = ui.interact(del_rect.intersect(canvas_rect), ui.scope_id().with(("del_node", n.id)), egui::Sense::click());
-                if del_resp.hovered() {
-                    p.rect_filled(del_rect, 0.0, pal.accent);
-                }
-                p.text(del_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::monospace((11.5 * z).clamp(8.0, 15.0)), Color32::WHITE);
-                if del_resp.clicked() {
-                    to_delete = Some(n.id);
-                }
-            }
-
-            // 3) Input & Output Wedge Pins (HIGHEST Z-order — drag OR click-to-wire!)
-            if has_in && canvas_rect.contains(in_pin_pos) {
-                let in_rect = Rect::from_center_size(in_pin_pos, egui::vec2(24.0 * z, 24.0 * z)).intersect(canvas_rect);
-                let in_resp = ui.interact(in_rect, ui.scope_id().with(("in_pin", n.id)), egui::Sense::click_and_drag());
-                let hot = in_resp.hovered() || (can_drop_here && pointer_inside);
-                if in_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if in_resp.drag_started() {
-                    new_wire_start = Some((ActiveWire::FromIn(n.id), false));
-                }
-                if in_resp.clicked() {
-                    if let Some(ActiveWire::FromOut(f)) = self.active_wire {
-                        if f != n.id && !self.would_create_cycle(f, n.id) {
-                            connect_pair = Some((f, n.id));
-                            finish_wire = true;
-                        }
-                    } else if alt_held {
-                        unlink_in = Some(n.id);
-                    } else {
-                        new_wire_start = Some((ActiveWire::FromIn(n.id), true));
-                    }
-                }
-                if in_resp.secondary_clicked() {
-                    unlink_in = Some(n.id);
-                }
-                let pin_col = if pointer_inside && would_cycle {
-                    pal.accent
-                } else if hot || (self.active_wire == Some(ActiveWire::FromIn(n.id))) {
-                    pal.ok
-                } else if on_path || in_wired {
-                    pal.accent
-                } else {
-                    pal.ink
-                };
-                draw_blueprint_exec_pin(p, in_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, in_wired, pin_col, pal.bg);
-            }
-
-            if has_out && canvas_rect.contains(out_pin_pos) {
-                let out_rect = Rect::from_center_size(out_pin_pos, egui::vec2(24.0 * z, 24.0 * z)).intersect(canvas_rect);
-                let out_resp = ui.interact(out_rect, ui.scope_id().with(("out_pin", n.id)), egui::Sense::click_and_drag());
-                let hot = out_resp.hovered() || (can_drop_here && pointer_inside);
-                if out_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if out_resp.drag_started() {
-                    new_wire_start = Some((ActiveWire::FromOut(n.id), false));
-                }
-                if out_resp.clicked() {
-                    if let Some(ActiveWire::FromIn(t)) = self.active_wire {
-                        if t != n.id && !self.would_create_cycle(n.id, t) {
-                            connect_pair = Some((n.id, t));
-                            finish_wire = true;
-                        }
-                    } else if alt_held {
-                        unlink_out = Some(n.id);
-                    } else {
-                        new_wire_start = Some((ActiveWire::FromOut(n.id), true));
-                    }
-                }
-                if out_resp.secondary_clicked() {
-                    unlink_out = Some(n.id);
-                }
-                let pin_col = if pointer_inside && would_cycle {
-                    pal.accent
-                } else if hot || (self.active_wire == Some(ActiveWire::FromOut(n.id))) {
-                    pal.ok
-                } else if on_path || out_wired {
-                    pal.accent
-                } else {
-                    pal.ink
-                };
-                draw_blueprint_exec_pin(p, out_pin_pos, (if hot { 8.0 } else { 6.5 }) * z, out_wired, pin_col, pal.bg);
-            }
-
-            // Drag-release drop onto pin or node card
-            if pointer_released && !self.wire_click_mode {
-                if let Some(pos) = pointer_pos {
-                    match self.active_wire {
-                        Some(ActiveWire::FromOut(f)) if has_in && f != n.id && rect.expand(10.0).contains(pos) => {
-                            connect_pair = Some((f, n.id));
-                        }
-                        Some(ActiveWire::FromIn(t)) if has_out && t != n.id && rect.expand(10.0).contains(pos) => {
-                            connect_pair = Some((n.id, t));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        if let Some((aw, click_mode)) = new_wire_start {
-            self.active_wire = Some(aw);
-            self.wire_click_mode = click_mode;
-        } else if finish_wire || (pointer_released && !self.wire_click_mode) || (pointer_clicked && self.wire_click_mode && connect_pair.is_none()) {
-            self.active_wire = None;
-            self.wire_click_mode = false;
-        }
-        if let Some((f, t)) = connect_pair {
-            self.add_wire(f, t);
-        }
-        if let Some(id) = unlink_in {
-            self.push_undo();
-            self.s.graph_wires.retain(|w| w.to != id);
-        }
-        if let Some(id) = unlink_out {
-            self.push_undo();
-            self.s.graph_wires.retain(|w| w.from != id);
-        }
-        if let Some(id) = to_delete {
-            self.delete_node(id, shift_held);
-        }
-
-        // Marquee Drag-Box Selection
-        if let Some(start_pt) = self.marquee_start {
-            if let Some(cur_pt) = pointer_pos {
-                let m_rect = Rect::from_two_pos(start_pt, cur_pt);
-                p.rect_filled(m_rect, 0.0, pal.accent.linear_multiply(0.14));
-                p.rect_stroke(m_rect, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                if pointer_released {
-                    let mut picked: Vec<u32> = self
-                        .s
-                        .graph_nodes
-                        .iter()
-                        .filter(|n| node_rect(n.x, n.y).intersects(m_rect))
-                        .map(|n| n.id)
-                        .collect();
-                    if shift_held || ctrl_held {
-                        for id in picked {
-                            if !self.selected_nodes.contains(&id) {
-                                self.selected_nodes.push(id);
-                            }
-                        }
-                    } else {
-                        self.selected_nodes.clear();
-                        self.selected_nodes.append(&mut picked);
-                    }
-                    if let Some(&first) = self.selected_nodes.first() {
-                        self.selected_node_id = first;
-                    }
-                    self.marquee_start = None;
-                }
-            } else if pointer_released {
-                self.marquee_start = None;
-            }
-        }
-
-        ui.painter().rect_stroke(canvas_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-
-        // Canvas Overlay Toolbar
-        egui::Area::new(egui::Id::unique("patch_hint"))
-            // Bottom-left, so the toolbar along the top never covers it.
-            .fixed_pos(Pos2::new(canvas_rect.left() + 10.0, canvas_rect.bottom() - 22.0))
-            .show(ui.ctx(), |ui| {
-                ui.label(
-                    RichText::new("SCROLL ZOOM · MID-DRAG PAN · DRAG BOX SELECT · CTRL+C/V/Z/Y · R-CLICK SPAWN")
-                        .monospace()
-                        .size(9.5)
-                        .color(pal.muted),
-                );
-            });
-
-        egui::Area::new(egui::Id::unique("patch_actions"))
-            .fixed_pos(Pos2::new(canvas_rect.right() - if cfg!(feature = "ai-voice") { 788.0 } else { 712.0 }, canvas_rect.top() + 6.0))
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    #[cfg(feature = "ai-voice")]
-                    if ink_button_w(ui, pal, "AI VOICE", self.s.ai_on, true, 72.0, 22.0) {
-                        if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::AiVoice).map(|n| n.id) {
-                            self.selected_node_id = id;
-                            self.selected_nodes = vec![id];
-                        } else {
-                            let splice_wire = self
-                                .s
-                                .graph_nodes
-                                .iter()
-                                .find(|n| n.kind == BlueprintKind::Denoise)
-                                .and_then(|dn| self.s.graph_wires.iter().find(|w| w.from == dn.id).copied());
-                            self.spawn_node(BlueprintKind::AiVoice, 0.44, 0.88, splice_wire);
-                        }
-                    }
-                    if ink_button_w(ui, pal, "VOICE FX", self.s.fx_on, true, 74.0, 22.0) {
-                        if let Some(id) = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::VoiceFx).map(|n| n.id) {
-                            self.selected_node_id = id;
-                            self.selected_nodes = vec![id];
-                        } else {
-                            let splice_wire = self
-                                .s
-                                .graph_nodes
-                                .iter()
-                                .find(|n| n.kind == BlueprintKind::Output)
-                                .and_then(|out| self.s.graph_wires.iter().find(|w| w.to == out.id).copied());
-                            self.spawn_node(BlueprintKind::VoiceFx, 0.62, 0.88, splice_wire);
-                        }
-                    }
-                    // Groups: add · view · history · layout · reset, with clear gaps between.
-                    ui.add_space(10.0);
-                    if ink_button_w(ui, pal, "-", false, self.graph_zoom > 0.46, 22.0, 22.0) {
-                        self.graph_zoom = (self.graph_zoom / 1.06).clamp(0.45, 1.85);
-                    }
-                    if ink_button_w(ui, pal, &format!("{:.0}%", self.graph_zoom * 100.0), false, true, 46.0, 22.0) {
-                        self.graph_zoom = 1.0;
-                        self.graph_pan = egui::Vec2::ZERO;
-                    }
-                    if ink_button_w(ui, pal, "+", false, self.graph_zoom < 1.84, 22.0, 22.0) {
-                        self.graph_zoom = (self.graph_zoom * 1.06).clamp(0.45, 1.85);
-                    }
-                    ui.add_space(10.0);
-                    if ink_button_w(ui, pal, "UNDO", false, !self.undo_stack.is_empty(), 52.0, 22.0) {
-                        self.undo_graph();
-                    }
-                    if ink_button_w(ui, pal, "REDO", false, !self.redo_stack.is_empty(), 52.0, 22.0) {
-                        self.redo_graph();
-                    }
-                    ui.add_space(10.0);
-                    ink_toggle_w(ui, pal, "GRID", &mut self.snap_grid, 58.0, 22.0);
-                    if ink_button_w(ui, pal, "AUTO-ALIGN", false, true, 88.0, 22.0) {
-                        self.push_undo();
-                        self.auto_align_graph();
-                        self.graph_zoom = 1.0;
-                        self.graph_pan = egui::Vec2::ZERO;
-                    }
-                    if ink_button_w(ui, pal, "+ ADD NODE", false, true, 90.0, 22.0) {
-                        let k = self.s.graph_nodes.len();
-                        let fx = canvas_rect.left() + canvas_rect.width() * (0.22 + (k % 5) as f32 * 0.12);
-                        let fy = canvas_rect.top() + canvas_rect.height() * (0.30 + (k % 3) as f32 * 0.14);
-                        self.spawn_menu_pos = Some(Pos2::new(fx, fy));
-                    }
-                    ui.add_space(24.0);
-                    if ink_button_w(ui, pal, "RESET", false, true, 60.0, 22.0) {
-                        self.push_undo();
-                        let (n, w) = Settings::default_graph();
-                        self.s.graph_nodes = n;
-                        self.s.graph_wires = w;
-                        self.graph_zoom = 1.0;
-                        self.graph_pan = egui::Vec2::ZERO;
-                    }
-                });
-            });
-
-        // Blueprint Spawn Menu (spawns at exact right-click position, or cuts/splices if clicked on wire)
-        if let Some(pos) = self.spawn_menu_pos {
-            let wx = (pos.x - canvas_rect.left() - self.graph_pan.x) / z - BASE_CARD_W * 0.5;
-            let wy = (pos.y - canvas_rect.top() - self.graph_pan.y) / z - BASE_CARD_H * 0.5;
-            let nx = ((wx - 18.0) / WORLD_SPAN_X).clamp(-0.4, 1.9);
-            let ny = ((wy - 36.0) / WORLD_SPAN_Y).clamp(-0.4, 1.9);
-            let near_wire = self.wire_near_point(pos, &node_rect);
-            egui::Area::new(egui::Id::unique("bp_spawn_menu"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(Pos2::new(
-                    pos.x.min(canvas_rect.right() - 362.0).max(canvas_rect.left() + 8.0),
-                    pos.y.min(canvas_rect.bottom() - 275.0).max(canvas_rect.top() + 8.0),
-                ))
-                .show(ui.ctx(), |ui| {
-                    ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(342.0);
-                        if let Some(w) = near_wire {
-                            if ink_button_w(ui, pal, "CUT THIS WIRE", true, true, 166.0, 22.0) {
-                                self.push_undo();
-                                self.s.graph_wires.retain(|x| *x != w);
-                                self.spawn_menu_pos = None;
-                            }
-                            ui.add_space(4.0);
-                            ui.label(RichText::new("SPLICE INTO WIRE").monospace().strong().size(10.0).color(pal.ok));
-                        } else {
-                            ui.label(RichText::new("SPAWN NODE HERE").monospace().strong().size(10.0).color(pal.accent));
-                        }
-                        ui.add_space(4.0);
-                        ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                        ui.set_width(168.0);
-                        for (kind, lbl) in [
-                            (BlueprintKind::Denoise, "Denoise (DFN3)"),
-                            (BlueprintKind::Gate, "Noise Gate"),
-                            (BlueprintKind::Eq, "Parametric EQ"),
-                            (BlueprintKind::DeEss, "De-Esser"),
-                            (BlueprintKind::Comp, "Compressor"),
-                            (BlueprintKind::VoiceFx, "Voice Changer (FX)"),
-                            #[cfg(feature = "ai-voice")]
-                            (BlueprintKind::AiVoice, "AI Voice (RVC)"),
-                            (BlueprintKind::Limiter, "Limiter"),
-                            (BlueprintKind::Studio, "Studio Rec"),
-                        ] {
-                            if ink_button_w(ui, pal, lbl, false, true, 166.0, 22.0) {
-                                self.spawn_node(kind, nx, ny, near_wire);
-                            }
-                        }
-                        });
-                        ui.vertical(|ui| {
-                        ui.set_width(168.0);
-                        for (kind, lbl) in fxui::FX_MENU {
-                            if ink_button_w(ui, pal, lbl, false, true, 166.0, 22.0) {
-                                self.spawn_node(kind, nx, ny, near_wire);
-                            }
-                        }
-                        });
-                        });
-                    });
-                });
-        }
-
-        // Adjustable Horizontal Splitter between Blueprint Canvas and Inspector
-        ui.add_space(2.0);
-        let dy = splitter_h(ui, pal, canvas_w);
-        if dy.abs() > 0.01 {
-            self.s.patch_inspector_h = (insp_h - dy).clamp(245.0, (total_h - 170.0).max(290.0));
-        }
-        ui.add_space(2.0);
-
-        // Bottom Selected Node Inspector + Presets (with Adjustable Vertical Splitter)
-        ink_frame(pal, pal.surface).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height((insp_h - 16.0).max(120.0));
-            let total_w = ui.available_width();
-            let max_right = (total_w - 380.0).max(196.0);
-            let right_clamp_max = max_right.min((total_w * 0.45).max(196.0));
-            let right_w = self.s.patch_presets_w.clamp(196.0, right_clamp_max);
-            let left_w = (total_w - right_w - 14.0).max(240.0);
-
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(left_w, insp_h - 20.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(left_w);
-                        ui.set_min_width(left_w);
-                        ui.set_max_width(left_w);
-                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        self.patch_inspector_ui(ui, pal, insp_h - 92.0);
-                    },
-                );
-                let dx = splitter_v(ui, pal, insp_h - 22.0);
-                if dx.abs() > 0.01 {
-                    self.s.patch_presets_w = (right_w - dx).clamp(196.0, right_clamp_max);
-                }
-                ui.allocate_ui_with_layout(
-                    egui::vec2(right_w, insp_h - 20.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(right_w);
-                        ui.set_min_width(right_w);
-                        ui.set_max_width(right_w);
-                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        self.quick_presets_ui(ui, pal);
-                        self.delete_node_ui(ui, pal);
-                    },
-                );
-            });
-        });
-    }
-
     /// AI Voice node panel. Only in builds with the ai-voice feature.
     #[cfg(feature = "ai-voice")]
     fn ai_voice_panel_ui(&mut self, ui: &mut egui::Ui, pal: Palette, avail_w: f32) {
@@ -5981,1079 +4580,6 @@ impl VoiceApp {
                 .size(11.0)
                 .color(pal.amber),
         );
-    }
-
-    fn patch_inspector_ui(&mut self, ui: &mut egui::Ui, pal: Palette, eq_avail_h: f32) {
-        let inputs = self.inputs.clone();
-        let outputs = self.outputs.clone();
-        let asio = self.asio_drivers.clone();
-        let avail_w = ui.available_width();
-        let sel_kind = self
-            .s
-            .graph_nodes
-            .iter()
-            .find(|n| n.id == self.selected_node_id)
-            .map(|n| n.kind)
-            .unwrap_or(BlueprintKind::Denoise);
-
-        match sel_kind {
-            k @ (BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::DeClick | BlueprintKind::DynEq | BlueprintKind::Tune) => self.native_fx_inspector(ui, pal, k, avail_w, eq_avail_h),
-            BlueprintKind::Input => {
-                ui.label(RichText::new("INPUT // MICROPHONE & GAIN").monospace().strong());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let mut modes = Vec::new();
-                    if cfg!(windows) {
-                        modes.push((InputMode::Asio, "ASIO"));
-                    }
-                    modes.push((InputMode::LowLatency, "LOW LATENCY"));
-                    modes.push((InputMode::Exclusive, "EXCLUSIVE"));
-                    modes.push((InputMode::Standard, "STANDARD"));
-                    if ink_segmented(ui, pal, &mut self.s.input_mode, &modes, true) {
-                        self.input_notice = None;
-                    }
-                    if ink_button(ui, pal, "REFRESH", false, true, 26.0) {
-                        self.refresh_devices();
-                    }
-                    if self.s.input_mode == InputMode::Asio && !crate::flexasio::is_flexasio(&self.s.asio_device) {
-                        #[cfg(windows)]
-                        if ink_button(ui, pal, "ASIO PANEL", false, !self.s.asio_device.is_empty(), 26.0) {
-                            crate::asio_in::request_control_panel(&self.s.asio_device);
-                        }
-                    }
-                });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(match self.s.input_mode {
-                            InputMode::Asio => "ASIO: talks straight to your interface's own driver. Lowest delay; needs the maker's ASIO driver (most audio interfaces have one).",
-                            InputMode::LowLatency => "LOW LATENCY: normal Windows audio with the smallest buffer Windows allows. Other apps can still use the mic. Needs the mic set to 48 kHz.",
-                            InputMode::Exclusive => "EXCLUSIVE: takes the mic for itself, skipping the Windows mixer. Other apps can't use it while this runs, and Windows must allow exclusive control.",
-                            InputMode::Standard => "STANDARD: normal Windows audio (about 10 ms buffers). Works with every device; a little more delay.",
-                        })
-                        .monospace()
-                        .size(11.0)
-                        .color(pal.muted),
-                    )
-                    .wrap(),
-                );
-                if let Some(n) = &self.input_notice {
-                    ui.add(egui::Label::new(RichText::new(n).monospace().size(11.0).color(pal.amber)).wrap());
-                    // Windows' per-mic "Allow applications to take exclusive control" is off:
-                    // open the Recording devices dialog where it is switched on.
-                    #[cfg(windows)]
-                    if n.contains("block exclusive use") {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "To fix it: Recording tab > \"{}\" > Properties > Advanced > tick \"Allow applications to take exclusive control\" > OK. Then pick EXCLUSIVE again.",
-                                    self.s.input_device
-                                ))
-                                .monospace()
-                                .size(11.0)
-                                .color(pal.muted),
-                            )
-                            .wrap(),
-                        );
-                        if ink_button(ui, pal, "OPEN WINDOWS RECORDING DEVICES", false, true, 26.0) {
-                            let _ = std::process::Command::new("control.exe").arg("mmsys.cpl,,1").spawn();
-                        }
-                    }
-                }
-                ui.add_space(4.0);
-                if self.s.input_mode == InputMode::Asio && crate::flexasio::is_flexasio(&self.s.asio_device) {
-                    combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
-                    self.flexasio_ui(ui, pal);
-                } else if self.s.input_mode == InputMode::Asio {
-                    ui.horizontal(|ui| {
-                        combo(ui, "p_asio", "ASIO DRIVER", &mut self.s.asio_device, &asio, false);
-                        ink_segmented(
-                            ui,
-                            pal,
-                            &mut self.s.asio_buffer,
-                            &[(0, "AUTO"), (32, "32"), (64, "64"), (128, "128"), (256, "256")],
-                            true,
-                        );
-                    });
-                } else {
-                    combo(ui, "p_in", "MICROPHONE", &mut self.s.input_device, &inputs, false);
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    self.channel_pills_ui(ui, pal);
-                    ui.add_space(8.0);
-                    let w = ui.available_width().max(140.0);
-                    ink_scrub_bar(ui, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, w);
-                });
-                ui.add_space(3.0);
-                ui.label(RichText::new("USB / 3.5mm mics: use LOW LATENCY or STANDARD · Interfaces with several XLR inputs: pick the channel, or use ASIO").monospace().size(11.0).color(pal.muted));
-            }
-            BlueprintKind::Hpf => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("HPF // LOW-CUT FILTER").monospace().strong());
-                    ui.add_space(8.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.lowcut_on);
-                });
-                ui.add_space(8.0);
-                ink_scrub_bar(ui, pal, "CUTOFF FREQ", &mut self.s.lowcut_hz, 40.0..=200.0, 80.0, " Hz", self.s.lowcut_on, avail_w * 0.78);
-                ui.add_space(6.0);
-                ui.label(RichText::new("24 dB/oct Butterworth high-pass removes desk rumble & plosives (visible live in the EQ analyser).").monospace().size(11.0).color(pal.muted));
-            }
-            BlueprintKind::Denoise => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("DENOISE // NOISE SUPPRESSION").monospace().strong());
-                    ui.add_space(8.0);
-                    let active_ns = self.s.ns_mode != NsMode::Off as u32;
-                    let shield_on = active_ns && self.s.ns_keyboard_guard > 0.01;
-                    let (vad_lbl, vad_col) = if !active_ns {
-                        ("BYPASSED", pal.muted)
-                    } else if self.voice_vad >= 0.45 && self.kb_guard_gain > 0.5 {
-                        ("VOICE OPEN", pal.ok)
-                    } else if shield_on {
-                        ("SHIELDED", pal.accent)
-                    } else {
-                        ("ACTIVE", pal.ok)
-                    };
-                    ui.label(RichText::new(format!("VOICE DETECTION: {vad_lbl}")).monospace().size(10.0).color(vad_col));
-                });
-                ui.add_space(6.0);
-                let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
-                let rtx_ready = match &self.state {
-                    EngineState::Running { info, .. } => info.rtx_loaded,
-                    _ => crate::nvafx::NvDenoiser::is_available(),
-                };
-                let mut m = NsMode::from_u32(self.s.ns_mode);
-                let mut modes = vec![
-                    (NsMode::Off, "OFF"),
-                    (NsMode::Light, "LIGHT"),
-                    (NsMode::Fast, "FAST"),
-                    (NsMode::Best, "BEST"),
-                ];
-                if rtx_ready {
-                    modes.push((NsMode::NvidiaRtx, "RTX"));
-                    modes.push((NsMode::NvidiaRtxDereverb, "RTX+ECHO"));
-                    modes.push((NsMode::NvidiaDereverb, "DE-ECHO"));
-                } else {
-                    modes.push((NsMode::NvidiaRtx, "RTX (N/A)"));
-                }
-                if ink_segmented(ui, pal, &mut m, &modes, !recording)
-                    && (!m.is_nvidia() || rtx_ready) {
-                        if m.is_nvidia() && !NsMode::from_u32(self.s.ns_mode).is_nvidia() && self.s.nv_profile_consent == Some(true) {
-                            // The driver reads the GPU power profile at startup, so this
-                            // helps from the next start (nvprofile.rs). Only with the user's OK
-                            // (asked by nv_profile_prompt_ui the first time an RTX mode is chosen).
-                            #[cfg(windows)]
-                            std::thread::spawn(|| {
-                                let _ = crate::nvprofile::ensure();
-                            });
-                        }
-                        self.s.ns_mode = m as u32;
-                    }
-                ui.add_space(6.0);
-                if matches!(m, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) {
-                    let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
-                    ui.horizontal(|ui| {
-                        ink_scrub_bar_fmt(ui, pal, "RTX INTENSITY", &mut self.s.ns_rtx_intensity, 0.0..=1.0, 0.90, true, w2, |v| {
-                            format!("{:.0}%", v * 100.0)
-                        });
-                        ink_scrub_bar_fmt(ui, pal, "KEYBOARD SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w2, |v| {
-                            if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
-                        });
-                    });
-                } else if m == NsMode::Light {
-                    ink_scrub_bar_fmt(
-                        ui,
-                        pal,
-                        "KB / CLICK SHIELD",
-                        &mut self.s.ns_keyboard_guard,
-                        0.0..=1.0,
-                        0.60,
-                        true,
-                        avail_w * 0.78,
-                        |v| if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) },
-                    );
-                } else if matches!(m, NsMode::Fast | NsMode::Best) {
-                    let mut str_db = self.s.ns_strength_db.min(60.0);
-                    let w3 = ((avail_w - 16.0) / 3.0).max(120.0);
-                    ui.horizontal(|ui| {
-                        ink_scrub_bar_fmt(ui, pal, "MAX REMOVAL", &mut str_db, 6.0..=60.0, 60.0, true, w3, |v| {
-                            if v >= 60.0 { "FULL".into() } else { format!("{v:.0} dB") }
-                        });
-                        ink_scrub_bar_fmt(ui, pal, "POST-FILTER", &mut self.s.ns_post_filter, 0.0..=0.05, 0.02, true, w3, |v| {
-                            if v < 0.002 { "OFF".into() } else { format!("{:.0}%", (v / 0.05) * 100.0) }
-                        });
-                        ink_scrub_bar_fmt(ui, pal, "KEYBOARD SHIELD", &mut self.s.ns_keyboard_guard, 0.0..=1.0, 0.60, true, w3, |v| {
-                            if v < 0.02 { "OFF".into() } else { format!("{:.0}%", v * 100.0) }
-                        });
-                    });
-                    self.s.ns_strength_db = if str_db >= 60.0 { 100.0 } else { str_db };
-                }
-                ui.add_space(3.0);
-                let note = match m {
-                    NsMode::NvidiaRtx => "NVIDIA RTX Denoiser 48kHz (10ms) · GPU voice isolation + keyboard shield.",
-                    NsMode::NvidiaRtxDereverb => "NVIDIA RTX + Echo 48kHz (10ms) · Removes room echo AND background noise.",
-                    NsMode::NvidiaDereverb => "NVIDIA Room De-Echo 48kHz (10ms) · Removes room reverb only (natural room tone).",
-                    _ => "FAST = 20 ms, lowest delay · RTX and RTX+ECHO = 10 ms on an NVIDIA graphics card · KEYBOARD SHIELD hides key clicks.",
-                };
-                ui.label(RichText::new(note).monospace().size(11.0).color(pal.muted));
-            }
-            BlueprintKind::Gate => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("GATE // NOISE GATE & EXPANDER").monospace().strong());
-                    ui.add_space(6.0);
-                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.gate_on, 72.0, 22.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let max_lbl = if self.peak_hold_in_db > -79.0 {
-                            format!("MAX {:.1} dB", self.peak_hold_in_db)
-                        } else {
-                            "MAX --".to_string()
-                        };
-                        if ink_button(ui, pal, &max_lbl, false, true, 20.0) {
-                            self.peak_hold_in_db = -90.0;
-                        }
-                        ui.add_space(6.0);
-                        let (st_lbl, st_col) = if !self.s.gate_on {
-                            ("BYPASSED".to_string(), pal.muted)
-                        } else if self.gate_open {
-                            (format!("IN {:.0} dB · OPEN", self.meter_in.max(-90.0)), pal.ok)
-                        } else {
-                            (format!("IN {:.0} dB · SHUT", self.meter_in.max(-90.0)), pal.amber)
-                        };
-                        ui.label(RichText::new(st_lbl).monospace().size(11.0).color(st_col));
-                    });
-                });
-                ui.add_space(4.0);
-                // Realistic: the transfer graph already shows level, so it takes the strip's room too.
-                if self.is_real(crate::settings::VisualPanel::Dynamics) {
-                    self.dynamics_scope(ui, pal, true, (eq_avail_h - 32.0).max(140.0));
-                } else {
-                    self.dynamics_scope(ui, pal, true, (eq_avail_h - 68.0).max(112.0));
-                    ui.add_space(4.0);
-                    self.freq_strip(ui, pal, "gate_freq", 32.0);
-                }
-                ui.add_space(5.0);
-                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.gate_threshold_db, -80.0..=0.0, -50.0, " dB", self.s.gate_on, w4);
-                    ink_scrub_bar(ui, pal, "RANGE", &mut self.s.gate_range_db, -80.0..=0.0, -60.0, " dB", self.s.gate_on, w4);
-                    ink_scrub_bar(ui, pal, "HOLD", &mut self.s.gate_hold_ms, 10.0..=500.0, 80.0, " ms", self.s.gate_on, w4);
-                    ink_scrub_bar(ui, pal, "RELEASE", &mut self.s.gate_release_ms, 15.0..=600.0, 150.0, " ms", self.s.gate_on, w4);
-                });
-            }
-            BlueprintKind::Eq => {
-                if self.s.eq_bands.is_empty() {
-                    self.s.eq_bands = default_eq_bands();
-                }
-                self.selected_eq_band = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    ui.label(RichText::new(format!("EQ // PARAMETRIC ({}/{MAX_EQ_BANDS})", self.s.eq_bands.len())).monospace().strong());
-                    ui.add_space(4.0);
-                    ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.eq_on, 70.0, 22.0);
-                    ink_toggle_w(ui, pal, "HPF", &mut self.s.lowcut_on, 52.0, 22.0);
-                    ink_scrub_bar(ui, pal, "HPF", &mut self.s.lowcut_hz, 20.0..=200.0, 80.0, " Hz", self.s.lowcut_on, 112.0);
-                    ink_toggle_w(ui, pal, "LPF", &mut self.s.highcut_on, 52.0, 22.0);
-                    ink_scrub_bar_fmt(ui, pal, "LPF", &mut self.s.highcut_hz, 2_000.0..=20_000.0, 16_000.0, self.s.highcut_on, 118.0, |v| {
-                        format!("{:.1}k", v / 1000.0)
-                    });
-                    let scale_lbl = if self.eq_scale_18db { "±18dB" } else { "±12dB" };
-                    if ink_button_w(ui, pal, scale_lbl, self.eq_scale_18db, true, 50.0, 22.0) {
-                        self.eq_scale_18db = !self.eq_scale_18db;
-                    }
-                    if ink_button_w(ui, pal, "+ BAND", true, self.s.eq_bands.len() < MAX_EQ_BANDS, 58.0, 22.0) {
-                        self.s.eq_bands.push(EqBandCfg {
-                            freq: 1_200.0,
-                            gain_db: 0.0,
-                            q: 1.2,
-                            shape: EqShape::Bell,
-                            enabled: true,
-                        });
-                        self.selected_eq_band = self.s.eq_bands.len() - 1;
-                    }
-                    if ink_button_w(ui, pal, "FLAT", false, true, 46.0, 22.0) {
-                        self.s.eq_bands = default_eq_bands();
-                        self.s.eq_gain_db = [0.0; 5];
-                        self.selected_eq_band = 0;
-                        self.eq_solo_band = None;
-                    }
-                });
-                ui.add_space(4.0);
-                self.halftone_eq_canvas(ui, pal, (eq_avail_h - 28.0).max(165.0));
-                ui.add_space(4.0);
-
-                // Selected Band Parameter Strip (Type, Freq, Gain, Q, Solo, On, Delete)
-                let sel = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
-                let mut del_sel = false;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if ink_button_w(ui, pal, &format!("#{}", sel + 1), true, true, 30.0, 22.0) {
-                        self.selected_eq_band = (sel + 1) % self.s.eq_bands.len();
-                    }
-                    let shape = self.s.eq_bands[sel].shape;
-                    if ink_button_w(ui, pal, shape.short_label(), false, true, 60.0, 22.0) {
-                        self.s.eq_bands[sel].shape = match shape {
-                            EqShape::Bell => EqShape::LowShelf,
-                            EqShape::LowShelf => EqShape::HighShelf,
-                            EqShape::HighShelf => EqShape::LowCut,
-                            EqShape::LowCut => EqShape::HighCut,
-                            EqShape::HighCut => EqShape::Notch,
-                            EqShape::Notch => EqShape::Bell,
-                        };
-                    }
-                    let rem = (avail_w - 270.0).max(180.0);
-                    let sw = (rem / 3.0).max(58.0);
-                    let mut log_f = self.s.eq_bands[sel].freq.clamp(20.0, 20_000.0).log10();
-                    ink_scrub_bar_fmt(ui, pal, "FREQ", &mut log_f, 20.0f32.log10()..=20_000.0f32.log10(), 1000.0f32.log10(), true, sw, |v| {
-                        let hz = 10.0f32.powf(v);
-                        if hz >= 1000.0 { format!("{:.2}k", hz / 1000.0) } else { format!("{hz:.0}Hz") }
-                    });
-                    self.s.eq_bands[sel].freq = 10.0f32.powf(log_f).clamp(20.0, 20_000.0);
-
-                    let max_db = if self.eq_scale_18db { 18.0 } else { 12.0 };
-                    ink_scrub_bar(
-                        ui,
-                        pal,
-                        "GAIN",
-                        &mut self.s.eq_bands[sel].gain_db,
-                        -max_db..=max_db,
-                        0.0,
-                        " dB",
-                        shape.uses_gain(),
-                        sw,
-                    );
-                    ink_scrub_bar_fmt(ui, pal, "Q", &mut self.s.eq_bands[sel].q, 0.25..=12.0, 1.0, true, sw, |v| {
-                        format!("{v:.2}")
-                    });
-                    ink_toggle_w(ui, pal, "ON", &mut self.s.eq_bands[sel].enabled, 48.0, 22.0);
-                    let mut is_solo = self.eq_solo_band == Some(sel);
-                    if ink_toggle_w(ui, pal, "SOLO", &mut is_solo, 56.0, 22.0) {
-                        self.eq_solo_band = if is_solo { Some(sel) } else { None };
-                    }
-                    if ink_button_w(ui, pal, "DEL", false, self.s.eq_bands.len() > 1, 38.0, 22.0) {
-                        del_sel = true;
-                    }
-                });
-                if del_sel {
-                    self.remove_eq_band(sel);
-                }
-            }
-            BlueprintKind::DeEss => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("DE-ESS // SIBILANCE").monospace().strong());
-                    ui.add_space(8.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.deesser_on);
-                });
-                ui.add_space(6.0);
-                let deess_h = if self.is_real(crate::settings::VisualPanel::Freq) { (eq_avail_h - 40.0).max(80.0) } else { 32.0 };
-                self.freq_strip(ui, pal, "deess_freq", deess_h);
-                ui.add_space(6.0);
-                let col_w = ((avail_w - 10.0) * 0.5).max(160.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.deesser_threshold_db, -40.0..=-6.0, -24.0, " dB", self.s.deesser_on, col_w);
-                    ink_scrub_bar(ui, pal, "MAX CUT", &mut self.s.deesser_amount_db, -12.0..=0.0, -6.0, " dB", self.s.deesser_on, col_w);
-                });
-            }
-            BlueprintKind::Comp => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("COMP // DYNAMICS").monospace().strong());
-                    ui.add_space(8.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.comp_on);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let max_lbl = if self.peak_hold_in_db > -79.0 {
-                            format!("MAX {:.1} dB", self.peak_hold_in_db)
-                        } else {
-                            "MAX --".to_string()
-                        };
-                        if ink_button(ui, pal, &max_lbl, false, true, 20.0) {
-                            self.peak_hold_in_db = -90.0;
-                        }
-                        ui.add_space(6.0);
-                        let gr_lbl = if self.comp_gr_db < -0.2 {
-                            format!("GR {:.1} dB", self.comp_gr_db)
-                        } else {
-                            format!("IN {:.0} dB", self.meter_in.max(-90.0))
-                        };
-                        ui.label(RichText::new(gr_lbl).monospace().size(11.0).color(if self.comp_gr_db < -0.2 { pal.accent } else { pal.muted }));
-                    });
-                });
-                ui.add_space(4.0);
-                if self.is_real(crate::settings::VisualPanel::Dynamics) {
-                    self.dynamics_scope(ui, pal, false, (eq_avail_h - 62.0).max(130.0));
-                } else {
-                    self.dynamics_scope(ui, pal, false, (eq_avail_h - 98.0).max(88.0));
-                    ui.add_space(4.0);
-                    self.freq_strip(ui, pal, "comp_freq", 32.0);
-                }
-                ui.add_space(5.0);
-                let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
-                let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "THRESHOLD", &mut self.s.comp_threshold_db, -50.0..=0.0, -24.0, " dB", self.s.comp_on, w3);
-                    ink_scrub_bar(ui, pal, "RATIO", &mut self.s.comp_ratio, 1.0..=10.0, 3.0, ":1", self.s.comp_on, w3);
-                    ink_scrub_bar(ui, pal, "MAKEUP", &mut self.s.comp_makeup_db, 0.0..=24.0, 6.0, " dB", self.s.comp_on, w3);
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "ATTACK", &mut self.s.comp_attack_ms, 0.5..=50.0, 5.0, " ms", self.s.comp_on, w2);
-                    ink_scrub_bar(ui, pal, "RELEASE", &mut self.s.comp_release_ms, 20.0..=500.0, 120.0, " ms", self.s.comp_on, w2);
-                });
-            }
-            BlueprintKind::Limiter => {
-                ui.label(RichText::new("LIMITER // PEAK CEILING").monospace().strong());
-                ui.add_space(8.0);
-                let w2 = ((avail_w - 10.0) * 0.5).max(160.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", true, w2);
-                    ink_scrub_bar(ui, pal, "OUT VOL", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", true, w2);
-                });
-            }
-            BlueprintKind::VoiceFx => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("VOICE FX // CHANGER & CHARACTERS").monospace().strong());
-                    ui.add_space(8.0);
-                    ink_toggle(ui, pal, "ACTIVE", &mut self.s.fx_on);
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let cur_p = VoicePreset::from_u32(self.s.fx_preset);
-                    for preset in VoicePreset::ALL {
-                        let active = if preset == VoicePreset::Off { !self.s.fx_on } else { self.s.fx_on && cur_p == preset };
-                        if ink_button(ui, pal, preset.label(), active, true, 22.0) {
-                            self.s.apply_voice_preset(preset);
-                        }
-                    }
-                });
-                ui.add_space(5.0);
-                let w3 = ((avail_w - 16.0) / 3.0).max(120.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "PITCH", &mut self.s.fx_pitch_st, -12.0..=12.0, 0.0, " st", self.s.fx_on, w3);
-                    ink_scrub_bar_fmt(ui, pal, "FORMANT", &mut self.s.fx_formant, -1.0..=1.0, 0.0, self.s.fx_on, w3, |v| {
-                        format!("{:+.0}%", v * 100.0)
-                    });
-                    ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.fx_mix, 0.0..=1.0, 1.0, self.s.fx_on, w3, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                });
-                ui.add_space(4.0);
-                let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar_fmt(ui, pal, "RASP", &mut self.s.fx_rasp, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                    ink_scrub_bar(ui, pal, "ROBOT", &mut self.s.fx_robot_hz, 0.0..=280.0, 0.0, " Hz", self.s.fx_on, w4);
-                    ink_scrub_bar_fmt(ui, pal, "RADIO", &mut self.s.fx_radio, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                    ink_scrub_bar_fmt(ui, pal, "REVERB", &mut self.s.fx_reverb, 0.0..=1.0, 0.0, self.s.fx_on, w4, |v| {
-                        format!("{:.0}%", v * 100.0)
-                    });
-                });
-            }
-            BlueprintKind::AiVoice => {
-                #[cfg(feature = "ai-voice")]
-                self.ai_voice_panel_ui(ui, pal, avail_w);
-            }
-
-            BlueprintKind::Output | BlueprintKind::Studio => {
-                if sel_kind == BlueprintKind::Studio {
-                    ui.label(RichText::new("STUDIO REC // RECORD IN A WORKSPACE").monospace().strong());
-                    ui.add_space(4.0);
-                    let mut go = None;
-                    ui.horizontal(|ui| {
-                        for (pg, open_lbl, go_lbl) in [
-                            (AppPage::Audiobook, "OPEN AUDIOBOOK", "GO TO AUDIOBOOK"),
-                            (AppPage::Booth, "OPEN BOOTH", "GO TO BOOTH"),
-                        ] {
-                            let lbl = if self.workspace_is_open(pg) { go_lbl } else { open_lbl };
-                            if ink_button_w(ui, pal, lbl, false, true, 200.0, 30.0) {
-                                go = Some(pg);
-                            }
-                        }
-                    });
-                    if let Some(pg) = go {
-                        self.open_workspace(pg);
-                    }
-                    ui.add_space(6.0);
-                    // One line instead of a second copy of the OUTPUT controls.
-                    let dest = if self.s.output_device.is_empty() { "NONE".to_string() } else { self.s.output_device.clone() };
-                    ui.label(
-                        RichText::new(format!("RECORDS THE CHAIN AS IT SOUNDS ON OUTPUT · SENDS TO {dest} · ROUTING IS ON THE OUTPUT NODE"))
-                            .monospace()
-                            .size(10.5)
-                            .color(pal.muted),
-                    );
-                }
-                if sel_kind == BlueprintKind::Output {
-                ui.label(RichText::new("OUTPUT // ROUTING & MONITOR").monospace().strong());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    combo(ui, "p_out", "SEND TO", &mut self.s.output_device, &outputs, false);
-                    ui.add_space(12.0);
-                    combo(ui, "p_mon", "MONITOR DEVICE", &mut self.s.monitor_device, &outputs, true);
-                });
-                self.monitor_backups_ui(ui, pal, &outputs);
-                ui.add_space(4.0);
-                let w3 = ((avail_w - 16.0) / 3.0).max(130.0);
-                ui.horizontal(|ui| {
-                    ink_scrub_bar(ui, pal, "OUT VOL", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, " dB", true, w3);
-                    ink_scrub_bar(ui, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, " dB", true, w3);
-                    ink_scrub_bar(ui, pal, "MONITOR VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, w3);
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    // Set the row height first so the labels centre on the switch and buttons.
-                    ui.set_min_height(26.0);
-                    // Every monitor control on one row: on/off, then what it plays.
-                    row_label(ui, "MONITOR", pal.ink, 26.0);
-                    ink_switch(ui, pal, &mut self.s.monitor_on);
-                    ui.add_space(10.0);
-                    row_label(ui, "HEARS", pal.muted, 26.0);
-                    ink_segmented(
-                        ui,
-                        pal,
-                        &mut self.s.monitor_processed,
-                        &[(true, "PROCESSED"), (false, "DIRECT 0ms")],
-                        true,
-                    );
-                    if let EngineState::Running { info, .. } = &self.state {
-                        let out_mode = if info.cable_config.starts_with("exclusive") { "EXCLUSIVE" } else { "SHARED" };
-                        ui.label(RichText::new(format!("{} -> {} [{out_mode}] (AI DENOISE MODEL: {})", info.input_name, info.cable_name, if info.dfn_loaded { "LOADED" } else { "NOT LOADED" })).monospace().size(11.0).color(pal.muted));
-                    }
-                });
-                }
-            }
-        }
-    }
-
-    /// DELETE NODE sits at the bottom of the side column (always visible, away from MUTE / BYPASS)
-    /// and asks once before it deletes.
-    fn delete_node_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let sel_id = self.selected_node_id;
-        let deletable = self
-            .s
-            .graph_nodes
-            .iter()
-            .find(|n| n.id == sel_id)
-            .is_some_and(|n| !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output));
-        if !deletable {
-            return;
-        }
-        let confirm_id = egui::Id::unique("confirm_delete_node");
-        let armed: Option<u32> = ui.ctx().data(|d| d.get_temp(confirm_id));
-        ui.add_space(14.0);
-        if armed == Some(sel_id) {
-            ui.label(RichText::new("DELETE THIS NODE?").monospace().size(10.5).color(pal.accent));
-            ui.horizontal(|ui| {
-                if ink_button_w(ui, pal, "YES, DELETE", true, true, 104.0, 24.0) {
-                    self.delete_node(sel_id, false);
-                    ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
-                }
-                if ink_button_w(ui, pal, "KEEP", false, true, 64.0, 24.0) {
-                    ui.ctx().data_mut(|d| d.remove::<u32>(confirm_id));
-                }
-            });
-        } else if danger_button(ui, pal, "DELETE NODE", 124.0, 24.0) {
-            ui.ctx().data_mut(|d| d.insert_temp(confirm_id, sel_id));
-        }
-    }
-
-    fn halftone_eq_canvas(&mut self, ui: &mut egui::Ui, pal: Palette, height: f32) {
-        if self.s.eq_bands.is_empty() {
-            self.s.eq_bands = default_eq_bands();
-        }
-        let w = ui.available_width().max(240.0);
-        let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::click_and_drag());
-        let rect = snap_rect(raw_rect);
-        let p = ui.painter();
-        p.rect_filled(rect, 0.0, pal.recessed);
-        p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-
-        let pad_left = 32.0;
-        let pad_right = 12.0;
-        let inner_w = (rect.width() - pad_left - pad_right).max(40.0);
-        let max_db = if self.eq_scale_18db { 18.0 } else { 12.0 };
-        let span_db = max_db * 1.25;
-        let band_pos = |b: &EqBandCfg| -> Pos2 {
-            let x = rect.left() + pad_left + freq_to_norm_x(b.freq) * inner_w;
-            let g = if b.shape.uses_gain() { b.gain_db } else { 0.0 };
-            let y = rect.center().y - (g / span_db) * (rect.height() * 0.42);
-            Pos2::new(x, y)
-        };
-        let db_to_y = |db: f32| -> f32 { rect.center().y - (db / span_db) * (rect.height() * 0.42) };
-        let y_to_db = |y: f32| -> f32 { (((rect.center().y - y) / (rect.height() * 0.42)) * span_db).clamp(-max_db, max_db) };
-        let x_to_freq = |x: f32| -> f32 {
-            let nx = ((x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
-            norm_x_to_freq(nx).clamp(20.0, 20_000.0)
-        };
-        let spec_db_to_y = |db: f32| -> f32 {
-            let norm = ((db + 66.0) / 60.0).clamp(0.0, 1.0);
-            rect.bottom() - 16.0 - norm * (rect.height() - 26.0)
-        };
-
-        let nearest_band = |bands: &[EqBandCfg], pos: Pos2| -> Option<(usize, f32)> {
-            bands
-                .iter()
-                .enumerate()
-                .map(|(i, b)| (i, band_pos(b).distance(pos)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-        };
-
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
-                    if dist < 24.0 {
-                        self.selected_eq_band = i;
-                    }
-                }
-            }
-        }
-        if resp.secondary_clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
-                    if dist < 20.0 {
-                        self.remove_eq_band(i);
-                    }
-                }
-            }
-        }
-        if resp.drag_started() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
-                    if dist < 36.0 {
-                        self.drag_eq_band = Some(i);
-                        self.selected_eq_band = i;
-                    }
-                }
-            }
-        }
-        if resp.dragged() {
-            if let (Some(b), Some(pos)) = (self.drag_eq_band, resp.interact_pointer_pos()) {
-                if b < self.s.eq_bands.len() {
-                    let fine = ui.input(|i| i.modifiers.shift);
-                    let f = x_to_freq(pos.x);
-                    self.s.eq_bands[b].freq = if fine { f } else { f.round() };
-                    if self.s.eq_bands[b].shape.uses_gain() {
-                        let raw = y_to_db(pos.y);
-                        self.s.eq_bands[b].gain_db = if fine { (raw * 10.0).round() / 10.0 } else { (raw * 2.0).round() / 2.0 };
-                    }
-                }
-            }
-        } else {
-            self.drag_eq_band = None;
-        }
-        if resp.hovered() {
-            let steps = wheel_steps(ui);
-            if steps != 0.0 {
-                if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                    let target = nearest_band(&self.s.eq_bands, pos)
-                        .filter(|(_, d)| *d < 28.0)
-                        .map(|(i, _)| i)
-                        .unwrap_or_else(|| self.selected_eq_band.min(self.s.eq_bands.len() - 1));
-                    self.selected_eq_band = target;
-                    self.s.eq_bands[target].q = (self.s.eq_bands[target].q * 1.12f32.powf(steps)).clamp(0.25, 12.0);
-                }
-            }
-        }
-        if resp.double_clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
-                    if dist < 20.0 {
-                        if self.s.eq_bands[i].shape.uses_gain() {
-                            self.s.eq_bands[i].gain_db = 0.0;
-                        } else {
-                            self.s.eq_bands[i].enabled = !self.s.eq_bands[i].enabled;
-                        }
-                        self.selected_eq_band = i;
-                    } else if self.s.eq_bands.len() < MAX_EQ_BANDS {
-                        self.s.eq_bands.push(EqBandCfg {
-                            freq: x_to_freq(pos.x).round(),
-                            gain_db: (y_to_db(pos.y) * 2.0).round() / 2.0,
-                            q: 1.4,
-                            shape: EqShape::Bell,
-                            enabled: true,
-                        });
-                        self.selected_eq_band = self.s.eq_bands.len() - 1;
-                    }
-                }
-            }
-        }
-
-        if self.is_real(VisualPanel::Eq) {
-            self.eq_canvas_real(ui, pal, rect, pad_left, inner_w, span_db);
-            self.eq_canvas_hud(ui, pal, rect, &resp, pad_left, inner_w);
-            self.style_chip(ui, pal, rect, VisualPanel::Eq, "eq");
-            return;
-        }
-
-        // Live Pre-EQ vs Post-EQ Voice Spectrum: Live Pre-EQ vs Post-EQ Voice Spectrum & Delta Shading
-        let bin_w = inner_w / SPECTRUM_BINS as f32;
-        let base_y = rect.bottom() - 16.0;
-        let mut pre_pts = Vec::with_capacity(SPECTRUM_BINS);
-        let mut post_pts = Vec::with_capacity(SPECTRUM_BINS);
-        for b in 0..SPECTRUM_BINS {
-            let x = rect.left() + pad_left + (b as f32 + 0.5) * bin_w;
-            let y_pre = spec_db_to_y(self.spec_pre_db[b]);
-            let y_post = spec_db_to_y(self.spec_post_db[b]);
-            pre_pts.push(Pos2::new(x, y_pre));
-            post_pts.push(Pos2::new(x, y_post));
-
-            // Post-EQ voice body silhouette
-            if base_y - y_post > 2.0 {
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(x - bin_w * 0.42, y_post), Pos2::new(x + bin_w * 0.42, base_y)),
-                    0.0,
-                    pal.ink.linear_multiply(0.11),
-                );
-            }
-
-            // Highlight exact EQ/HPF/De-Esser boost vs cut delta on the voice
-            let delta = self.spec_post_db[b] - self.spec_pre_db[b];
-            if delta > 0.5 {
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(x - bin_w * 0.38, y_post), Pos2::new(x + bin_w * 0.38, y_pre)),
-                    0.0,
-                    pal.ok.linear_multiply(0.45),
-                );
-            } else if delta < -0.5 {
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(x - bin_w * 0.38, y_pre), Pos2::new(x + bin_w * 0.38, y_post)),
-                    0.0,
-                    pal.accent.linear_multiply(0.45),
-                );
-            }
-        }
-        for seg in pre_pts.windows(2) {
-            p.line_segment([seg[0], seg[1]], Stroke::new(1.0, pal.muted.linear_multiply(0.55)));
-        }
-        for seg in post_pts.windows(2) {
-            p.line_segment([seg[0], seg[1]], Stroke::new(1.4, pal.ok.linear_multiply(0.85)));
-        }
-
-        // Layer 3: Logarithmic Decade Grid + Left dB Axis + True 96-Point Composite Biquad Curve
-        let decade_ticks: &[(f32, Option<&str>, bool)] = &[
-            (20.0, Some("20"), false),
-            (30.0, Some("3"), false),
-            (40.0, Some("4"), false),
-            (50.0, Some("5"), false),
-            (60.0, Some("6"), false),
-            (70.0, Some("7"), false),
-            (80.0, Some("8"), false),
-            (90.0, None, false),
-            (100.0, Some("100"), true),
-            (200.0, Some("2"), false),
-            (300.0, Some("3"), false),
-            (400.0, Some("4"), false),
-            (500.0, Some("5"), false),
-            (600.0, Some("6"), false),
-            (700.0, Some("7"), false),
-            (800.0, Some("8"), false),
-            (900.0, None, false),
-            (1000.0, Some("1k"), true),
-            (2000.0, Some("2"), false),
-            (3000.0, Some("3"), false),
-            (4000.0, Some("4"), false),
-            (5000.0, Some("5"), false),
-            (6000.0, Some("6"), false),
-            (7000.0, Some("7"), false),
-            (8000.0, Some("8"), false),
-            (9000.0, None, false),
-            (10000.0, Some("10k"), true),
-            (20000.0, Some("20k"), false),
-        ];
-        for &(gf, _lbl, is_major) in decade_ticks {
-            let gx = (rect.left() + pad_left + freq_to_norm_x(gf) * inner_w).round();
-            let alpha = if is_major { 0.55 } else { 0.22 };
-            p.line_segment(
-                [Pos2::new(gx, rect.top() + 3.0), Pos2::new(gx, rect.bottom() - 16.0)],
-                Stroke::new(1.0, pal.border.linear_multiply(alpha)),
-            );
-        }
-        let db_ticks: &[f32] = if self.eq_scale_18db {
-            &[18.0, 12.0, 6.0, 3.0, 0.0, -3.0, -6.0, -12.0, -18.0]
-        } else {
-            &[12.0, 6.0, 3.0, 0.0, -3.0, -6.0, -12.0]
-        };
-        for &gdb in db_ticks {
-            let gy = db_to_y(gdb).round();
-            if gy >= rect.top() + 5.0 && gy <= rect.bottom() - 20.0 {
-                let alpha = if gdb == 0.0 { 0.7 } else { 0.25 };
-                p.line_segment(
-                    [Pos2::new(rect.left() + pad_left, gy), Pos2::new(rect.right() - pad_right, gy)],
-                    Stroke::new(1.0, pal.border.linear_multiply(alpha)),
-                );
-                let lbl = if gdb > 0.0 {
-                    format!("+{:.0}", gdb)
-                } else {
-                    format!("{:.0}", gdb)
-                };
-                let col = if gdb == 0.0 { pal.ink.linear_multiply(0.85) } else { pal.muted };
-                p.text(
-                    Pos2::new(rect.left() + pad_left - 4.0, gy),
-                    egui::Align2::RIGHT_CENTER,
-                    lbl,
-                    egui::FontId::monospace(8.5),
-                    col,
-                );
-            }
-        }
-
-        let zero_y = db_to_y(0.0);
-        let sel_idx = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
-        let sel_band = self.s.eq_bands[sel_idx];
-        let mut prev_curve: Option<Pos2> = None;
-        for s in 0..96 {
-            let nx = s as f32 / 95.0;
-            let freq = norm_x_to_freq(nx);
-            let cx = rect.left() + pad_left + nx * inner_w;
-
-            // Selected individual band highlight fill (Pro-Q style)
-            let sb_db = single_band_response_db(48_000.0, &sel_band, freq);
-            let sb_y = db_to_y(sb_db).clamp(rect.top() + 3.0, rect.bottom() - 16.0);
-            if (sb_y - zero_y).abs() > 1.0 {
-                p.line_segment(
-                    [Pos2::new(cx, zero_y), Pos2::new(cx, sb_y)],
-                    Stroke::new(inner_w / 95.0 + 0.5, pal.accent.linear_multiply(0.14)),
-                );
-            }
-
-            let mut db = composite_parametric_eq_response_db(
-                48_000.0,
-                self.s.lowcut_on,
-                self.s.lowcut_hz,
-                self.s.eq_on,
-                &self.s.eq_bands,
-                self.s.deesser_on,
-                self.deess_gr_db,
-                freq,
-            );
-            if self.s.highcut_on {
-                db += crate::dsp::lowpass_response_db(48_000.0, self.s.highcut_hz, freq);
-            }
-            let cy = db_to_y(db).clamp(rect.top() + 3.0, rect.bottom() - 16.0);
-            let cur = Pos2::new(cx, cy);
-            if (cy - zero_y).abs() > 1.5 {
-                let fill_col = if db >= 0.0 {
-                    pal.ok.linear_multiply(0.16)
-                } else {
-                    pal.accent.linear_multiply(0.14)
-                };
-                p.line_segment([Pos2::new(cx, zero_y), cur], Stroke::new(inner_w / 95.0 + 0.5, fill_col));
-            }
-            if let Some(pr) = prev_curve {
-                p.line_segment(
-                    [pr, cur],
-                    Stroke::new(2.0, if self.s.eq_on || self.s.lowcut_on || self.s.highcut_on { pal.ink } else { pal.muted }),
-                );
-            }
-            prev_curve = Some(cur);
-        }
-
-        // Interactive Parametric Band Handles (1..12)
-        for (i, band) in self.s.eq_bands.iter().enumerate() {
-            let pt = band_pos(band);
-            let is_sel = i == sel_idx;
-            let active_drag = self.drag_eq_band == Some(i);
-            let is_solo = self.eq_solo_band == Some(i);
-            let r = if active_drag { 8.5 } else if is_sel { 7.5 } else { 6.0 };
-            let fill = if !self.s.eq_on || !band.enabled {
-                pal.muted
-            } else if is_solo {
-                pal.ok
-            } else if is_sel {
-                pal.accent
-            } else {
-                pal.surface
-            };
-            p.circle_filled(pt, r, fill);
-            p.circle_stroke(pt, r, Stroke::new(if is_sel { 2.0 } else { 1.5 }, pal.ink));
-            p.text(pt, egui::Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::monospace(8.5), if is_sel || is_solo { Color32::WHITE } else { pal.ink });
-        }
-        for &(gf, lbl_opt, is_major) in decade_ticks {
-            if let Some(lbl) = lbl_opt {
-                let gx = rect.left() + pad_left + freq_to_norm_x(gf) * inner_w;
-                let col = if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted };
-                p.text(Pos2::new(gx, rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(8.5), col);
-            }
-        }
-
-        self.eq_canvas_hud(ui, pal, rect, &resp, pad_left, inner_w);
-        self.style_chip(ui, pal, rect, VisualPanel::Eq, "eq");
-    }
-
-    /// Fixed-position top-left cursor HUD of the EQ canvas (both visual styles).
-    fn eq_canvas_hud(&self, ui: &egui::Ui, pal: Palette, rect: Rect, resp: &egui::Response, pad_left: f32, inner_w: f32) {
-        let p = ui.painter();
-        if resp.hovered() || resp.dragged() {
-            if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                let nx = ((pos.x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
-                let freq = norm_x_to_freq(nx);
-                let mut eq_db = composite_parametric_eq_response_db(
-                    48_000.0,
-                    self.s.lowcut_on,
-                    self.s.lowcut_hz,
-                    self.s.eq_on,
-                    &self.s.eq_bands,
-                    self.s.deesser_on,
-                    self.deess_gr_db,
-                    freq,
-                );
-                if self.s.highcut_on {
-                    eq_db += crate::dsp::lowpass_response_db(48_000.0, self.s.highcut_hz, freq);
-                }
-                let bin = ((nx * (SPECTRUM_BINS - 1) as f32).round() as usize).min(SPECTRUM_BINS - 1);
-                let v_db = self.spec_post_db[bin];
-                let freq_s = if freq >= 1000.0 {
-                    format!("{:.2}kHz", freq / 1000.0)
-                } else {
-                    format!("{:.0}Hz", freq)
-                };
-                let hud_txt = format!("{freq_s} · FILTER {eq_db:+.1}dB · VOICE {v_db:+.0}dB · DBL-CLK ADD · R-CLK DEL");
-                let hud_w = (measure_mono_text_w(ui, &hud_txt, 9.0) + 16.0).min((rect.width() - pad_left - 8.0).max(80.0));
-                let hud_r = Rect::from_min_size(rect.min + egui::vec2(pad_left + 4.0, 4.0), egui::vec2(hud_w, 18.0));
-                p.rect_filled(hud_r, 0.0, pal.surface.linear_multiply(0.92));
-                p.rect_stroke(hud_r, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                paint_fitted_text(p, hud_r, egui::Align2::CENTER_CENTER, &hud_txt, 9.0, 7.0, pal.ink);
-            }
-        }
-    }
-
-    fn quick_presets_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let half_w = ((ui.available_width() - 6.0) * 0.5).clamp(56.0, 110.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ink_toggle_w(ui, pal, if self.s.muted { "MUTED" } else { "MUTE" }, &mut self.s.muted, half_w, 24.0);
-            ink_toggle_w(ui, pal, "BYPASS", &mut self.s.bypass, half_w, 24.0);
-        });
-        ui.add_space(6.0);
-        let active_name = self.s.preset.strip_prefix("custom:").map(|s| s.to_string());
-        if let Some((_, t)) = self.confirm_delete_preset {
-            if self.anim_t - t > 3.0 {
-                self.confirm_delete_preset = None;
-            }
-        }
-        section_title(ui, pal, "CHAIN PRESETS");
-        ui.add_space(3.0);
-
-        if let Some((old_name, mut draft)) = self.renaming_preset.take() {
-            let mut keep_editing = true;
-            let taken = self.s.custom_presets.iter().any(|p| p.name != old_name && p.name.eq_ignore_ascii_case(draft.trim()));
-            ui.horizontal(|ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut draft)
-                        .hint_text("Preset name...")
-                        .desired_width(116.0),
-                );
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if ink_button_w(ui, pal, "OK", true, !draft.trim().is_empty() && !taken, 34.0, 22.0) || (resp.lost_focus() && enter) {
-                    keep_editing = !self.s.rename_custom_preset(&old_name, &draft);
-                } else if esc || ink_button_w(ui, pal, "×", false, true, 22.0, 22.0) {
-                    keep_editing = false;
-                }
-            });
-            if taken {
-                ui.label(RichText::new("Another preset has this name.").size(10.5).color(pal.accent));
-            }
-            if keep_editing {
-                self.renaming_preset = Some((old_name, draft));
-            }
-            ui.add_space(3.0);
-        }
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().item_spacing.y = 4.0;
-            let custom_names: Vec<String> = self.s.custom_presets.iter().map(|p| p.name.clone()).collect();
-            for name in custom_names {
-                let active = active_name.as_deref() == Some(name.as_str());
-                let pill_w = (measure_mono_text_w(ui, &name, 10.5) + 18.0).clamp(54.0, 150.0);
-                let (btn_rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(pill_w, 24.0),
-                    egui::Sense::click(),
-                );
-                let r = snap_rect(btn_rect);
-                let p = ui.painter();
-                p.rect_filled(r, 0.0, if active { pal.accent } else { pal.recessed });
-                p.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.5, if resp.hovered() || active { pal.accent } else { pal.border }),
-                    egui::StrokeKind::Inside,
-                );
-                paint_fitted_text(
-                    p,
-                    r,
-                    egui::Align2::CENTER_CENTER,
-                    &name,
-                    10.5,
-                    7.5,
-                    if active { Color32::WHITE } else { pal.ink },
-                );
-                let resp = resp.on_hover_text("Click to load · Right-click to rename");
-                if resp.clicked() {
-                    self.confirm_delete_preset = None;
-                    self.s.load_custom_preset(&name);
-                } else if resp.secondary_clicked() {
-                    self.confirm_delete_preset = None;
-                    self.renaming_preset = Some((name.clone(), name.clone()));
-                }
-            }
-        });
-        ui.add_space(8.0);
-        let manage = match &active_name {
-            Some(n) => format!("MANAGE · {}", n.to_uppercase()),
-            None => "MANAGE".to_string(),
-        };
-        ui.label(RichText::new(manage).monospace().strong().size(10.5).color(pal.muted));
-        ui.add_space(3.0);
-        ui.add_space(3.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            if let Some(ref cur) = active_name {
-                if ink_button(ui, pal, "SAVE", false, true, 22.0) {
-                    self.confirm_delete_preset = None;
-                    self.s.save_custom_preset(cur);
-                }
-                if ink_button(ui, pal, "RENAME", false, true, 22.0) {
-                    self.confirm_delete_preset = None;
-                    self.renaming_preset = Some((cur.clone(), cur.clone()));
-                }
-                if self.s.custom_presets.len() > 1 {
-                    let armed = self.confirm_delete_preset.as_ref().is_some_and(|(n, _)| n == cur);
-                    let lbl = if armed { "DELETE?" } else { "DELETE" };
-                    if ink_button(ui, pal, lbl, armed, true, 22.0) {
-                        if armed {
-                            self.s.delete_custom_preset(cur);
-                            self.confirm_delete_preset = None;
-                        } else {
-                            self.confirm_delete_preset = Some((cur.clone(), self.anim_t));
-                        }
-                    }
-                }
-            }
-            if ink_button(ui, pal, "RESET TO DEFAULTS", false, true, 22.0) {
-                self.confirm_delete_preset = None;
-                self.s.restore_default_presets();
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let te_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.new_preset_name)
-                    .hint_text("New preset name...")
-                    .desired_width(116.0),
-            );
-            let enter = te_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let can_add = !self.new_preset_name.trim().is_empty();
-            if can_add && (enter || ink_button_w(ui, pal, "+ ADD", false, true, 56.0, 24.0)) {
-                let name = self.new_preset_name.trim().to_string();
-                self.s.save_custom_preset(&name);
-                self.new_preset_name.clear();
-            } else if !can_add {
-                let _ = ink_button_w(ui, pal, "+ ADD", false, false, 56.0, 24.0);
-            }
-        });
     }
 
     fn channel_pills_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -8078,64 +5604,6 @@ impl VoiceApp {
     }
 }
 
-fn blueprint_wire_polyline(p0: Pos2, p3: Pos2) -> Vec<Pos2> {
-    if p3.x >= p0.x + 20.0 {
-        let pts = blueprint_bezier_points(p0, p3);
-        return (0..=32).map(|s| eval_bezier(pts, s as f32 / 32.0)).collect();
-    }
-    // Corridor routing around boxes for row-wraps or backward connections
-    let x_out = p0.x + 28.0;
-    let x_in = p3.x - 28.0;
-    let mid_y = if (p3.y - p0.y).abs() >= 86.0 {
-        (p0.y + p3.y) * 0.5
-    } else {
-        p0.y.max(p3.y) + 56.0
-    };
-    let s1 = [p0, Pos2::new(x_out + 18.0, p0.y), Pos2::new(x_out + 18.0, mid_y), Pos2::new(x_out - 6.0, mid_y)];
-    let s2 = [Pos2::new(x_in + 6.0, mid_y), Pos2::new(x_in - 18.0, mid_y), Pos2::new(x_in - 18.0, p3.y), p3];
-    let mut poly = Vec::with_capacity(30);
-    for s in 0..=12 {
-        poly.push(eval_bezier(s1, s as f32 / 12.0));
-    }
-    for s in 1..=6 {
-        let t = s as f32 / 6.0;
-        let a = Pos2::new(x_out - 6.0, mid_y);
-        let b = Pos2::new(x_in + 6.0, mid_y);
-        poly.push(Pos2::new(a.x + (b.x - a.x) * t, mid_y));
-    }
-    for s in 1..=12 {
-        poly.push(eval_bezier(s2, s as f32 / 12.0));
-    }
-    poly
-}
-
-fn sample_polyline(poly: &[Pos2], t: f32) -> (Pos2, egui::Vec2) {
-    if poly.len() < 2 {
-        return (poly.first().copied().unwrap_or(Pos2::ZERO), egui::vec2(1.0, 0.0));
-    }
-    let mut total = 0.0f32;
-    for seg in poly.windows(2) {
-        total += seg[0].distance(seg[1]);
-    }
-    if total < 1e-4 {
-        return (poly[0], egui::vec2(1.0, 0.0));
-    }
-    let target = t.clamp(0.0, 1.0) * total;
-    let mut acc = 0.0f32;
-    for seg in poly.windows(2) {
-        let len = seg[0].distance(seg[1]);
-        if acc + len >= target || len < 1e-4 {
-            let local_t = if len > 1e-4 { ((target - acc) / len).clamp(0.0, 1.0) } else { 0.0 };
-            let pt = Pos2::new(seg[0].x + (seg[1].x - seg[0].x) * local_t, seg[0].y + (seg[1].y - seg[0].y) * local_t);
-            let dir = (seg[1] - seg[0]).normalized();
-            return (pt, dir);
-        }
-        acc += len;
-    }
-    let n = poly.len();
-    (poly[n - 1], (poly[n - 1] - poly[n - 2]).normalized())
-}
-
 fn dist_point_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -8174,62 +5642,6 @@ fn eval_bezier(pts: [Pos2; 4], t: f32) -> Pos2 {
     )
 }
 
-#[inline]
-fn eval_bezier_tangent(pts: [Pos2; 4], t: f32) -> egui::Vec2 {
-    let u = 1.0 - t;
-    let dx = 3.0 * u * u * (pts[1].x - pts[0].x)
-        + 6.0 * u * t * (pts[2].x - pts[1].x)
-        + 3.0 * t * t * (pts[3].x - pts[2].x);
-    let dy = 3.0 * u * u * (pts[1].y - pts[0].y)
-        + 6.0 * u * t * (pts[2].y - pts[1].y)
-        + 3.0 * t * t * (pts[3].y - pts[2].y);
-    let len = (dx * dx + dy * dy).sqrt().max(1e-4);
-    egui::vec2(dx / len, dy / len)
-}
-
-fn draw_arrowhead(p: &egui::Painter, tip: Pos2, dir: egui::Vec2, size: f32, col: Color32) {
-    let perp = egui::vec2(-dir.y, dir.x);
-    let base = tip - dir * size * 1.45;
-    p.add(egui::Shape::convex_polygon(
-        vec![tip + dir * (size * 0.35), base + perp * (size * 0.72), base - perp * (size * 0.72)],
-        col,
-        Stroke::NONE,
-    ));
-}
-
-fn draw_blueprint_exec_pin(p: &egui::Painter, center: Pos2, r: f32, wired: bool, col: Color32, bg: Color32) {
-    let pts = vec![
-        Pos2::new(center.x - r * 0.75, center.y - r * 0.72),
-        Pos2::new(center.x + r * 0.15, center.y - r * 0.72),
-        Pos2::new(center.x + r * 0.95, center.y),
-        Pos2::new(center.x + r * 0.15, center.y + r * 0.72),
-        Pos2::new(center.x - r * 0.75, center.y + r * 0.72),
-    ];
-    p.add(egui::Shape::convex_polygon(
-        pts,
-        if wired { col } else { bg },
-        Stroke::new(1.6, col),
-    ));
-}
-
-fn node_header_color(kind: BlueprintKind, active: bool, pal: Palette) -> Color32 {
-    if !active {
-        return pal.border;
-    }
-    match kind {
-        // Endpoints get a plain ink header: orange now means "selected".
-        BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => pal.ink,
-        BlueprintKind::VoiceFx | BlueprintKind::AiVoice => pal.accent,
-        BlueprintKind::Hpf | BlueprintKind::Eq | BlueprintKind::DeEss => pal.ok,
-        BlueprintKind::Denoise => pal.amber,
-        BlueprintKind::Plosive | BlueprintKind::Breath | BlueprintKind::DeClick | BlueprintKind::DynEq => pal.ok,
-        BlueprintKind::Warmth | BlueprintKind::Space | BlueprintKind::Tune => pal.accent,
-        BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter | BlueprintKind::Leveler => {
-            if pal.dark { Color32::from_rgb(56, 62, 74) } else { Color32::from_rgb(38, 42, 48) }
-        }
-    }
-}
-
 fn draw_logo_vector(p: &egui::Painter, rect: Rect) {
     let c = rect.center();
     let s = rect.width().min(rect.height());
@@ -8256,18 +5668,6 @@ fn draw_logo_vector(p: &egui::Painter, rect: Rect) {
     p.circle_filled(c, (s * 0.072).max(1.5), orange);
 }
 
-/// Small outlined "BETA" tag next to the app name in the top bar.
-fn beta_badge(ui: &mut egui::Ui, pal: Palette) {
-    let font = egui::FontId::monospace(9.0);
-    let galley = ui.painter().layout_no_wrap("BETA".into(), font, pal.accent);
-    let size = galley.size() + egui::vec2(8.0, 4.0);
-    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let r = snap_rect(r);
-    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
-    ui.painter().galley(r.center() - galley.size() * 0.5, galley, pal.accent);
-    resp.on_hover_text("Atomic Voice is in beta: new features are still arriving and some may change.");
-}
-
 pub fn run() -> eframe::Result {
     crate::applog::init();
     let storage_file = std::env::var_os("AV_TEST_PROFILE")
@@ -8288,7 +5688,7 @@ pub fn run() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Atomic Voice")
+            .with_title(crate::test_build::TITLE)
             .with_icon(Arc::new(icon))
             .with_decorations(false)
             .with_inner_size([1080.0, 660.0])
@@ -8299,7 +5699,7 @@ pub fn run() -> eframe::Result {
         persistence_path: storage_file,
         ..Default::default()
     };
-    let res = eframe::run_native("Atomic Voice", options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))));
+    let res = eframe::run_native(crate::test_build::TITLE, options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))));
     crate::applog::end_session("window closed");
     res
 }
@@ -8322,121 +5722,6 @@ fn open_licences_folder() {
         return;
     }
     open_folder(&dir);
-}
-
-/// Live scrolling dB waveform scope with a directly draggable threshold line.
-fn draw_thresh_scope(
-    ui: &mut egui::Ui,
-    pal: Palette,
-    history: &VecDeque<(f32, f32, bool)>,
-    threshold_db: &mut f32,
-    peak_hold_db: f32,
-    range: std::ops::RangeInclusive<f32>,
-    enabled: bool,
-    height: f32,
-    is_gate: bool,
-) -> Rect {
-    let min_db = -80.0f32;
-    let max_db = 0.0f32;
-    let w = ui.available_width().max(180.0);
-    let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), sense);
-    let rect = snap_rect(raw_rect);
-    let resp = resp.on_hover_text("Drag or click the orange line to set threshold");
-
-    if enabled && (resp.clicked() || resp.dragged()) {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let norm = (1.0 - (pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-            let db = min_db + norm * (max_db - min_db);
-            *threshold_db = db.clamp(*range.start(), *range.end());
-        }
-    }
-
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, pal.recessed);
-
-    // Subtle dB reference grid lines
-    for db in [-70.0f32, -60.0, -50.0, -40.0, -30.0, -20.0, -10.0] {
-        let y = rect.bottom() - ((db - min_db) / (max_db - min_db)) * rect.height();
-        let major = matches!(db as i32, -60 | -40 | -20 | -10);
-        p.line_segment(
-            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.0, pal.border.linear_multiply(if major { 0.55 } else { 0.25 })),
-        );
-        if major {
-            p.text(
-                Pos2::new(rect.left() + 5.0, y - 2.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("{db:.0} dB"),
-                egui::FontId::monospace(10.5),
-                pal.muted.linear_multiply(0.85),
-            );
-        }
-    }
-
-    // Scrolling live waveform bars
-    let count = history.len().max(1);
-    let step_x = rect.width() / count as f32;
-    for (i, &(in_db, _out_db, open)) in history.iter().enumerate() {
-        let norm = ((in_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
-        if norm <= 0.01 {
-            continue;
-        }
-        let bar_h = norm * rect.height();
-        let x0 = rect.left() + i as f32 * step_x;
-        let x1 = (x0 + (step_x - 1.0).max(1.5)).min(rect.right());
-        let bar_col = if !enabled {
-            pal.muted.linear_multiply(0.35)
-        } else if is_gate {
-            if open { pal.ok } else { pal.amber.linear_multiply(0.6) }
-        } else if in_db >= *threshold_db {
-            pal.accent
-        } else {
-            pal.ok.linear_multiply(0.8)
-        };
-        p.rect_filled(
-            Rect::from_min_max(Pos2::new(x0, rect.bottom() - bar_h), Pos2::new(x1, rect.bottom())),
-            0.0,
-            bar_col,
-        );
-    }
-
-    // Peak-hold MAX line
-    if peak_hold_db > min_db + 1.0 {
-        let pk_norm = ((peak_hold_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
-        let pk_y = (rect.bottom() - pk_norm * rect.height()).round();
-        let pk_col = pal.ok.linear_multiply(0.9);
-        p.line_segment(
-            [Pos2::new(rect.left(), pk_y), Pos2::new(rect.right(), pk_y)],
-            Stroke::new(1.2, pk_col),
-        );
-        // The MAX value is shown once, on the MAX button above the graph.
-    }
-
-    // Draggable Threshold line
-    let th_norm = ((*threshold_db - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
-    let th_y = (rect.bottom() - th_norm * rect.height()).round();
-    let th_col = if enabled { pal.accent } else { pal.muted };
-    p.line_segment(
-        [Pos2::new(rect.left(), th_y), Pos2::new(rect.right(), th_y)],
-        Stroke::new(2.2, th_col),
-    );
-    let th_lbl_y = (th_y - 3.0).max(rect.top() + 13.0);
-    let th_pill = Rect::from_min_max(
-        Pos2::new(rect.right() - 108.0, th_lbl_y - 14.0),
-        Pos2::new(rect.right() - 4.0, th_lbl_y),
-    );
-    p.rect_filled(th_pill, 0.0, pal.bg.linear_multiply(0.85));
-    p.text(
-        Pos2::new(rect.right() - 8.0, th_lbl_y - 1.0),
-        egui::Align2::RIGHT_BOTTOM,
-        format!("THRESH {:.0} dB", *threshold_db),
-        egui::FontId::monospace(11.0),
-        th_col,
-    );
-
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-    rect
 }
 
 fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) -> Rect {

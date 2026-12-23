@@ -1419,7 +1419,7 @@ impl SpeechDecimator {
 
 /// Runs one sample through `stages` and notes what comes out of each.
 #[inline]
-fn run_stages(
+pub(crate) fn run_stages(
     tone: &mut ToneChain,
     tap: &mut StageTap,
     stats: &Stats,
@@ -1437,7 +1437,8 @@ fn run_stages(
         let x = v;
         v = tone.process_stage(st, x);
         tap.push(&stats.stages, track, v, || tone.stage_meter(st));
-        if focus == st as u32 {
+        // Only the first copy of a box used twice.
+        if focus as usize == track {
             stats.scope.push(x, v);
         }
     }
@@ -1958,6 +1959,33 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pictures only watch: the sound is the same, bit for bit, with and without them.
+    #[test]
+    fn measuring_the_stages_does_not_change_the_sound() {
+        let params = Params::default();
+        params.set_chain(&[StageKind::Gate, StageKind::Eq, StageKind::DeEss, StageKind::Comp, StageKind::Limiter]);
+        let (mut seen, mut plain) = (ToneChain::new(48_000.0, true), ToneChain::new(48_000.0, true));
+        seen.update(&params);
+        plain.update(&params);
+        let (order, len) = params.read_chain();
+        let (chain, tracks) = (&order[..len], crate::stages::track_map(&order[..len]));
+        let (stats, mut tap) = (Stats::default(), StageTap::default());
+        let (mut watched, mut bare) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for block in 0..200 {
+            let x: Vec<f32> = (0..480).map(|i| ((block * 480 + i) as f32 * 0.031).sin() * (0.02 + 0.8 * ((block % 40) as f32 / 40.0))).collect();
+            let t = std::time::Instant::now();
+            let a: Vec<f32> = x.iter().map(|&v| run_stages(&mut seen, &mut tap, &stats, chain, &tracks[..len], StageKind::Comp as u32, v)).collect();
+            tap.end_block(&stats.stages, x.len());
+            watched += t.elapsed();
+            let t = std::time::Instant::now();
+            let b: Vec<f32> = x.iter().map(|&v| chain.iter().flatten().fold(v, |v, &st| plain.process_stage(st, v))).collect();
+            bare += t.elapsed();
+            assert!(a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()), "block {block}");
+        }
+        println!("per 10 ms block: {:?} watched, {:?} bare", watched / 200, bare / 200);
+        assert!(stats.stages.head() >= 470, "history was written");
+    }
 
     /// Level change (dB) of a sine at `hz` read at fractional position `t`.
     fn interp_gain_db(hz: f64, t: f64, f: impl Fn(&[f32], f64) -> f64) -> f64 {

@@ -42,6 +42,8 @@ pub mod shot;
 pub mod chain;
 pub mod stages;
 pub mod takebook;
+pub mod spectrum;
+pub mod test_build;
 pub mod speech;
 #[cfg(windows)]
 pub mod tray;

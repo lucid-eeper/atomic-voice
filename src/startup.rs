@@ -23,6 +23,9 @@ pub fn is_enabled() -> bool {
 
 /// Turn "Start with Windows" on or off. Starts minimised when launched this way.
 pub fn set_enabled(on: bool) -> std::io::Result<()> {
+    if crate::test_build::ON {
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         use winreg::{enums::HKEY_CURRENT_USER, RegKey};

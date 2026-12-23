@@ -14,6 +14,7 @@
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
 use super::*;
+use crate::settings::{ChainView, VoicePictures};
 use crate::engine::Stats;
 use crate::meters::{LiveLoudness, MeterBlock, MeterTap};
 use crate::settings::{VisualPanel, VisualStyle};
@@ -36,9 +37,11 @@ pub(super) struct RealState {
     pub wave: VecDeque<MeterBlock>,
     pub ppm_in: f32,
     pub ppm_out: f32,
-    hold_in: f32,
+    /// Held peaks as last written beside the bottom meters.
+    pub bar_text: (f32, f32),
+    pub hold_in: f32,
     hold_in_until: f32,
-    hold_out: f32,
+    pub hold_out: f32,
     hold_out_until: f32,
     /// Latest gate gain (linear), for the gate's gain-reduction meter.
     pub gate_gain: f32,
@@ -55,6 +58,7 @@ impl Default for RealState {
             wave: VecDeque::with_capacity(WAVE_KEEP + 1),
             ppm_in: -90.0,
             ppm_out: -90.0,
+            bar_text: (-90.0, -90.0),
             hold_in: -90.0,
             hold_in_until: 0.0,
             hold_out: -90.0,
@@ -161,6 +165,28 @@ impl VoiceApp {
             Ok("blueprint") => self.s.visual_style = VisualStyle::Blueprint,
             _ => {}
         }
+        if let Ok(z) = std::env::var("AV_SCALE") {
+            self.s.ui_scale = z.parse().unwrap_or(1.0);
+        }
+        // AV_MENU=<name>: open this drop-down of the CHAIN page or the bottom bar.
+        self.menu = match std::env::var("AV_MENU").as_deref() {
+            Ok("preset") => Some((shell::Menu::Preset, Rect::from_min_size(Pos2::new(24.0, 61.0), egui::vec2(190.0, 36.0)))),
+            Ok("tools") => Some((shell::Menu::BoxTools, Rect::from_min_size(Pos2::new(380.0, 61.0), egui::vec2(34.0, 36.0)))),
+            Ok("mic") => Some((shell::Menu::Mic, Rect::from_min_size(Pos2::new(80.0, 590.0), egui::vec2(300.0, 30.0)))),
+            Ok("hear") => Some((shell::Menu::HearOn, Rect::from_min_size(Pos2::new(770.0, 600.0), egui::vec2(140.0, 36.0)))),
+            _ => None,
+        };
+        if std::env::var_os("AV_ALL_TABS").is_some() {
+            (self.s.ws_audiobook, self.s.ws_booth, self.s.ws_edit) = (true, true, true);
+        }
+        match std::env::var("AV_VIEW").as_deref() {
+            Ok("boxes") => self.s.chain_view = ChainView::Boxes,
+            Ok("voice") => self.s.chain_view = ChainView::Voice,
+            _ => {}
+        }
+        if std::env::var("AV_PICTURES").as_deref() == Ok("dots") {
+            self.s.voice_pictures = VoicePictures::Dots;
+        }
         match std::env::var("AV_PAGE").as_deref() {
             Ok("audiobook") => {
                 self.open_workspace(AppPage::Audiobook);
@@ -230,8 +256,13 @@ impl VoiceApp {
         if std::env::var_os("AV_SPAWN_MENU").is_some() {
             self.spawn_menu_pos = Some(Pos2::new(700.0, 300.0));
         }
+        if std::env::var_os("AV_LONG").is_some() {
+            for k in [BlueprintKind::Leveler, BlueprintKind::Plosive, BlueprintKind::Breath, BlueprintKind::Warmth, BlueprintKind::Space, BlueprintKind::DynEq] {
+                self.s.insert_effect(k);
+            }
+        }
         // Test aid: a built-in effect that is not in the graph yet is spliced in before Output.
-        if let Some(k) = kind.filter(|k| super::fxui::is_native_fx(*k)) {
+        if let Some(k) = kind.filter(|k| super::fxui::is_native_fx(*k) || *k == BlueprintKind::VoiceFx) {
             if !self.s.graph_nodes.iter().any(|n| n.kind == k) {
                 let splice = self
                     .s
@@ -290,6 +321,16 @@ impl VoiceApp {
     }
 
     /// Settings row for the global visual style.
+    pub(super) fn voice_pictures_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
+        settings_row(ui, pal, row_w, "Voice pictures", "Studio shows true waveforms and scales. Dots is the lighter, decorative style. Used on the Chain page.", |ui| {
+            for (v, lbl) in [(VoicePictures::Dots, "DOTS"), (VoicePictures::Studio, "STUDIO")] {
+                if ink_button_w(ui, pal, lbl, self.s.voice_pictures == v, true, 96.0, 26.0) {
+                    self.s.voice_pictures = v;
+                }
+            }
+        });
+    }
+
     pub(super) fn visual_style_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
         let any_override = self.s.visual_overrides != Default::default();
         let mut reset = false;
@@ -298,7 +339,7 @@ impl VoiceApp {
             pal,
             row_w,
             "Visual style",
-            "BLUEPRINT is the app's own print look. REALISTIC shows standard studio displays: peak and RMS waveform, peak meters with hold, EBU R128 loudness, a smooth analyser and transfer curves. Hover any meter or graph and click its BP / REAL chip to change just that one.",
+            "BLUEPRINT is the app's own print look. REALISTIC shows standard studio displays: peak and RMS waveform, peak meters with hold, EBU R128 loudness, a smooth analyser and transfer curves. Used on the Booth and Audiobook pages. Hover any meter or graph there and click its BP / REAL chip to change just that one.",
             |ui| {
                 for (v, lbl) in [(VisualStyle::Blueprint, "BLUEPRINT"), (VisualStyle::Realistic, "REALISTIC")] {
                     if ink_button_w(ui, pal, lbl, self.s.visual_style == v, true, 96.0, 26.0) {
@@ -337,56 +378,6 @@ impl VoiceApp {
             draw_freq_activity_strip(ui, pal, &self.spec_post_db)
         };
         self.style_chip(ui, pal, r, VisualPanel::Freq, tag);
-    }
-
-    /// Gate or compressor threshold display.
-    pub(super) fn dynamics_scope(&mut self, ui: &mut egui::Ui, pal: Palette, is_gate: bool, height: f32) {
-        let real = self.is_real(VisualPanel::Dynamics);
-        let r = if is_gate {
-            if real {
-                let gr = 20.0 * self.rv.gate_gain.max(1e-4).log10();
-                draw_transfer_real(
-                    ui,
-                    pal,
-                    TransferSpec {
-                        threshold_db: &mut self.s.gate_threshold_db,
-                        range: -80.0..=0.0,
-                        enabled: self.s.gate_on,
-                        height,
-                        is_gate: true,
-                        ratio: 1.0,
-                        makeup_db: 0.0,
-                        gate_range_db: self.s.gate_range_db,
-                        in_db: self.meter_in,
-                        gr_db: if self.s.gate_on { gr } else { 0.0 },
-                        max_db: self.peak_hold_in_db,
-                    },
-                )
-            } else {
-                draw_thresh_scope(ui, pal, &self.gate_wave, &mut self.s.gate_threshold_db, self.peak_hold_in_db, -80.0..=0.0, self.s.gate_on, height, true)
-            }
-        } else if real {
-            draw_transfer_real(
-                ui,
-                pal,
-                TransferSpec {
-                    threshold_db: &mut self.s.comp_threshold_db,
-                    range: -50.0..=0.0,
-                    enabled: self.s.comp_on,
-                    height,
-                    is_gate: false,
-                    ratio: self.s.comp_ratio,
-                    makeup_db: self.s.comp_makeup_db,
-                    gate_range_db: 0.0,
-                    in_db: self.meter_in,
-                    gr_db: if self.s.comp_on { self.comp_gr_db } else { 0.0 },
-                    max_db: self.peak_hold_in_db,
-                },
-            )
-        } else {
-            draw_thresh_scope(ui, pal, &self.gate_wave, &mut self.s.comp_threshold_db, self.peak_hold_in_db, -50.0..=0.0, self.s.comp_on, height, false)
-        };
-        self.style_chip(ui, pal, r, VisualPanel::Dynamics, if is_gate { "gate" } else { "comp" });
     }
 
     /// Message in the middle of the Booth waveform while there is nothing to show.
@@ -484,173 +475,10 @@ impl VoiceApp {
         self.style_chip(ui, pal, rect, VisualPanel::Meters, tag);
     }
 
-    /// Small IN / OUT meter in the top bar.
-    pub(super) fn real_meter_pill(&self, ui: &mut egui::Ui, pal: Palette) {
-        let (mr, mresp) = ui.allocate_exact_size(egui::vec2(124.0, 24.0), egui::Sense::hover());
-        let mr = snap_rect(mr);
-        let p = ui.painter();
-        p.rect_filled(mr, 0.0, pal.recessed);
-        p.rect_stroke(mr, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-        let bx = mr.left() + 30.0;
-        let br = mr.right() - 5.0;
-        let f = egui::FontId::monospace(8.0);
-        p.text(Pos2::new(mr.left() + 5.0, mr.top() + 7.5), egui::Align2::LEFT_CENTER, "IN", f.clone(), pal.muted);
-        p.text(Pos2::new(mr.left() + 5.0, mr.top() + 16.5), egui::Align2::LEFT_CENTER, "OUT", f, pal.muted);
-        let muted = self.s.muted;
-        for (y, v, hold) in [
-            (mr.top() + 5.0, self.rv.ppm_in, self.rv.hold_in),
-            (mr.top() + 14.0, if muted { -90.0 } else { self.rv.ppm_out }, if muted { -90.0 } else { self.rv.hold_out }),
-        ] {
-            paint_ppm_bar(p, Rect::from_min_max(Pos2::new(bx, y), Pos2::new(br, y + 5.0)), pal, v, hold);
-        }
-        let gr = -self.comp_gr_db - self.lim_gr_db;
-        if gr > 0.3 {
-            let w = (br - bx) * (gr / 24.0).clamp(0.0, 1.0);
-            p.rect_filled(Rect::from_min_size(Pos2::new(br - w, mr.top() + 20.5), egui::vec2(w, 2.0)), 0.0, meter_red(pal));
-        }
-        let l = &self.rv.loud;
-        let _ = mresp.on_hover_text(format!(
-            "Peak meters with 1.5 s hold (-60 to 0 dBFS)\nIN: your mic (peak {:.1} dB)\nOUT: what apps hear ({})\nLoudness: momentary {}, short-term {}\nThin red line: compressor + limiter gain reduction",
-            self.rv.hold_in,
-            if muted { "muted".to_string() } else { format!("peak {:.1} dB", self.rv.hold_out) },
-            if l.momentary > -70.0 { format!("{:.1} LUFS", l.momentary) } else { "-inf".into() },
-            if l.short_term > -70.0 { format!("{:.1} LUFS", l.short_term) } else { "-inf".into() },
-        ));
-    }
-
     // -----------------------------------------------------------------------
     // EQ canvas
     // -----------------------------------------------------------------------
 
-    /// Realistic EQ display: analyser, labelled grid, EQ curve and handles.
-    /// Same geometry as the Blueprint canvas, so all its interactions keep working.
-    pub(super) fn eq_canvas_real(&self, ui: &egui::Ui, pal: Palette, rect: Rect, pad_left: f32, inner_w: f32, span_db: f32) {
-        let p = ui.painter();
-        let plot = Rect::from_min_max(Pos2::new(rect.left() + pad_left, rect.top() + 3.0), Pos2::new(rect.left() + pad_left + inner_w, rect.bottom() - 16.0));
-        let db_to_y = |db: f32| -> f32 { rect.center().y - (db / span_db) * (rect.height() * 0.42) };
-        let spec_db_to_y = |db: f32| -> f32 {
-            let norm = ((db + 66.0) / 60.0).clamp(0.0, 1.0);
-            rect.bottom() - 16.0 - norm * (rect.height() - 26.0)
-        };
-        let x_of = |f: f32| plot.left() + freq_to_norm_x(f) * inner_w;
-
-        // Grid: every 1-2-5 frequency, labelled; EQ dB lines on the left axis.
-        for &(f, major) in FREQ_GRID {
-            let x = x_of(f).round() + 0.5;
-            p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, pal.border.linear_multiply(if major { 0.45 } else { 0.18 })));
-        }
-        let db_ticks: &[f32] = if span_db > 16.0 { &[18.0, 12.0, 6.0, 0.0, -6.0, -12.0, -18.0] } else { &[12.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -9.0, -12.0] };
-        for &g in db_ticks {
-            let y = db_to_y(g).round() + 0.5;
-            if y < plot.top() + 2.0 || y > plot.bottom() - 2.0 {
-                continue;
-            }
-            p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, pal.border.linear_multiply(if g == 0.0 { 0.75 } else { 0.25 })));
-            let lbl = if g > 0.0 { format!("+{g:.0}") } else { format!("{g:.0}") };
-            p.text(Pos2::new(plot.left() - 4.0, y), egui::Align2::RIGHT_CENTER, lbl, egui::FontId::monospace(8.5), if g == 0.0 { pal.ink } else { pal.muted });
-        }
-        // Analyser scale (dBFS) inside the right edge.
-        for db in [-60.0f32, -40.0, -20.0] {
-            let y = spec_db_to_y(db);
-            p.text(Pos2::new(plot.right() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{db:.0}"), egui::FontId::monospace(7.5), pal.muted.linear_multiply(0.8));
-        }
-
-        // Analyser: pre (thin) and post (filled), smoothed across neighbouring bins and
-        // drawn as a spline on the log-frequency axis.
-        let pre = smooth_bins(&self.spec_pre_db);
-        let post = smooth_bins(&self.spec_post_db);
-        let bin_x = |b: f32| plot.left() + (b + 0.5) * inner_w / SPECTRUM_BINS as f32;
-        let spline = |v: &[f32; SPECTRUM_BINS]| -> Vec<Pos2> {
-            const SUB: usize = 4;
-            let mut pts = Vec::with_capacity(SPECTRUM_BINS * SUB);
-            for b in 0..SPECTRUM_BINS - 1 {
-                let v0 = v[b.saturating_sub(1)];
-                let v1 = v[b];
-                let v2 = v[b + 1];
-                let v3 = v[(b + 2).min(SPECTRUM_BINS - 1)];
-                for s in 0..SUB {
-                    let t = s as f32 / SUB as f32;
-                    let db = catmull_rom(v0, v1, v2, v3, t);
-                    pts.push(Pos2::new(bin_x(b as f32 + t), spec_db_to_y(db)));
-                }
-            }
-            pts.push(Pos2::new(bin_x((SPECTRUM_BINS - 1) as f32), spec_db_to_y(v[SPECTRUM_BINS - 1])));
-            pts
-        };
-        let post_pts = spline(&post);
-        let base = plot.bottom();
-        fill_under(p, &post_pts, base, pal.ok.linear_multiply(if pal.dark { 0.16 } else { 0.20 }));
-        p.add(egui::Shape::line(spline(&pre), Stroke::new(1.0, pal.muted.linear_multiply(0.6))));
-        p.add(egui::Shape::line(post_pts, Stroke::new(1.3, pal.ok.linear_multiply(0.9))));
-
-        // EQ curves: selected band (thin, its colour) and the total (bold).
-        let n = ((inner_w / 3.0) as usize).clamp(96, 320);
-        let sel_idx = self.selected_eq_band.min(self.s.eq_bands.len() - 1);
-        let sel_band = self.s.eq_bands[sel_idx];
-        let sel_col = band_color(sel_idx, pal.dark);
-        let mut sel_pts = Vec::with_capacity(n);
-        let mut tot_pts = Vec::with_capacity(n);
-        for i in 0..n {
-            let nx = i as f32 / (n - 1) as f32;
-            let freq = norm_x_to_freq(nx);
-            let x = plot.left() + nx * inner_w;
-            let sb = single_band_response_db(48_000.0, &sel_band, freq);
-            sel_pts.push(Pos2::new(x, db_to_y(sb).clamp(plot.top(), plot.bottom())));
-            let mut db = composite_parametric_eq_response_db(
-                48_000.0,
-                self.s.lowcut_on,
-                self.s.lowcut_hz,
-                self.s.eq_on,
-                &self.s.eq_bands,
-                self.s.deesser_on,
-                self.deess_gr_db,
-                freq,
-            );
-            if self.s.highcut_on {
-                db += crate::dsp::lowpass_response_db(48_000.0, self.s.highcut_hz, freq);
-            }
-            tot_pts.push(Pos2::new(x, db_to_y(db).clamp(plot.top(), plot.bottom())));
-        }
-        let zero_y = db_to_y(0.0);
-        if self.s.eq_on && sel_band.enabled {
-            fill_between(p, &sel_pts, zero_y, sel_col.linear_multiply(0.14));
-            p.add(egui::Shape::line(sel_pts, Stroke::new(1.2, sel_col.linear_multiply(0.85))));
-        }
-        let active = self.s.eq_on || self.s.lowcut_on || self.s.highcut_on;
-        fill_between(p, &tot_pts, zero_y, pal.ink.linear_multiply(0.07));
-        p.add(egui::Shape::line(tot_pts, Stroke::new(2.0, if active { pal.ink } else { pal.muted })));
-
-        // Numbered band handles, one colour per band.
-        for (i, band) in self.s.eq_bands.iter().enumerate() {
-            let g = if band.shape.uses_gain() { band.gain_db } else { 0.0 };
-            let pt = Pos2::new(x_of(band.freq), db_to_y(g));
-            let is_sel = i == sel_idx;
-            let dragging = self.drag_eq_band == Some(i);
-            let on = self.s.eq_on && band.enabled;
-            let col = band_color(i, pal.dark);
-            let r = if dragging { 8.5 } else if is_sel { 7.5 } else { 6.5 };
-            if on {
-                p.circle_filled(pt, r, col);
-            } else {
-                p.circle_filled(pt, r, pal.recessed);
-                p.circle_stroke(pt, r, Stroke::new(1.2, pal.muted));
-            }
-            if is_sel {
-                p.circle_stroke(pt, r + 2.5, Stroke::new(1.5, pal.ink));
-            }
-            if self.eq_solo_band == Some(i) {
-                p.circle_stroke(pt, r + 5.0, Stroke::new(1.0, pal.ok));
-            }
-            let txt_col = if on { Color32::from_rgb(16, 16, 18) } else { pal.muted };
-            p.text(pt, egui::Align2::CENTER_CENTER, format!("{}", i + 1), egui::FontId::monospace(8.5), txt_col);
-        }
-
-        // Frequency labels
-        for &(f, lbl) in FREQ_LABELS {
-            p.text(Pos2::new(x_of(f), rect.bottom() - 8.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(8.5), pal.muted);
-        }
-        p.text(Pos2::new(plot.right(), rect.bottom() - 8.0), egui::Align2::RIGHT_CENTER, "Hz", egui::FontId::monospace(8.0), pal.muted.linear_multiply(0.7));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -833,144 +661,6 @@ fn paint_meter_scale(p: &egui::Painter, l: f32, r: f32, y: f32, pal: Palette, la
 // Dynamics: transfer curve
 // ---------------------------------------------------------------------------
 
-pub(super) struct TransferSpec<'a> {
-    pub threshold_db: &'a mut f32,
-    pub range: RangeInclusive<f32>,
-    pub enabled: bool,
-    pub height: f32,
-    pub is_gate: bool,
-    pub ratio: f32,
-    pub makeup_db: f32,
-    pub gate_range_db: f32,
-    pub in_db: f32,
-    pub gr_db: f32,
-    pub max_db: f32,
-}
-
-/// Input level (x) against output level (y), threshold line, live input dot and a
-/// gain-reduction meter. Drag on the graph to set the threshold.
-pub(super) fn draw_transfer_real(ui: &mut egui::Ui, pal: Palette, t: TransferSpec<'_>) -> Rect {
-    let w = ui.available_width().max(180.0);
-    let sense = if t.enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-    let (raw, resp) = ui.allocate_exact_size(egui::vec2(w, t.height), sense);
-    let rect = snap_rect(raw);
-    let lo = if t.is_gate { -80.0f32 } else { -60.0 };
-    let hi = 0.0f32;
-    let axis_w = 36.0;
-    let side = (t.height - 30.0).min((w - axis_w - 220.0).max(80.0)).max(40.0);
-    let plot = Rect::from_min_size(Pos2::new(rect.left() + axis_w, rect.top() + 10.0), egui::vec2(side, side));
-    let to_x = |db: f32| plot.left() + ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.width();
-    let to_y = |db: f32| plot.bottom() - ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.height();
-
-    let resp = resp.on_hover_text("Input level across, output level up. Drag on the graph to set the threshold.");
-    if t.enabled && (resp.clicked() || resp.dragged()) {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let nx = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
-            *t.threshold_db = (lo + nx * (hi - lo)).round().clamp(*t.range.start(), *t.range.end());
-        }
-    }
-    let thr = *t.threshold_db;
-    let curve = |x: f32| -> f32 {
-        if t.is_gate {
-            if x >= thr { x } else { x + t.gate_range_db }
-        } else if x <= thr {
-            x + t.makeup_db
-        } else {
-            thr + (x - thr) / t.ratio.max(1.0) + t.makeup_db
-        }
-    };
-
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, pal.recessed);
-    p.rect_filled(plot, 0.0, pal.surface.linear_multiply(0.35));
-    let font = egui::FontId::monospace(9.5);
-    let mut db = lo;
-    while db <= hi + 0.1 {
-        let major = (db as i32) % 20 == 0;
-        let (x, y) = (to_x(db).round() + 0.5, to_y(db).round() + 0.5);
-        let st = Stroke::new(1.0, pal.border.linear_multiply(if major { 0.45 } else { 0.2 }));
-        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], st);
-        p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], st);
-        if major {
-            p.text(Pos2::new(plot.left() - 4.0, y), egui::Align2::RIGHT_CENTER, format!("{}", db as i32), font.clone(), pal.muted);
-            p.text(Pos2::new(x, plot.bottom() + 2.0), egui::Align2::CENTER_TOP, format!("{}", db as i32), font.clone(), pal.muted);
-        }
-        db += 10.0;
-    }
-    // Unity line
-    p.add(egui::Shape::dashed_line(&[Pos2::new(plot.left(), plot.bottom()), Pos2::new(plot.right(), plot.top())], Stroke::new(1.0, pal.muted.linear_multiply(0.6)), 4.0, 3.0));
-    // Threshold
-    let tx = to_x(thr).round() + 0.5;
-    let th_col = if t.enabled { pal.accent } else { pal.muted };
-    p.line_segment([Pos2::new(tx, plot.top()), Pos2::new(tx, plot.bottom())], Stroke::new(1.5, th_col));
-    // Curve
-    let n = 96;
-    let mut pts = Vec::with_capacity(n + 2);
-    for i in 0..=n {
-        let x = lo + (hi - lo) * i as f32 / n as f32;
-        if t.is_gate && i > 0 {
-            let prev = lo + (hi - lo) * (i - 1) as f32 / n as f32;
-            if prev < thr && x >= thr {
-                pts.push(Pos2::new(to_x(thr), to_y(thr + t.gate_range_db)));
-                pts.push(Pos2::new(to_x(thr), to_y(thr)));
-            }
-        }
-        pts.push(Pos2::new(to_x(x), to_y(curve(x))));
-    }
-    p.add(egui::Shape::line(pts, Stroke::new(2.0, if t.enabled { pal.ink } else { pal.muted })));
-    // Live input
-    if t.in_db > lo {
-        let out = if t.is_gate { t.in_db + t.gr_db } else { t.in_db + t.gr_db + t.makeup_db };
-        p.circle_filled(Pos2::new(to_x(t.in_db), to_y(out)), 4.0, pal.ok);
-    }
-    if t.max_db > lo {
-        let mx = to_x(t.max_db).round() + 0.5;
-        p.line_segment([Pos2::new(mx, plot.bottom() - 6.0), Pos2::new(mx, plot.bottom())], Stroke::new(2.0, pal.ok));
-    }
-    p.rect_stroke(plot, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-
-    // Gain-reduction meter
-    let gr_span = if t.is_gate { 60.0 } else { 24.0 };
-    let gm = Rect::from_min_size(Pos2::new(plot.right() + 14.0, plot.top()), egui::vec2(16.0, plot.height()));
-    p.rect_filled(gm, 0.0, pal.border.linear_multiply(0.28));
-    let gr = (-t.gr_db).clamp(0.0, gr_span);
-    if gr > 0.05 {
-        p.rect_filled(Rect::from_min_size(gm.min, egui::vec2(gm.width(), gm.height() * gr / gr_span)), 0.0, if t.is_gate { meter_yellow(pal) } else { meter_red(pal) });
-    }
-    let steps: &[f32] = if t.is_gate { &[0.0, 20.0, 40.0, 60.0] } else { &[0.0, 6.0, 12.0, 18.0, 24.0] };
-    for &s in steps {
-        let y = gm.top() + gm.height() * s / gr_span;
-        p.line_segment([Pos2::new(gm.right(), y), Pos2::new(gm.right() + 3.0, y)], Stroke::new(1.0, pal.muted));
-        p.text(Pos2::new(gm.right() + 5.0, y), egui::Align2::LEFT_CENTER, if s == 0.0 { "0".to_string() } else { format!("-{}", s as i32) }, font.clone(), pal.muted);
-    }
-    p.text(Pos2::new(gm.center().x, gm.bottom() + 2.0), egui::Align2::CENTER_TOP, "GR", font.clone(), pal.muted);
-
-    // Readouts
-    let tx0 = gm.right() + 40.0;
-    if rect.right() - tx0 > 70.0 {
-        let lines = [
-            (format!("THRESH {:.0} dB", thr), th_col),
-            (
-                if t.is_gate { format!("RANGE {:.0} dB", t.gate_range_db) } else { format!("RATIO {:.1}:1", t.ratio) },
-                pal.ink,
-            ),
-            (if t.is_gate { String::new() } else { format!("MAKEUP {:+.1} dB", t.makeup_db) }, pal.ink),
-            (if t.in_db > -90.0 { format!("IN {:.1} dB", t.in_db) } else { "IN -inf".into() }, pal.ok),
-            (format!("GR {:.1} dB", no_neg_zero(-gr)), if gr > 0.5 { meter_red(pal) } else { pal.muted }),
-        ];
-        let mut y = plot.top() + 6.0;
-        for (s, c) in lines {
-            if s.is_empty() {
-                continue;
-            }
-            p.text(Pos2::new(tx0, y), egui::Align2::LEFT_CENTER, s, egui::FontId::monospace(12.5), c);
-            y += 22.0;
-        }
-    }
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-    rect
-}
-
 // ---------------------------------------------------------------------------
 // Frequency strip
 // ---------------------------------------------------------------------------
@@ -1062,12 +752,6 @@ fn smooth_bins(v: &[f32; SPECTRUM_BINS]) -> [f32; SPECTRUM_BINS] {
     o
 }
 
-fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    0.5 * (2.0 * p1 + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
-}
-
 /// Filled area between a polyline and a horizontal base line (one mesh).
 fn fill_under(p: &egui::Painter, pts: &[Pos2], base_y: f32, col: Color32) {
     fill_between(p, pts, base_y, col);
@@ -1092,27 +776,6 @@ fn fill_between(p: &egui::Painter, pts: &[Pos2], base_y: f32, col: Color32) {
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// Distinct colour per EQ band, readable on dark and light backgrounds.
-fn band_color(i: usize, dark: bool) -> Color32 {
-    const DARK: [Color32; 6] = [
-        Color32::from_rgb(255, 196, 61),
-        Color32::from_rgb(112, 214, 255),
-        Color32::from_rgb(255, 128, 102),
-        Color32::from_rgb(140, 224, 120),
-        Color32::from_rgb(214, 150, 255),
-        Color32::from_rgb(255, 150, 200),
-    ];
-    const LIGHT: [Color32; 6] = [
-        Color32::from_rgb(214, 150, 20),
-        Color32::from_rgb(40, 150, 210),
-        Color32::from_rgb(226, 92, 60),
-        Color32::from_rgb(70, 160, 60),
-        Color32::from_rgb(160, 96, 220),
-        Color32::from_rgb(220, 90, 150),
-    ];
-    if dark { DARK[i % 6] } else { LIGHT[i % 6] }
-}
-
 // ---------------------------------------------------------------------------
 // Demo signal and frame-time log (testing aids, off unless their env var is set)
 // ---------------------------------------------------------------------------
@@ -1129,8 +792,19 @@ pub(super) struct Demo {
     phase: [f32; 24],
     /// `AV_DEMO_WAV=<48 kHz wav>`: loop a real recording instead of the synthetic voice.
     wav: Option<Vec<f32>>,
-    /// The built-in effects, run on the demo signal so their live readouts move.
-    fx: crate::fx::NativeFx,
+    /// The real chain, so every picture and readout shows what the app would do to this voice.
+    tone: crate::dsp::ToneChain,
+    stage_tap: crate::stages::StageTap,
+    /// Clean voice on its way through the pretend noise removal.
+    delay: std::collections::VecDeque<f32>,
+    /// Current syllable: samples left, its length, its level, how much of an S sound it is.
+    syl: (u32, u32, f32, f32),
+    /// Syllables left in the sentence.
+    left: u32,
+    click: f32,
+    /// Loudness of the current swing of the voice; real voices are never even.
+    shake: f32,
+    hiss: f32,
 }
 
 fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
@@ -1161,78 +835,153 @@ impl Demo {
             seed: 0x1234_5678,
             phase: [0.0; 24],
             wav: std::env::var("AV_DEMO_WAV").ok().and_then(|p| load_demo_wav(&p)),
-            fx: crate::fx::NativeFx::new(48_000.0),
+            tone: crate::dsp::ToneChain::new(48_000.0, true),
+            stage_tap: Default::default(),
+            delay: Default::default(),
+            syl: (1, 1, 0.0, 0.0),
+            left: 0,
+            click: 0.0,
+            shake: 1.0,
+            hiss: 0.0,
         }
     }
 
-    /// Generates `dt` seconds of signal into `stats`.
-    pub fn tick(&mut self, dt: f32) {
-        use crate::engine::peak_hold;
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.seed >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// One sample of made-up speech, and the room around it.
+    fn speak(&mut self) -> (f32, f32) {
         let sr = 48_000.0f32;
-        let count = (dt * sr) as usize;
-        let (mut pin, mut pout) = (0.0f32, 0.0f32);
-        let mut env_last = 0.0;
-        for _ in 0..count {
-            let t = self.n as f32 / sr;
-            self.n += 1;
-            // Syllables (~4 per second) inside phrases (~0.3 Hz), with pauses.
-            let syl = (0.5 + 0.5 * (std::f32::consts::TAU * 3.7 * t).sin()).powf(1.5);
-            let phrase = ((std::f32::consts::TAU * 0.23 * t).sin() * 1.4 + 0.4).clamp(0.0, 1.0);
-            let env = syl * phrase;
-            env_last = env;
-            let f0 = 125.0 + 25.0 * (std::f32::consts::TAU * 0.6 * t).sin();
-            let mut v = 0.0;
-            for (k, ph) in self.phase.iter_mut().enumerate() {
-                let fk = f0 * (k + 1) as f32;
-                if fk > 9_000.0 {
-                    break;
+        let t = self.n as f32 / sr;
+        self.n += 1;
+        if self.syl.0 == 0 {
+            // Words of 0.12 to 0.4 s at different levels, in sentences with a breath between.
+            let pause = self.left == 0;
+            self.left = if pause { 4 + (self.random() * 7.0) as u32 } else { self.left - 1 };
+            let secs = if pause { 0.35 + 0.6 * self.random() } else { 0.12 + 0.28 * self.random() };
+            let level = if pause { 0.0 } else { 10f32.powf((-1.0 - 13.0 * self.random()) / 20.0) };
+            let s = if !pause && self.random() < 0.28 { 0.16 } else { 0.0 };
+            self.syl = ((secs * sr) as u32, (secs * sr) as u32, level, s);
+        }
+        self.syl.0 -= 1;
+        let at = 1.0 - self.syl.0 as f32 / self.syl.1 as f32;
+        let env = (std::f32::consts::PI * at.powf(0.8)).sin().max(0.0).powf(0.8) * self.syl.2;
+        let f0 = 125.0 + 25.0 * (std::f32::consts::TAU * 0.6 * t).sin();
+        if self.n % 370 == 0 {
+            self.shake = 0.45 + 0.75 * self.random();
+        }
+        let mut v = 0.0;
+        for (k, ph) in self.phase.iter_mut().enumerate() {
+            let fk = f0 * (k + 1) as f32;
+            *ph = (*ph + fk / sr).fract();
+            let g = |c: f32, bw: f32| (-((fk - c) / bw).powi(2)).exp();
+            let a = (1.0 / (k + 1) as f32) * (0.4 + 2.5 * g(550.0, 180.0) + 1.6 * g(1_600.0, 300.0) + 1.0 * g(2_700.0, 400.0));
+            v += a * (std::f32::consts::TAU * *ph).cos();
+        }
+        let white = self.random() - 0.5;
+        let bright = white - self.hiss;
+        self.hiss = white;
+        let voice = v * env * self.shake * 0.22 + bright * (0.02 * env + if at > 0.7 { self.syl.3 * env } else { 0.0 });
+        // Fan and mains hum, with a key click now and then.
+        if self.random() < 1.2 / sr {
+            self.click = 0.12;
+        }
+        self.click *= 0.996;
+        self.lp += 0.12 * (white - self.lp);
+        let room = self.lp * 0.06 + white * 0.008 + 0.004 * (std::f32::consts::TAU * 118.0 * t).sin() + white * self.click;
+        (voice, room)
+    }
+
+    /// Generates `dt` seconds of signal into `stats`, through the chain as it is set up now.
+    pub fn tick(&mut self, dt: f32, params: &Params) {
+        use crate::engine::*;
+        use crate::params::StageKind;
+        let (stages, len) = params.read_chain();
+        let chain = &stages[..len];
+        let tracks = crate::stages::track_map(chain);
+        let focus = params.focus_stage.load(Ordering::Relaxed);
+        let bypass = params.bypass.load(Ordering::Relaxed);
+        let mode = params.ns_mode();
+        let k = chain.iter().position(|s| *s == Some(StageKind::Denoise));
+        let cleans = k.is_some() && mode != NsMode::Off && !bypass;
+        self.tone.update(params);
+        let gain = crate::dsp::db_to_lin(params.input_gain_db.get());
+        let lag = mode.delay_samples() as usize;
+        let count = (dt * 48_000.0) as usize;
+        let (mut pin, mut pout, mut open) = (0.0f32, 0.0f32, 0.0f32);
+        let mut sent = 0;
+        while sent < count {
+            let n = (count - sent).min(480);
+            sent += n;
+            for _ in 0..n {
+                let (voice, room) = self.speak();
+                let (mut x, mut clean) = ((voice + room) * gain, (voice + room * 0.012) * gain);
+                if let Some(w) = &self.wav {
+                    x = w[(self.n as usize) % w.len()] * gain;
+                    clean = x;
                 }
-                *ph = (*ph + fk / sr).fract();
-                let g = |c: f32, bw: f32| (-((fk - c) / bw).powi(2)).exp();
-                let a = (1.0 / (k + 1) as f32) * (0.4 + 2.5 * g(550.0, 180.0) + 1.6 * g(1_600.0, 300.0) + 1.0 * g(2_700.0, 400.0));
-                v += a * (std::f32::consts::TAU * *ph).sin();
-            }
-            self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let noise = (self.seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
-            // Peaks reach about -3 dBFS, with an occasional hot syllable.
-            let hot = if (t % 11.0) < 0.25 { 1.6 } else { 1.0 };
-            let mut x = (v * env * 0.33 * hot + noise * 0.0016).clamp(-1.0, 1.0);
-            if let Some(w) = &self.wav {
-                x = w[(self.n as usize) % w.len()];
-            }
-            {
-                let fx = &mut self.fx;
-                fx.leveler.process(x);
-                fx.plosive.process(x);
-                fx.breath.process(x);
-                fx.clicks.process(x);
-                fx.dyn_eq.process(x);
-                fx.pitch.process(x);
-            }
-            self.lp += 0.02 * (x - self.lp);
-            let y = x - 0.5 * self.lp;
-            pin = pin.max(x.abs());
-            pout = pout.max(y.abs());
-            if self.pre.push_sample(x) {
-                for b in 0..SPECTRUM_BINS {
-                    peak_hold(&self.stats.spec_pre[b], self.pre.bins[b]);
+                let (x, clean) = (x.clamp(-1.0, 1.0), clean.clamp(-1.0, 1.0));
+                open = open.max(self.syl.2);
+                self.stage_tap.push(&self.stats.stages, crate::stages::TRACK_MIC, x, || (0.0, 0.0));
+                if focus == 0 {
+                    self.stats.scope.push(x, x);
                 }
-            }
-            if self.post.push_sample(y) {
-                for b in 0..SPECTRUM_BINS {
-                    peak_hold(&self.stats.spec_post[b], self.post.bins[b]);
+                self.delay.push_back(clean);
+                let late = if self.delay.len() > lag { self.delay.pop_front().unwrap_or(0.0) } else { 0.0 };
+                while self.delay.len() > lag.max(1) {
+                    self.delay.pop_front();
                 }
+                let y = if bypass {
+                    for &track in tracks[..len].iter().filter(|t| **t != crate::stages::NO_TRACK) {
+                        self.stage_tap.push(&self.stats.stages, track, x, || (0.0, 0.0));
+                    }
+                    if focus != 0 {
+                        self.stats.scope.push(x, x);
+                    }
+                    x
+                } else {
+                    let k = k.unwrap_or(0);
+                    let mut v = run_stages(&mut self.tone, &mut self.stage_tap, &self.stats, &chain[..k], &tracks[..k], focus, x);
+                    if chain.get(k) == Some(&Some(StageKind::Denoise)) {
+                        let was = v;
+                        v = if cleans { late } else { v };
+                        self.stage_tap.push(&self.stats.stages, tracks[k], v, || (0.0, 0.0));
+                        if focus == StageKind::Denoise as u32 {
+                            self.stats.scope.push(was, v);
+                        }
+                    }
+                    let v = run_stages(&mut self.tone, &mut self.stage_tap, &self.stats, &chain[k..], &tracks[k..], focus, v);
+                    if focus == crate::stages::FOCUS_OUT {
+                        self.stats.scope.push(v, v);
+                    }
+                    v
+                };
+                self.stage_tap.push(&self.stats.stages, crate::stages::TRACK_OUT, y, || (0.0, 0.0));
+                pin = pin.max(x.abs());
+                pout = pout.max(y.abs());
+                if self.pre.push_sample(x) {
+                    for b in 0..SPECTRUM_BINS {
+                        peak_hold(&self.stats.spec_pre[b], self.pre.bins[b]);
+                    }
+                }
+                if self.post.push_sample(y) {
+                    for b in 0..SPECTRUM_BINS {
+                        peak_hold(&self.stats.spec_post[b], self.post.bins[b]);
+                    }
+                }
+                self.tap.push_to(y, &self.stats.meter_tx);
             }
-            self.tap.push_to(y, &self.stats.meter_tx);
+            self.stage_tap.end_block(&self.stats.stages, n);
         }
         peak_hold(&self.stats.input_peak, pin);
         peak_hold(&self.stats.output_peak, pout);
         peak_hold(&self.stats.channel_peaks[0], pin);
-        self.stats.gate_gain.set(if env_last > 0.05 { 1.0 } else { 0.05 });
-        self.stats.voice_vad.set(env_last);
-        self.stats.comp_gr_db.set(-(env_last * 5.0));
-        use crate::engine::*;
-        let fx = &self.fx;
+        self.stats.voice_vad.set(if open > 0.05 { 0.9 } else { 0.0 });
+        self.stats.gate_gain.set(self.tone.gate.last_gain);
+        self.stats.comp_gr_db.set(self.tone.comp.last_gr_db);
+        let fx = &self.tone.ext;
         let l = &self.stats.fx_live;
         l[FX_LIVE_LEVEL_DB].set(fx.leveler.live_gain_db);
         l[FX_LIVE_POP_DB].set(fx.plosive.live_cut_db);

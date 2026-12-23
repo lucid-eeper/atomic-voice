@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
+    voice::test_build::prepare();
     #[cfg(windows)]
     let _single_instance = {
         // `--quit`: ask a running copy to close cleanly (it refuses while recording).

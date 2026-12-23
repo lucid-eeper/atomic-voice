@@ -20,6 +20,8 @@ asio = ["cpal/asio"]
 # AI Voice (RVC). Off in public builds until its legal requirements are reviewed;
 # developer builds: cargo build --release --features ai-voice
 ai-voice = []
+# A test copy that runs beside the installed app and cannot update it (src/test_build.rs).
+look-test = []
 
 [dependencies]
 cpal = "0.18"

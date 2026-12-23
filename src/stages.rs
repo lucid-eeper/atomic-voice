@@ -303,11 +303,13 @@ fn peaks_near(h: &StageHistory, track: usize, row: i64, reach: i64) -> Option<(f
 }
 
 pub fn slice(h: &StageHistory, c: Column, row: i64) -> Option<Slice> {
-    const RMS_REACH: i64 = 7;
-    let (track, p) = match h.get(c.track, row) {
-        Some(p) => (c.track, p),
-        None => (c.before, h.get(c.before, row)?),
-    };
+    const RMS_REACH: i64 = 12;
+    let track = if h.get(c.track, row).is_some() { c.track } else { c.before };
+    let mut p = h.get(track, row)?;
+    // One row is shorter than one swing of a low voice, so the outline spans three.
+    if let Some((lo, hi)) = peaks_near(h, track, row, 1) {
+        (p.lo, p.hi) = (lo, hi);
+    }
     let mut s = Slice { lo: p.lo, hi: p.hi, rms: h.rms_around(track, row, RMS_REACH), cut_lo: 0.0, cut_hi: 0.0 };
     if let Some((clean, lag)) = c.clean {
         // Before the noise removal: only what survives it is voice.
@@ -325,8 +327,8 @@ pub fn slice(h: &StageHistory, c: Column, row: i64) -> Option<Slice> {
         let (a, b) = (peaks_near(h, c.before, row - c.lag, REACH), peaks_near(h, c.track, row, REACH));
         if let (Some((a_lo, a_hi)), Some((b_lo, b_hi))) = (a, b) {
             if to_db(a_hi.max(-a_lo)) - to_db(b_hi.max(-b_lo)) > REAL_CUT_DB {
-                if let Some(q) = h.get(c.before, row - c.lag) {
-                    (s.cut_lo, s.cut_hi) = (q.lo, q.hi);
+                if let Some(cut) = peaks_near(h, c.before, row - c.lag, 1) {
+                    (s.cut_lo, s.cut_hi) = cut;
                 }
             }
         }

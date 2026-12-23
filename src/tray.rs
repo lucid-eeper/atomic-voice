@@ -1061,7 +1061,7 @@ fn create_tray_icon() -> isize {
 
 fn restore_main_window(ctx: &egui::Context) {
     unsafe {
-        let title = wide_z("Atomic Voice");
+        let title = wide_z(crate::test_build::TITLE);
         let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
         if main_hwnd != 0 {
             ShowWindow(main_hwnd, SW_SHOW);
@@ -1184,7 +1184,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         nid.u_id = 1;
                         Shell_NotifyIconW(NIM_DELETE, &nid);
                         let _ = st.cmd_tx.send(TrayCmd::Quit);
-                        let title = wide_z("Atomic Voice");
+                        let title = wide_z(crate::test_build::TITLE);
                         let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                         if main_hwnd != 0 {
                             PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
@@ -1242,7 +1242,7 @@ fn run_tray(
 ) {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
-        let cls = wide_z("AtomicVoiceTrayWnd");
+        let cls = wide_z(crate::test_build::TRAY_CLASS);
         let wc = WndClassW {
             style: 0,
             lpfn_wnd_proc: wnd_proc,
@@ -1257,7 +1257,7 @@ fn run_tray(
         };
         RegisterClassW(&wc);
 
-        let title = wide_z("AtomicVoiceTray");
+        let title = wide_z(crate::test_build::TRAY_TITLE);
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -1353,8 +1353,8 @@ fn acquire_named_mutex(name: &str) -> Option<SingleInstanceGuard> {
 /// Ask a running copy to quit cleanly (used by `AtomicVoice.exe --quit`).
 pub fn request_quit_existing() {
     unsafe {
-        let cls = wide_z("AtomicVoiceTrayWnd");
-        let title = wide_z("AtomicVoiceTray");
+        let cls = wide_z(crate::test_build::TRAY_CLASS);
+        let title = wide_z(crate::test_build::TRAY_TITLE);
         let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
         if tray_hwnd != 0 {
             PostMessageW(tray_hwnd, WM_QUIT_REQUEST, 0, 0);
@@ -1365,22 +1365,25 @@ pub fn request_quit_existing() {
 /// Acquire the single-instance lock. If another instance is already running and
 /// `notify_existing` is true, bring the existing window to the foreground.
 pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGuard> {
-    // Testing aid: AV_TEST_PROFILE runs a separate instance with its own settings folder.
-    let name = if std::env::var_os("AV_TEST_PROFILE").is_some() {
-        "Local\\AtomicVoiceSingleInstanceMutex_TestProfile"
-    } else {
-        "Local\\AtomicVoiceSingleInstanceMutex"
+    // Testing aid: AV_TEST_PROFILE runs a separate instance with its own settings folder, one
+    // per folder.
+    let name = match std::env::var("AV_TEST_PROFILE") {
+        Ok(dir) => {
+            let dir: String = dir.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            format!("Local\\AtomicVoiceSingleInstanceMutex_Test{}", &dir[dir.len().saturating_sub(150)..])
+        }
+        Err(_) => "Local\\AtomicVoiceSingleInstanceMutex".to_string(),
     };
-    let guard = acquire_named_mutex(name);
+    let guard = acquire_named_mutex(&name);
     if guard.is_none() && notify_existing {
         unsafe {
-            let cls = wide_z("AtomicVoiceTrayWnd");
-            let title = wide_z("AtomicVoiceTray");
+            let cls = wide_z(crate::test_build::TRAY_CLASS);
+            let title = wide_z(crate::test_build::TRAY_TITLE);
             let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
             if tray_hwnd != 0 {
                 PostMessageW(tray_hwnd, WM_SHOW_EXISTING, 0, 0);
             } else {
-                let win_title = wide_z("Atomic Voice");
+                let win_title = wide_z(crate::test_build::TITLE);
                 let hwnd = FindWindowW(std::ptr::null(), win_title.as_ptr());
                 if hwnd != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
