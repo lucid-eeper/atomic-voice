@@ -76,6 +76,29 @@
     }
     queue();
   }
+  // Inside the chain: load the 3D scene only when WebGL works, and only as the section gets near.
+  const build = document.querySelector('.build');
+  if (build) {
+    let gl = null;
+    try { gl = document.createElement('canvas').getContext('webgl2'); } catch (e) { gl = null; }
+    if (gl) {
+      const pin = () => root.classList.toggle('build-pin', wideQuery.matches && !calmQuery.matches);
+      pin();
+      wideQuery.addEventListener('change', pin);
+      calmQuery.addEventListener('change', pin);
+      const load = () => {
+        const s = document.createElement('script');
+        s.src = '/build3d.js?v=2026-12-24';
+        s.async = true;
+        s.onerror = () => { build.classList.add('no-3d'); };
+        document.head.appendChild(s);
+      };
+      const near = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) { near.disconnect(); load(); }
+      }, { rootMargin: '150% 0px' });
+      near.observe(build);
+    }
+  }
   if (story) story.style.setProperty('--n', String(steps.length || 1));
   setMode();
   wideQuery.addEventListener('change', setMode);
