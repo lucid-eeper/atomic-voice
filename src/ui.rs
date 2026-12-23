@@ -670,7 +670,7 @@ impl VoiceApp {
         crate::audio_watch::start();
         app.refresh_devices();
         app.apply_test_env();
-        if app.s.start_on_launch && app.devices_ready() && app.rv.demo.is_none() {
+        if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
             app.start();
         }
         app
