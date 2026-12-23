@@ -402,6 +402,9 @@ pub struct Params {
     /// Settings of the built-in effects in `fx.rs`, packed by `FxSettings::to_words`.
     pub fx2: [AtomicF32; crate::fx::FX_WORDS],
 
+    /// Which effect the analyser on the Chain page listens to: a `StageKind`, 0 for the mic,
+    /// `stages::FOCUS_OUT` for the output.
+    pub focus_stage: AtomicU32,
     pub ui_visible: AtomicBool,
     pub stt_active: AtomicBool,
 }
@@ -489,6 +492,7 @@ impl Default for Params {
                 let w = crate::fx::FxSettings::default().to_words();
                 std::array::from_fn(|i| AtomicF32::new(w[i]))
             },
+            focus_stage: AtomicU32::new(0),
             ui_visible: AtomicBool::new(true),
             stt_active: AtomicBool::new(false),
         }

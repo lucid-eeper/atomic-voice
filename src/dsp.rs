@@ -998,6 +998,22 @@ impl ToneChain {
         }
     }
 
+    /// Gain change (dB) the effect is making right now, and the level (dB) its threshold is
+    /// compared with. Effects without a gain of their own report 0.
+    pub fn stage_meter(&self, stage: StageKind) -> (f32, f32) {
+        let fx = &self.ext;
+        match stage {
+            StageKind::Gate => (lin_to_db(self.gate.last_gain), lin_to_db(self.gate.env)),
+            StageKind::DeEss => (self.deesser.last_gr_db, lin_to_db(self.deesser.env)),
+            StageKind::Comp => (self.comp.last_gr_db, self.comp.env_db),
+            StageKind::Limiter => (self.limiter.last_gr_db, 0.0),
+            StageKind::Leveler if fx.settings.lev_on => (fx.leveler.live_gain_db, 0.0),
+            StageKind::Plosive if fx.settings.pop_on => (fx.plosive.live_cut_db, 0.0),
+            StageKind::Breath if fx.settings.br_on => (fx.breath.live_cut_db, 0.0),
+            _ => (0.0, 0.0),
+        }
+    }
+
     #[inline]
     pub fn process_output_only(&mut self, x: f32) -> f32 {
         self.limiter.process_output_only(x)

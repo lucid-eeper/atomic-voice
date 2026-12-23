@@ -17,6 +17,7 @@ use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
 use crate::dsp::{db_to_lin, DeEsser, Eq, HighPass, InputStage, LowPass, Smoother, SpectrumAnalyzer, ToneChain, SPECTRUM_BINS};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{AtomicF32, NsMode, Params, StageKind};
+use crate::stages::{track_map, StageTap, FOCUS_OUT, NO_TRACK, TRACK_MIC, TRACK_OUT};
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -139,6 +140,10 @@ pub struct Stats {
     /// 25 ms meter blocks of the processed output (Realistic meters and waveform).
     pub meter_tx: crossbeam_channel::Sender<crate::meters::MeterBlock>,
     pub meter_rx: crossbeam_channel::Receiver<crate::meters::MeterBlock>,
+    /// What the voice looked like at every step of the chain (Chain page).
+    pub stages: crate::stages::StageHistory,
+    /// Sound going into and out of the selected effect, for the analyser.
+    pub scope: crate::stages::Scope,
 }
 
 impl Default for Stats {
@@ -195,6 +200,8 @@ impl Default for Stats {
             proc_stalled: AtomicBool::new(false),
             meter_tx,
             meter_rx,
+            stages: Default::default(),
+            scope: Default::default(),
         }
     }
 }
@@ -1410,6 +1417,33 @@ impl SpeechDecimator {
     }
 }
 
+/// Runs one sample through `stages` and notes what comes out of each.
+#[inline]
+fn run_stages(
+    tone: &mut ToneChain,
+    tap: &mut StageTap,
+    stats: &Stats,
+    stages: &[Option<StageKind>],
+    tracks: &[usize],
+    focus: u32,
+    mut v: f32,
+) -> f32 {
+    for (st, &track) in stages.iter().zip(tracks) {
+        let Some(st) = *st else { continue };
+        // Noise removal and AI Voice work on whole blocks and are noted where they run.
+        if matches!(st, StageKind::Denoise | StageKind::AiVoice) {
+            continue;
+        }
+        let x = v;
+        v = tone.process_stage(st, x);
+        tap.push(&stats.stages, track, v, || tone.stage_meter(st));
+        if focus == st as u32 {
+            stats.scope.push(x, v);
+        }
+    }
+    v
+}
+
 fn processing_thread(
     sr: f32,
     mut ns: Suppressor,
@@ -1434,6 +1468,7 @@ fn processing_thread(
     let mut pcm_chunk = [0i16; 480];
     let mut pcm_i = 0usize;
     let mut meter_tap = crate::meters::MeterTap::new();
+    let mut stage_tap = StageTap::default();
     let mut last_frame_done: Option<Instant> = None;
     let mut ns_resets_seen = 0u64;
 
@@ -1448,6 +1483,10 @@ fn processing_thread(
         }
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
+        let tracks = track_map(active_stages);
+        // Hidden window: nobody looks at the analyser.
+        let focus = if ui_visible { p.focus_stage.load(Ordering::Relaxed) } else { u32::MAX };
+        let ai_pos = active_stages.iter().position(|&s| s == Some(StageKind::AiVoice));
         let hpf_in_eq = !active_stages.contains(&Some(StageKind::Hpf));
         let dfn_pos = active_stages.iter().position(|&s| s == Some(StageKind::Denoise));
         let has_limiter = active_stages.contains(&Some(StageKind::Limiter));
@@ -1503,15 +1542,17 @@ fn processing_thread(
             frame_in[..a.len()].copy_from_slice(a);
             frame_in[a.len()..n].copy_from_slice(b);
             chunk.commit_all();
+            for &x in &frame_in[..n] {
+                stage_tap.push(&stats.stages, TRACK_MIC, x, || (0.0, 0.0));
+                if focus == 0 {
+                    stats.scope.push(x, x);
+                }
+            }
 
             if n == FRAME && mode != NsMode::Off {
                 if let Some(k) = dfn_pos {
                     for s in frame_in[..FRAME].iter_mut() {
-                        let mut v = *s;
-                        for st in active_stages[..k].iter().flatten() {
-                            v = tone.process_stage(*st, v);
-                        }
-                        *s = v;
+                        *s = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[..k], &tracks[..k], focus, *s);
                     }
                     let (vad, kb_g) = ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta, kb_guard, rtx_int);
                     stats.voice_vad.set(vad);
@@ -1522,10 +1563,11 @@ fn processing_thread(
                             viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
-                        let mut v = pre_spec;
-                        for st in active_stages[k + 1..].iter().flatten() {
-                            v = tone.process_stage(*st, v);
+                        stage_tap.push(&stats.stages, tracks[k], pre_spec, || (0.0, 0.0));
+                        if focus == StageKind::Denoise as u32 {
+                            stats.scope.push(frame_in[i], pre_spec);
                         }
+                        let mut v = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[k + 1..], &tracks[k + 1..], focus, pre_spec);
                         if !has_limiter {
                             v = tone.process_output_only(v);
                         }
@@ -1548,10 +1590,11 @@ fn processing_thread(
                             viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
-                        let mut v = pre_spec;
-                        for st in active_stages.iter().flatten() {
-                            v = tone.process_stage(*st, v);
+                        if focus == StageKind::Denoise as u32 {
+                            // Switched off: in and out are the same.
+                            stats.scope.push(pre_spec, pre_spec);
                         }
+                        let mut v = run_stages(&mut tone, &mut stage_tap, &stats, active_stages, &tracks, focus, pre_spec);
                         if !has_limiter {
                             v = tone.process_output_only(v);
                         }
@@ -1567,6 +1610,27 @@ fn processing_thread(
                         for &s in &frame_out[..n] {
                             viz.push_spectra(s, s, &stats);
                         }
+                    }
+                }
+            }
+            if bypass {
+                // Nothing is processed: every step passes the mic on.
+                for &track in tracks[..stage_len].iter().filter(|t| **t != NO_TRACK) {
+                    for &x in &frame_out[..n] {
+                        stage_tap.push(&stats.stages, track, x, || (0.0, 0.0));
+                    }
+                }
+                if focus != 0 && focus < FOCUS_OUT {
+                    for &x in &frame_out[..n] {
+                        stats.scope.push(x, x);
+                    }
+                }
+            } else if let Some(k) = ai_pos.filter(|_| ai_active) {
+                // AI Voice runs last, wherever its box is.
+                for &x in &frame_out[..n] {
+                    stage_tap.push(&stats.stages, tracks[k], x, || (0.0, 0.0));
+                    if focus == StageKind::AiVoice as u32 {
+                        stats.scope.push(x, x);
                     }
                 }
             }
@@ -1589,6 +1653,10 @@ fn processing_thread(
                 let _ = tx.push(out_s);
                 rec.push(out_s);
                 meter_tap.push_to(out_s, &stats.meter_tx);
+                stage_tap.push(&stats.stages, TRACK_OUT, out_s, || (0.0, 0.0));
+                if focus == FOCUS_OUT {
+                    stats.scope.push(out_s, out_s);
+                }
                 if stt_active {
                     if let Some(stx) = &speech_tx {
                         if let Some(s16) = decim.push(out_s) {
@@ -1608,6 +1676,7 @@ fn processing_thread(
                     }
                 }
             }
+            stage_tap.end_block(&stats.stages, n);
             stats.gate_gain.set(tone.gate.last_gain);
             stats.deesser_gr_db.set(tone.deesser.last_gr_db);
             stats.comp_gr_db.set(tone.comp.last_gr_db);

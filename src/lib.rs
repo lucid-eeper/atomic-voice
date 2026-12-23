@@ -39,6 +39,7 @@ pub mod rvc;
 pub mod rvc;
 pub mod settings;
 pub mod shot;
+pub mod stages;
 pub mod takebook;
 pub mod speech;
 #[cfg(windows)]
