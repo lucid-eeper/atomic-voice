@@ -115,9 +115,17 @@ impl VoiceApp {
     pub(super) fn tick_playback(&mut self, ctx: &egui::Context) {
         if let Some(e) = self.player.error() {
             if self.play_err_shown.as_deref() != Some(e.as_str()) {
-                self.reader_status = Some((format!("Playback: {e}"), true));
+                let msg = format!("Playback: {e}");
+                if self.play_what == edit_ui::EDIT_PLAY {
+                    self.ed.status = Some((msg, true));
+                } else {
+                    self.reader_status = Some((msg, true));
+                }
                 self.play_err_shown = Some(e);
             }
+        } else {
+            // Cleared by the next play: the same problem is then shown again.
+            self.play_err_shown = None;
         }
         if !self.player.is_playing() {
             self.play_follow = false;
@@ -231,7 +239,9 @@ impl VoiceApp {
                 });
             }
             if let Some(m) = play {
-                if playing && self.player.current().is_some_and(|(t, _, _)| t == sid) {
+                // Pressing the take that plays stops it; another take starts right away (A/B).
+                let name = self.take_book.files.get(self.take_book.marks[m].file).map(|f| f.name.to_uppercase()).unwrap_or_default();
+                if playing && self.play_what == name && self.player.current().is_some_and(|(t, _, _)| t == sid) {
                     self.stop_playback();
                 } else {
                     self.play_mark(m);
@@ -276,6 +286,9 @@ impl VoiceApp {
         let mut play: Option<usize> = None;
         let mut select: Option<usize> = None;
         let mut edit: Option<PathBuf> = None;
+        if let Some(e) = self.player.error().filter(|_| !show_acx) {
+            ui.label(RichText::new(format!("Playback: {e}")).size(10.5).color(pal.accent));
+        }
         egui::ScrollArea::vertical().id_salt(("session_takes", show_acx)).max_height(max_h).show(ui, |ui| {
             if self.session_takes.is_empty() {
                 ui.label(RichText::new("No takes recorded yet.").size(11.0).color(pal.muted));

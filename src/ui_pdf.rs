@@ -288,7 +288,13 @@ impl VoiceApp {
         }
         if let Some(job) = &self.pdfv.ocr_job {
             let mut finished = false;
-            while let Ok(ev) = job.rx.try_recv() {
+            loop {
+                let ev = match job.rx.try_recv() {
+                    Ok(ev) => ev,
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    // The job ended without saying so: keep the pages it did read.
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => OcrEvent::Done,
+                };
                 match ev {
                     OcrEvent::Page(p, w) => self.pdfv.ocr_words.push((p, w)),
                     OcrEvent::Failed(e) => {

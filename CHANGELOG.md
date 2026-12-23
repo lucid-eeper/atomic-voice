@@ -14,6 +14,16 @@
 - Muting always fades, also in bypass, and silences echo and reverb tails. The high cut now also applies to the direct monitor.
 - A failed audio start no longer leaves work running in the background, and the log starts again the day after it was full.
 - CHAIN: the starting layout no longer has boxes on top of each other, and auto-align puts STUDIO REC under OUTPUT, so its cable no longer loops. A layout you arranged yourself stays as it is.
+- Pitch Correction and the voice effects that change pitch no longer sound metallic: the voice is moved without the ringing the old method added.
+- CTRL+C, CTRL+X and CTRL+V now work, for boxes in CHAIN and for audio in EDIT. New and pasted boxes land where you click, and cutting a wire from the menu can be undone.
+- Holding a key down no longer switches things over and over (SPACE used to start and stop recording in bursts). Choosing a mute shortcut no longer also triggers what that key does in the app.
+- ESC stops a DROP-IN countdown first and leaves full screen last.
+- AUDIOBOOK: pressing play on another take of the same sentence switches to it at once, so you can compare takes. MAKE ACX MASTER now says so if it fails.
+- EDIT: SHIFT + wheel scrolls, a selection starts exactly where you pressed, and copied audio can no longer end up in a different file.
+- EQ: SOLO stays on its band when you delete another one, and the readout under the mouse includes the high cut.
+- BOOTH: your lyrics are kept when you close the app.
+- Scanned books: a page that could not be read is tried again next time instead of staying empty.
+- Closing with the window's X now rests the app fully in the tray, and update checks go on after a failed one.
 
 ## v0.2.32 — Steadier Mic & Hearing Safety
 - Your voice no longer goes silent until you restart audio: a glitch from the mic is turned into a moment of silence, and noise removal and effects rebuild themselves if one goes wrong (each time is written to the troubleshooting log). STANDARD mode now ignores the leftover audio Windows marks as silence.

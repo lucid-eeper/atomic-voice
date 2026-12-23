@@ -13,7 +13,7 @@ const WAVE_H: f32 = 260.0;
 const OVERVIEW_H: f32 = 44.0;
 const RULER_H: f32 = 18.0;
 /// What the shared player is playing when the editor started it.
-const EDIT_PLAY: &str = "EDIT";
+pub(super) const EDIT_PLAY: &str = "EDIT";
 
 #[derive(Default)]
 pub(super) struct EditState {
@@ -36,7 +36,7 @@ pub(super) struct EditState {
     raw: Option<(u64, u64, u64, Vec<f32>)>,
     tl_gen: u64,
     export_job: Option<(Job<PathBuf>, ExportFormat, f32)>,
-    status: Option<(String, bool)>,
+    pub status: Option<(String, bool)>,
     last_export: Option<PathBuf>,
     file_rx: Option<Receiver<Option<PathBuf>>>,
     /// Frame the current play started from (to stop back there).
@@ -44,14 +44,13 @@ pub(super) struct EditState {
 }
 
 fn fmt_time(frames: u64, rate: u32) -> String {
-    let s = frames as f64 / rate.max(1) as f64;
-    let h = (s / 3600.0) as u64;
-    let m = ((s % 3600.0) / 60.0) as u64;
-    let sec = s % 60.0;
+    // Whole milliseconds first, so 59.9996 s reads 01:00.000 and not 00:60.000.
+    let ms = (frames as f64 * 1000.0 / rate.max(1) as f64).round() as u64;
+    let (h, m, s, ms) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
     if h > 0 {
-        format!("{h}:{m:02}:{sec:06.3}")
+        format!("{h}:{m:02}:{s:02}.{ms:03}")
     } else {
-        format!("{m:02}:{sec:06.3}")
+        format!("{m:02}:{s:02}.{ms:03}")
     }
 }
 
@@ -74,6 +73,7 @@ impl VoiceApp {
         self.s.ws_edit = true;
         self.page = AppPage::Edit;
         if self.ed.src.as_ref().is_some_and(|s| s.original == path) {
+            self.ed.open_job = None; // another file that was still opening would replace it
             return;
         }
         self.edit_stop_if_playing();
@@ -293,6 +293,8 @@ impl VoiceApp {
                         ),
                         false,
                     ));
+                    // Copied parts point into the file they came from.
+                    self.ed.clipboard.clear();
                     self.ed.src = Some(src);
                     self.ed.tl_gen += 1;
                     self.ed.raw = None;
@@ -343,6 +345,20 @@ impl VoiceApp {
     /// Editor keys (only on the EDIT page, when no text field has focus).
     pub(super) fn edit_keys(&mut self, ctx: &egui::Context, cmd: bool, shift: bool) {
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        let clip = clip_keys(ctx);
+        if (clip.copy || clip.cut) && self.edit_sel().is_some() {
+            claim_clipboard(ctx);
+        }
+        if clip.copy {
+            self.edit_copy();
+        }
+        if clip.cut {
+            self.edit_cut();
+            return;
+        }
+        if clip.paste {
+            self.edit_paste();
+        }
         if cmd {
             if pressed(egui::Key::Z) {
                 if shift {
@@ -354,22 +370,13 @@ impl VoiceApp {
             if pressed(egui::Key::Y) {
                 self.edit_redo();
             }
-            if pressed(egui::Key::X) {
-                self.edit_cut();
-            }
-            if pressed(egui::Key::C) {
-                self.edit_copy();
-            }
-            if pressed(egui::Key::V) {
-                self.edit_paste();
-            }
             if pressed(egui::Key::A) {
                 let n = self.ed.tl.len();
                 self.ed.sel = (n > 0).then_some((0, n));
             }
             return;
         }
-        if pressed(egui::Key::Space) {
+        if fresh_press(ctx, egui::Key::Space) {
             self.edit_toggle_play();
         }
         if pressed(egui::Key::Delete) || pressed(egui::Key::Backspace) {
@@ -603,7 +610,8 @@ impl VoiceApp {
         if let Some(hp) = resp.hover_pos() {
             let (scroll, shift) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
             if shift || scroll.x.abs() > scroll.y.abs() {
-                let d = if shift { scroll.y } else { scroll.x };
+                // egui already turns SHIFT + wheel into a sideways scroll.
+                let d = if scroll.x != 0.0 { scroll.x } else { scroll.y };
                 if d != 0.0 {
                     self.ed.view = (self.ed.view - d as f64 * fpp).clamp(0.0, (total as f64 - vis_frames).max(0.0));
                 }
@@ -616,7 +624,8 @@ impl VoiceApp {
         }
         // Click sets the cursor, drag selects, shift + click extends.
         if resp.drag_started() {
-            if let Some(pos) = resp.interact_pointer_pos() {
+            // Where the button went down, not where the drag was noticed a few pixels later.
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) {
                 let f = to_f(pos.x);
                 let shift = ui.input(|i| i.modifiers.shift);
                 self.ed.drag_from = Some(if shift { self.edit_sel().map(|(a, b)| if f < a { b } else { a }).unwrap_or(self.ed.cursor) } else { f });
@@ -777,5 +786,15 @@ impl VoiceApp {
                 .size(9.5)
                 .color(pal.muted),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times_roll_over_to_the_next_minute() {
+        assert_eq!(super::fmt_time(2_879_981, 48_000), "01:00.000"); // 59.9996 s
+        assert_eq!(super::fmt_time(72_000, 48_000), "00:01.500");
+        assert_eq!(super::fmt_time(48_000 * 3_600 - 1, 48_000), "1:00:00.000");
     }
 }

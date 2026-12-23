@@ -55,7 +55,7 @@ enum Cmd {
         #[arg(long, value_enum, default_value = "wasapi")]
         backend: Backend,
     },
-    /// Run the live processor: Scarlett -> processing -> VB-Cable (-> optional headphones).
+    /// Run the live processor: mic -> processing -> VB-Cable (-> optional headphones).
     Run {
         #[arg(long, value_enum, default_value = "wasapi")]
         backend: Backend,
@@ -65,16 +65,16 @@ enum Cmd {
         /// Mic input device (part of its name).
         #[arg(long, default_value = devices::SCARLETT_HINT)]
         input: String,
-        /// Input channel, 1-based. Scarlett Solo: 1 = XLR mic.
+        /// Input channel, 1-based. 1 = the first input.
         #[arg(long, default_value_t = 1)]
         channel: usize,
         /// Virtual cable playback device we write into.
         #[arg(long, default_value = devices::CABLE_IN_HINT)]
         cable: String,
-        /// Headphone device for "listen to myself" (e.g. "scarlett"). Off if not given.
+        /// Headphone device for "listen to myself" (part of its name). Off if not given.
         #[arg(long)]
         monitor: Option<String>,
-        /// Buffer size in frames for the Scarlett (e.g. 64). ASIO honours it exactly.
+        /// Buffer size in frames for the mic (e.g. 64). ASIO honours it exactly.
         #[arg(long)]
         buffer: Option<u32>,
         /// Audio kept queued for VB-Cable, in ms (lower = less delay, more risk of clicks).
@@ -86,7 +86,7 @@ enum Cmd {
         /// Preset: natural, broadcast, noisy.
         #[arg(long, default_value = "natural")]
         preset: String,
-        /// Input gain in dB on top of the Scarlett knob.
+        /// Input gain in dB on top of the interface's gain knob.
         #[arg(long, default_value_t = 0.0)]
         gain: f32,
         /// Skip loading DeepFilterNet (faster start; only off/light available).
@@ -221,7 +221,7 @@ fn run_file(input: PathBuf, out_dir: Option<PathBuf>, preset: &str, gain: f32, n
     let dir = out_dir.unwrap_or_else(|| input.parent().map(|p| p.to_path_buf()).unwrap_or_default());
     std::fs::create_dir_all(&dir)?;
     let stem = input.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    eprintln!("Loading modelsâ€¦");
+    eprintln!("Loading models…");
     let mut ns = ns::Suppressor::new(true, NsMode::Off, 100.0, 0.02, 0.9)?;
     println!(
         "{:<38} {:>10} {:>12} {:>16}",
@@ -392,7 +392,7 @@ fn status(engine: &Engine) {
     );
     println!("noise     : {}", mode.label());
     println!(
-        "buffers   : Scarlett {:.1} ms, VB-Cable {:.1} ms, queued for cable {:.1} ms",
+        "buffers   : mic {:.1} ms, VB-Cable {:.1} ms, queued for cable {:.1} ms",
         in_buf_ms, cable_buf_ms, fill_ms
     );
     println!(
@@ -400,7 +400,7 @@ fn status(engine: &Engine) {
         in_buf_ms + mode.nominal_delay_ms() + fill_ms + cable_buf_ms
     );
     println!(
-        "CPU       : last block {} Âµs, worst {} Âµs (10 ms of audio = 10000 Âµs)",
+        "CPU       : last block {} µs, worst {} µs (10 ms of audio = 10000 µs)",
         s.proc_frame_us_last.load(Ordering::Relaxed),
         s.proc_frame_us_max.swap(0, Ordering::Relaxed)
     );

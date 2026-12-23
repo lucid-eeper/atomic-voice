@@ -324,6 +324,9 @@ pub struct Settings {
     pub ab_wave_h: f32,
     /// Height of the Booth frequency analyser (drag the grip above it).
     pub booth_freq_h: f32,
+    /// BOOTH lyrics pad: shown, and its text.
+    pub booth_show_lyrics: bool,
+    pub booth_lyrics: String,
 
     pub fx_on: bool,
     pub fx_preset: u32,
@@ -462,6 +465,8 @@ impl Settings {
             studio_split_ratio: 0.64,
             ab_wave_h: 120.0,
             booth_freq_h: 96.0,
+            booth_show_lyrics: false,
+            booth_lyrics: String::new(),
             fx_on: r(&p.fx_on),
             fx_preset: 0,
             fx_pitch_st: p.fx_pitch_st.get(),

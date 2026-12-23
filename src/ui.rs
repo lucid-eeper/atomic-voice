@@ -245,8 +245,6 @@ pub struct VoiceApp {
     /// Bumped whenever a new script is loaded (invalidates `reader_layout`).
     reader_doc_gen: u64,
     punch_roll_until: Option<std::time::Instant>,
-    booth_show_lyrics: bool,
-    booth_lyrics: String,
     selected_node_id: u32,
     selected_nodes: Vec<u32>,
     marquee_start: Option<Pos2>,
@@ -328,6 +326,8 @@ pub struct VoiceApp {
     model_msg: Option<(String, bool)>,
     /// Settings is waiting for the next key press to become the mute shortcut.
     capturing_mute_key: bool,
+    /// When the last choice of a mute shortcut ended.
+    mute_key_chosen_at: Option<std::time::Instant>,
     settings_section: SettingsSection,
     /// Keys and mouse buttons already down when capture started or seen last frame.
     capture_prev: [bool; 256],
@@ -342,6 +342,8 @@ pub struct VoiceApp {
     last_take: Option<Result<TakeReport, String>>,
     master_rx: Option<Receiver<Result<(PathBuf, Loudness), String>>>,
     master_result: Option<Result<(PathBuf, Loudness), String>>,
+    /// The take `master_result` belongs to.
+    master_src: Option<PathBuf>,
     new_preset_name: String,
     renaming_preset: Option<(String, String)>,
     confirm_delete_preset: Option<(String, f32)>,
@@ -493,8 +495,6 @@ impl VoiceApp {
             reader_layout: None,
             reader_doc_gen: 0,
             punch_roll_until: None,
-            booth_show_lyrics: false,
-            booth_lyrics: String::new(),
             selected_node_id: 3,
             selected_nodes: vec![3],
             marquee_start: None,
@@ -558,6 +558,7 @@ impl VoiceApp {
             model_pending_use: None,
             model_msg: None,
             capturing_mute_key: false,
+            mute_key_chosen_at: None,
             settings_section: SettingsSection::General,
             capture_prev: [false; 256],
             capture_lone_mod: None,
@@ -566,6 +567,7 @@ impl VoiceApp {
             last_take: None,
             master_rx: None,
             master_result: None,
+            master_src: None,
             new_preset_name: String::new(),
             renaming_preset: None,
             confirm_delete_preset: None,
@@ -1396,7 +1398,9 @@ impl VoiceApp {
         }
         if cancel {
             self.capturing_mute_key = false;
+            self.mute_key_chosen_at = Some(std::time::Instant::now());
         } else if let Some((mods, vk)) = chosen {
+            self.mute_key_chosen_at = Some(std::time::Instant::now());
             self.s.mute_key_mods = mods;
             self.s.mute_key_vk = vk;
             self.capturing_mute_key = false;
@@ -3409,6 +3413,57 @@ fn trim_working_set() {
 #[cfg(not(windows))]
 fn trim_working_set() {}
 
+/// A key pressed this frame, not counting the repeats Windows sends while it is held down.
+/// For anything that switches or starts something: holding SPACE must not record in bursts.
+fn fresh_press(ctx: &egui::Context, key: egui::Key) -> bool {
+    ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct ClipKeys {
+    copy: bool,
+    cut: bool,
+    paste: bool,
+}
+
+/// Copy, cut and paste. egui sends these as events of their own in place of the C, X and V
+/// keys. With SHIFT also held (CTRL+SHIFT+X) the plain key still arrives.
+fn clip_keys(ctx: &egui::Context) -> ClipKeys {
+    ctx.input(|i| {
+        let mut c = ClipKeys::default();
+        for e in &i.events {
+            match e {
+                egui::Event::Copy => c.copy = true,
+                egui::Event::Cut => c.cut = true,
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => c.paste = true,
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.command => match key {
+                    egui::Key::C => c.copy = true,
+                    egui::Key::X => c.cut = true,
+                    egui::Key::V => c.paste = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        c
+    })
+}
+
+/// egui only reports a paste when the Windows clipboard holds something, so a copy inside the
+/// app (boxes, audio) also puts a short note there.
+fn claim_clipboard(ctx: &egui::Context) {
+    ctx.copy_text("Copied in Atomic Voice".to_string());
+}
+
+/// Where a remembered list index points after item `removed` is taken out.
+fn index_after_remove(idx: Option<usize>, removed: usize) -> Option<usize> {
+    match idx {
+        Some(i) if i == removed => None,
+        Some(i) if i > removed => Some(i - 1),
+        i => i,
+    }
+}
+
 impl eframe::App for VoiceApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.s.ws_audiobook {
@@ -3589,7 +3644,7 @@ impl VoiceApp {
         // Re-check every 6 hours: the app often lives in the tray for days.
         if self.s.auto_check_updates && self.last_update_check.elapsed() > Duration::from_secs(6 * 3600) {
             self.last_update_check = std::time::Instant::now();
-            if matches!(self.updater.state(), crate::updater::UpdateState::Idle | crate::updater::UpdateState::UpToDate) {
+            if matches!(self.updater.state(), crate::updater::UpdateState::Idle | crate::updater::UpdateState::UpToDate | crate::updater::UpdateState::Error(_)) {
                 self.updater.check_now();
             }
         }
@@ -3694,6 +3749,19 @@ impl VoiceApp {
 
     }
 
+    /// Hide the window; the audio and the tray icon stay.
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
+        self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
+        self.hidden_to_tray = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Paging the running audio engine (noise models, buffers) out of memory makes it
+        // fault back in on the audio threads, and the window slow when it comes back.
+        if !matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) {
+            trim_working_set();
+        }
+    }
+
     fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t_frame = std::time::Instant::now();
         let ctx = ui.ctx().clone();
@@ -3716,16 +3784,8 @@ impl VoiceApp {
             return;
         }
         if cfg!(windows) && !self.quitting.load(Ordering::SeqCst) && ctx.input(|i| i.viewport().close_requested()) {
-            self.tray_was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(self.is_maximized));
-            self.tray_was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(self.is_fullscreen));
-            self.hidden_to_tray = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            // Paging the running audio engine (noise models, buffers) out of memory makes it
-            // fault back in on the audio threads, and the window slow when it comes back.
-            if !matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) {
-                trim_working_set();
-            }
+            self.hide_to_tray(&ctx);
         }
 
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
@@ -3765,25 +3825,29 @@ impl VoiceApp {
         }
 
         // Global & Blueprint keyboard shortcuts (zero animation delay)
-        if !ctx.egui_wants_keyboard_input() {
+        // Not while a new mute shortcut is being chosen (nor just after: that key press can
+        // arrive here a moment later), and not behind the setup guide.
+        let choosing_key = self.capturing_mute_key || self.mute_key_chosen_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        if !ctx.egui_wants_keyboard_input() && !choosing_key && self.setup_step.is_none() {
             let mods = ctx.input(|i| i.modifiers);
             let cmd = mods.command || mods.ctrl;
 
-            if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            if fresh_press(&ctx, egui::Key::F11) {
                 self.is_fullscreen = !self.is_fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if self.is_fullscreen {
-                    self.is_fullscreen = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                } else if self.punch_roll_until.is_some() {
+            if fresh_press(&ctx, egui::Key::Escape) {
+                // What is going on first; full screen last.
+                if self.punch_roll_until.is_some() {
                     self.punch_roll_until = None;
                 } else if self.spawn_menu_pos.is_some() {
                     self.spawn_menu_pos = None;
                 } else if self.active_wire.is_some() {
                     self.active_wire = None;
                     self.wire_click_mode = false;
+                } else if self.is_fullscreen {
+                    self.is_fullscreen = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
             }
             if !cmd && !mods.alt {
@@ -3795,13 +3859,13 @@ impl VoiceApp {
                         }
                     }
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::M)) {
+                if fresh_press(&ctx, egui::Key::M) {
                     self.s.muted = !self.s.muted;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::B)) {
+                if fresh_press(&ctx, egui::Key::B) {
                     self.s.bypass = !self.s.bypass;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                if fresh_press(&ctx, egui::Key::H) {
                     self.s.monitor_on = !self.s.monitor_on;
                 }
             }
@@ -3819,23 +3883,28 @@ impl VoiceApp {
                 if ctx.input(|i| i.key_pressed(egui::Key::A)) {
                     self.selected_nodes = self.s.graph_nodes.iter().map(|n| n.id).collect();
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::C)) {
-                    self.copy_selected_nodes();
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::X)) {
-                    self.copy_selected_nodes();
-                    self.delete_selected_nodes(mods.shift);
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::V)) {
-                    self.paste_clipboard_nodes();
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::D)) {
+                if fresh_press(&ctx, egui::Key::D) {
                     self.copy_selected_nodes();
                     self.paste_clipboard_nodes();
                 }
             }
+            if self.page == AppPage::Chain {
+                let clip = clip_keys(&ctx);
+                if clip.copy || clip.cut {
+                    self.copy_selected_nodes();
+                    if self.clipboard_graph.is_some() {
+                        claim_clipboard(&ctx);
+                    }
+                }
+                if clip.cut {
+                    self.delete_selected_nodes(mods.shift);
+                }
+                if clip.paste {
+                    self.paste_clipboard_nodes();
+                }
+            }
             if matches!(self.page, AppPage::Audiobook | AppPage::Booth) && !cmd && !mods.alt
-                && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                && fresh_press(&ctx, egui::Key::Space) {
                     if self.player.is_playing() {
                         // Space while listening back stops playback instead of starting a take.
                         self.stop_playback();
@@ -3848,14 +3917,14 @@ impl VoiceApp {
                 self.edit_keys(&ctx, cmd, mods.shift);
             }
             if self.page == AppPage::Audiobook && !cmd && !mods.alt {
-                if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+                if fresh_press(&ctx, egui::Key::R) {
                     self.reader_follower.retake_sentence(&self.reader_doc);
                     self.scroll_to_active_word = true;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::P)) {
+                if fresh_press(&ctx, egui::Key::P) {
                     self.start_punch_and_roll();
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if fresh_press(&ctx, egui::Key::Enter) {
                     self.toggle_sentence_playback();
                 }
                 let pdf_pg = if self.pdf_page_view_active() { self.pdf_current_page() } else { None };
@@ -3915,6 +3984,7 @@ impl VoiceApp {
         let solo_i = if self.page == AppPage::Chain
             && self.s.graph_nodes.iter().find(|n| n.id == self.selected_node_id).is_some_and(|n| n.kind == BlueprintKind::Eq)
         {
+            self.eq_solo_band = self.eq_solo_band.filter(|&i| i < self.s.eq_bands.len());
             self.eq_solo_band.map(|i| i as i32).unwrap_or(-1)
         } else {
             -1
@@ -4299,9 +4369,7 @@ impl VoiceApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ink_win_icon_button(ui, pal, WinIcon::Close, false) {
                         if cfg!(windows) {
-                            self.tray_was_maximized = self.is_maximized;
-                            self.tray_was_fullscreen = self.is_fullscreen;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            self.hide_to_tray(&ctx);
                         } else {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -4698,6 +4766,16 @@ impl VoiceApp {
         }
     }
 
+    /// Delete one EQ band (the last one stays); a soloed band stays soloed.
+    fn remove_eq_band(&mut self, i: usize) {
+        if self.s.eq_bands.len() <= 1 || i >= self.s.eq_bands.len() {
+            return;
+        }
+        self.s.eq_bands.remove(i);
+        self.eq_solo_band = index_after_remove(self.eq_solo_band, i);
+        self.selected_eq_band = i.min(self.s.eq_bands.len() - 1);
+    }
+
     fn copy_selected_nodes(&mut self) {
         let mut ids = self.selected_nodes.clone();
         if ids.is_empty() {
@@ -4743,8 +4821,8 @@ impl VoiceApp {
             self.s.graph_nodes.push(BlueprintNode {
                 id: new_id,
                 kind: n.kind,
-                x: (n.x + 0.04).clamp(0.02, 0.92),
-                y: (n.y + 0.05).clamp(0.04, 0.86),
+                x: (n.x + 0.04).clamp(-0.5, 2.0),
+                y: (n.y + 0.05).clamp(-0.5, 2.0),
             });
         }
         for w in &wires {
@@ -4785,8 +4863,8 @@ impl VoiceApp {
         self.s.graph_nodes.push(BlueprintNode {
             id: next_id,
             kind,
-            x: norm_x.clamp(0.02, 0.92),
-            y: norm_y.clamp(0.05, 0.85),
+            x: norm_x.clamp(-0.5, 2.0),
+            y: norm_y.clamp(-0.5, 2.0),
         });
         if kind != BlueprintKind::Studio {
             if let Some(w) = splice_wire {
@@ -5083,6 +5161,7 @@ impl VoiceApp {
             }
         }
         if !ui.ctx().egui_wants_keyboard_input()
+            && self.setup_step.is_none()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         {
             self.delete_selected_nodes(shift_held);
@@ -5702,6 +5781,7 @@ impl VoiceApp {
                         ui.set_width(342.0);
                         if let Some(w) = near_wire {
                             if ink_button_w(ui, pal, "CUT THIS WIRE", true, true, 166.0, 22.0) {
+                                self.push_undo();
                                 self.s.graph_wires.retain(|x| *x != w);
                                 self.spawn_menu_pos = None;
                             }
@@ -5717,7 +5797,7 @@ impl VoiceApp {
                         for (kind, lbl) in [
                             (BlueprintKind::Denoise, "Denoise (DFN3)"),
                             (BlueprintKind::Gate, "Noise Gate"),
-                            (BlueprintKind::Eq, "5-Band EQ"),
+                            (BlueprintKind::Eq, "Parametric EQ"),
                             (BlueprintKind::DeEss, "De-Esser"),
                             (BlueprintKind::Comp, "Compressor"),
                             (BlueprintKind::VoiceFx, "Voice Changer (FX)"),
@@ -6251,12 +6331,8 @@ impl VoiceApp {
                         del_sel = true;
                     }
                 });
-                if del_sel && self.s.eq_bands.len() > 1 {
-                    self.s.eq_bands.remove(sel);
-                    if self.eq_solo_band == Some(sel) {
-                        self.eq_solo_band = None;
-                    }
-                    self.selected_eq_band = sel.min(self.s.eq_bands.len() - 1);
+                if del_sel {
+                    self.remove_eq_band(sel);
                 }
             }
             BlueprintKind::DeEss => {
@@ -6519,7 +6595,7 @@ impl VoiceApp {
                 .iter()
                 .enumerate()
                 .map(|(i, b)| (i, band_pos(b).distance(pos)))
-                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                .min_by(|a, b| a.1.total_cmp(&b.1))
         };
 
         if resp.clicked() {
@@ -6534,12 +6610,8 @@ impl VoiceApp {
         if resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if let Some((i, dist)) = nearest_band(&self.s.eq_bands, pos) {
-                    if dist < 20.0 && self.s.eq_bands.len() > 1 {
-                        self.s.eq_bands.remove(i);
-                        if self.eq_solo_band == Some(i) {
-                            self.eq_solo_band = None;
-                        }
-                        self.selected_eq_band = i.min(self.s.eq_bands.len() - 1);
+                    if dist < 20.0 {
+                        self.remove_eq_band(i);
                     }
                 }
             }
@@ -6770,7 +6842,7 @@ impl VoiceApp {
             if let Some(pr) = prev_curve {
                 p.line_segment(
                     [pr, cur],
-                    Stroke::new(2.0, if self.s.eq_on || self.s.lowcut_on { pal.ink } else { pal.muted }),
+                    Stroke::new(2.0, if self.s.eq_on || self.s.lowcut_on || self.s.highcut_on { pal.ink } else { pal.muted }),
                 );
             }
             prev_curve = Some(cur);
@@ -6815,7 +6887,7 @@ impl VoiceApp {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let nx = ((pos.x - (rect.left() + pad_left)) / inner_w).clamp(0.0, 1.0);
                 let freq = norm_x_to_freq(nx);
-                let eq_db = composite_parametric_eq_response_db(
+                let mut eq_db = composite_parametric_eq_response_db(
                     48_000.0,
                     self.s.lowcut_on,
                     self.s.lowcut_hz,
@@ -6825,6 +6897,9 @@ impl VoiceApp {
                     self.deess_gr_db,
                     freq,
                 );
+                if self.s.highcut_on {
+                    eq_db += crate::dsp::lowpass_response_db(48_000.0, self.s.highcut_hz, freq);
+                }
                 let bin = ((nx * (SPECTRUM_BINS - 1) as f32).round() as usize).min(SPECTRUM_BINS - 1);
                 let v_db = self.spec_post_db[bin];
                 let freq_s = if freq >= 1000.0 {
@@ -6861,6 +6936,7 @@ impl VoiceApp {
 
         if let Some((old_name, mut draft)) = self.renaming_preset.take() {
             let mut keep_editing = true;
+            let taken = self.s.custom_presets.iter().any(|p| p.name != old_name && p.name.eq_ignore_ascii_case(draft.trim()));
             ui.horizontal(|ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut draft)
@@ -6869,13 +6945,15 @@ impl VoiceApp {
                 );
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if ink_button_w(ui, pal, "OK", true, !draft.trim().is_empty(), 34.0, 22.0) || (resp.lost_focus() && enter) {
-                    self.s.rename_custom_preset(&old_name, &draft);
-                    keep_editing = false;
+                if ink_button_w(ui, pal, "OK", true, !draft.trim().is_empty() && !taken, 34.0, 22.0) || (resp.lost_focus() && enter) {
+                    keep_editing = !self.s.rename_custom_preset(&old_name, &draft);
                 } else if esc || ink_button_w(ui, pal, "×", false, true, 22.0, 22.0) {
                     keep_editing = false;
                 }
             });
+            if taken {
+                ui.label(RichText::new("Another preset has this name.").size(10.5).color(pal.accent));
+            }
             if keep_editing {
                 self.renaming_preset = Some((old_name, draft));
             }
@@ -7012,6 +7090,10 @@ impl VoiceApp {
 
 impl VoiceApp {
     fn start_punch_and_roll(&mut self) {
+        if !matches!(self.state, EngineState::Running { .. }) {
+            self.reader_status = Some(("Start the audio first, then use DROP-IN.".into(), true));
+            return;
+        }
         if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording()) {
             self.toggle_recording();
         }
@@ -7288,19 +7370,29 @@ impl VoiceApp {
                                 if ink_button(ui, pal, "MAKE ACX MASTER", true, !busy && !acx.all_ok(), 24.0) {
                                     let out = src.with_file_name(format!("{} - ACX.wav", rep.name));
                                     let (tx, rx) = bounded(1);
+                                    let from = src.clone();
                                     std::thread::spawn(move || {
-                                        let r = record::master_acx(&src, &out).map(|l| (out, l)).map_err(|e| format!("{e:#}"));
+                                        let r = record::master_acx(&from, &out).map(|l| (out, l)).map_err(|e| format!("{e:#}"));
                                         let _ = tx.send(r);
                                     });
                                     self.master_rx = Some(rx);
+                                    self.master_result = None;
+                                    self.master_src = Some(src.clone());
                                 }
                                 if busy {
                                     ui.spinner();
                                 }
                             }
                         });
-                        if let Some(Ok((p, ml))) = self.master_result.clone() {
-                            ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(10.5).color(pal.ok));
+                        let this_take = self.master_src.is_some() && self.master_src.as_ref() == rep.processed_path.as_ref().or(rep.raw_path.as_ref());
+                        match self.master_result.as_ref().filter(|_| this_take) {
+                            Some(Ok((p, ml))) => {
+                                ui.label(RichText::new(format!("Saved {}: RMS {:.1} dB", p.file_name().unwrap_or_default().to_string_lossy(), ml.rms_db)).size(10.5).color(pal.ok));
+                            }
+                            Some(Err(e)) => {
+                                ui.label(RichText::new(format!("Could not make the master: {e}")).size(10.5).color(pal.accent));
+                            }
+                            None => {}
                         }
                     } else {
                         section_title(ui, pal, "ACX COMPLIANCE");
@@ -7843,7 +7935,7 @@ impl VoiceApp {
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                             ui.label(RichText::new(format!("VOCAL BOOTH // CH {}", self.s.input_channel)).monospace().strong().size(12.0).color(pal.ink));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.booth_show_lyrics, 96.0, 24.0);
+                                ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.s.booth_show_lyrics, 96.0, 24.0);
                                 if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL PRESET, DENOISE OFF)", false, !recording, 24.0) {
                                     self.s.load_preset("natural");
                                     self.s.ns_mode = NsMode::Off as u32;
@@ -7857,14 +7949,14 @@ impl VoiceApp {
                         let real_freq = self.is_real(crate::settings::VisualPanel::Freq);
                         let freq_h = if real_freq { self.s.booth_freq_h.clamp(48.0, (inner_h * 0.6).max(60.0)) } else { 32.0 };
                         let strip_h = freq_h + if real_freq { 12.0 } else { 0.0 };
-                        if self.booth_show_lyrics {
+                        if self.s.booth_show_lyrics {
                             let pad_h = (inner_h * 0.54).max(120.0);
                             let wave_h = (inner_h - pad_h - strip_h - 14.0).max(80.0);
                             ink_frame(pal, pal.surface).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 egui::ScrollArea::vertical().max_height(pad_h - 12.0).show(ui, |ui| {
                                     ui.add(
-                                        egui::TextEdit::multiline(&mut self.booth_lyrics)
+                                        egui::TextEdit::multiline(&mut self.s.booth_lyrics)
                                             .desired_width(f32::INFINITY)
                                             .desired_rows(8)
                                             .font(egui::FontId::proportional(16.0))
@@ -8682,5 +8774,61 @@ mod tests {
         let shrunk = fit_font_size(105.0, 84.0, 10.5, 7.5);
         assert!((shrunk - 8.4).abs() < 0.01);
         assert_eq!(fit_font_size(400.0, 40.0, 10.5, 7.5), 7.5);
+    }
+
+    fn with_events<R>(ctx: &egui::Context, mut events: Vec<egui::Event>, modifiers: egui::Modifiers, f: impl Fn(&egui::Context) -> R) -> R {
+        let mut out = None;
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        let raw = egui::RawInput { events, ..Default::default() };
+        let mut full = ctx.run_ui(raw, |ui| out = Some(f(ui.ctx())));
+        full.textures_delta.clear();
+        out.unwrap()
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn a_held_key_counts_once() {
+        let ctx = egui::Context::default();
+        let none = egui::Modifiers::NONE;
+        let press = |c: &egui::Context| fresh_press(c, egui::Key::Space);
+        assert!(with_events(&ctx, vec![key(egui::Key::Space, none)], none, press));
+        // Windows repeats the key while it is down.
+        assert!(!with_events(&ctx, vec![key(egui::Key::Space, none)], none, press));
+        let up = egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: false, repeat: false, modifiers: none };
+        assert!(!with_events(&ctx, vec![up], none, press));
+        assert!(with_events(&ctx, vec![key(egui::Key::Space, none)], none, press));
+    }
+
+    #[test]
+    fn copy_cut_and_paste_arrive() {
+        let ctx = egui::Context::default();
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        assert!(with_events(&ctx, vec![egui::Event::Copy], ctrl, clip_keys).copy);
+        assert!(with_events(&ctx, vec![egui::Event::Cut], ctrl, clip_keys).cut);
+        assert!(with_events(&ctx, vec![egui::Event::Paste("x".into())], ctrl, clip_keys).paste);
+        let heal = egui::Modifiers { shift: true, ..ctrl };
+        assert!(with_events(&ctx, vec![key(egui::Key::X, heal)], heal, clip_keys).cut);
+        assert_eq!(with_events(&ctx, vec![key(egui::Key::C, egui::Modifiers::NONE)], egui::Modifiers::NONE, clip_keys), ClipKeys::default());
+    }
+
+    /// The EDIT waveform scrolls with SHIFT + wheel; egui reports that sideways.
+    #[test]
+    fn shift_wheel_is_sideways() {
+        let ctx = egui::Context::default();
+        let shift = egui::Modifiers::SHIFT;
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 40.0), source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move, modifiers: shift };
+        let d = with_events(&ctx, vec![wheel], shift, |c| c.input(|i| i.smooth_scroll_delta));
+        assert!(d.x != 0.0 && d.y == 0.0, "{d:?}");
+    }
+
+    #[test]
+    fn solo_follows_its_band() {
+        assert_eq!(index_after_remove(Some(3), 1), Some(2));
+        assert_eq!(index_after_remove(Some(1), 1), None);
+        assert_eq!(index_after_remove(Some(0), 1), Some(0));
+        assert_eq!(index_after_remove(None, 1), None);
     }
 }
