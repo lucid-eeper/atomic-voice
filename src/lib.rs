@@ -12,6 +12,7 @@ pub mod engine;
 pub mod flexasio;
 pub mod file;
 pub mod fx;
+mod shift;
 #[cfg(test)]
 mod fx_eval;
 pub mod logo;

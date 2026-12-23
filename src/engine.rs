@@ -1671,14 +1671,14 @@ const MARGIN_MAX: usize = 1440; // 30 ms
 const MARGIN_RELAX_AFTER: u64 = 48_000 * 120; // 2 minutes
 
 /// Interpolator length. The output sits `TAPS / 2` samples (0.33 ms) behind the newest input.
-const TAPS: usize = 32;
+pub(crate) const TAPS: usize = 32;
 /// Fractional positions in the kernel table; positions between two rows are interpolated.
-const PHASES: usize = 256;
+pub(crate) const PHASES: usize = 256;
 /// Crossfade length after a skip or a gap (1.3 ms).
 const FADE: usize = 64;
 
 /// Kaiser-windowed sinc rows for fractional delays 0..=1, each with a gain of exactly 1 at DC.
-fn sinc_kernel() -> &'static [[f32; TAPS]; PHASES + 1] {
+pub(crate) fn sinc_kernel() -> &'static [[f32; TAPS]; PHASES + 1] {
     static K: std::sync::OnceLock<Box<[[f32; TAPS]; PHASES + 1]>> = std::sync::OnceLock::new();
     K.get_or_init(|| {
         fn bessel_i0(x: f64) -> f64 {

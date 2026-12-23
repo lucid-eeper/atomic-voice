@@ -757,13 +757,10 @@ impl Limiter {
 }
 
 // ---------------------------------------------------------------------------
-// Real-time Voice Changer: dual-head pitch shifter, formant shaper, rasp,
+// Real-time Voice Changer: pitch shifter, formant shaper, rasp,
 // ring-mod/cartoon vibrato, radio filter, and mini-reverb (zero allocations).
 // ---------------------------------------------------------------------------
 
-const PITCH_RING_LEN: usize = 4096;
-const PITCH_RING_MASK: usize = PITCH_RING_LEN - 1;
-const PITCH_WINDOW: f32 = 1024.0;
 const REVERB_C1_LEN: usize = 1481;
 const REVERB_C2_LEN: usize = 2113;
 
@@ -771,16 +768,14 @@ pub struct VoiceChanger {
     sr: f32,
     on: bool,
     pitch_st: f32,
-    pitch_rate: f32,
+    pitch_ratio: f64,
     formant: f32,
     rasp: f32,
     robot_hz: f32,
     radio: f32,
     reverb: f32,
     mix: f32,
-    ring: [f32; PITCH_RING_LEN],
-    w_pos: usize,
-    phase: f32,
+    shifter: crate::shift::PitchShifter,
     rasp_phase: f32,
     robot_phase: f32,
     cached_formant: f32,
@@ -807,16 +802,14 @@ impl VoiceChanger {
             sr: sr.max(8000.0),
             on: false,
             pitch_st: 0.0,
-            pitch_rate: 0.0,
+            pitch_ratio: 1.0,
             formant: 0.0,
             rasp: 0.0,
             robot_hz: 0.0,
             radio: 0.0,
             reverb: 0.0,
             mix: 1.0,
-            ring: [0.0; PITCH_RING_LEN],
-            w_pos: 0,
-            phase: 0.0,
+            shifter: crate::shift::PitchShifter::new(),
             rasp_phase: 0.0,
             robot_phase: 0.0,
             cached_formant: f32::NAN,
@@ -837,8 +830,8 @@ impl VoiceChanger {
     pub fn update(&mut self, p: &Params) {
         self.on = p.fx_on.load(Ordering::Relaxed);
         self.pitch_st = p.fx_pitch_st.get().clamp(-12.0, 12.0);
-        // Read-head speed for the pitch shifter; worked out here, not per sample.
-        self.pitch_rate = (1.0 - 2.0_f32.powf(self.pitch_st / 12.0)) / PITCH_WINDOW;
+        // Worked out here, not per sample.
+        self.pitch_ratio = 2.0_f64.powf(self.pitch_st as f64 / 12.0);
         self.formant = p.fx_formant.get().clamp(-1.0, 1.0);
         self.rasp = p.fx_rasp.get().clamp(0.0, 1.0);
         self.robot_hz = p.fx_robot_hz.get().clamp(0.0, 280.0);
@@ -863,34 +856,16 @@ impl VoiceChanger {
     }
 
     #[inline]
-    fn read_frac(&self, delay: f32) -> f32 {
-        let d = delay.clamp(0.0, (PITCH_RING_LEN - 2) as f32);
-        let idx0 = self.w_pos.wrapping_sub(d.floor() as usize) & PITCH_RING_MASK;
-        let idx1 = idx0.wrapping_sub(1) & PITCH_RING_MASK;
-        let frac = d - d.floor();
-        self.ring[idx0] * (1.0 - frac) + self.ring[idx1] * frac
-    }
-
-    #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
         if !self.on {
             return x;
         }
-        self.ring[self.w_pos] = x;
-
         let mut y = if self.pitch_st.abs() >= 0.05 {
-            self.phase = (self.phase + self.pitch_rate).rem_euclid(1.0);
-            let p0 = self.phase;
-            let p1 = (p0 + 0.5).fract();
-            let w0 = 0.5 - 0.5 * (2.0 * PI * p0).cos();
-            let w1 = 0.5 - 0.5 * (2.0 * PI * p1).cos();
-            let s0 = self.read_frac(1.0 + p0 * PITCH_WINDOW);
-            let s1 = self.read_frac(1.0 + p1 * PITCH_WINDOW);
-            s0 * w0 + s1 * w1
+            self.shifter.process(x, self.pitch_ratio)
         } else {
+            self.shifter.feed(x);
             x
         };
-        self.w_pos = (self.w_pos + 1) & PITCH_RING_MASK;
 
         if self.formant.abs() >= 0.02 {
             y = self.fmt_low.process(y);
