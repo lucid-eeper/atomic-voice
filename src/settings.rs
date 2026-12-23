@@ -78,6 +78,26 @@ pub enum Theme {
     Dark,
 }
 
+/// How the pictures of your voice on the CHAIN page are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VoicePictures {
+    /// True waveforms with dB scales.
+    #[default]
+    Studio,
+    /// The lighter, decorative dot pattern.
+    Dots,
+}
+
+/// The two ways to look at the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ChainView {
+    /// One wave passing through a column per effect.
+    #[default]
+    Voice,
+    /// Boxes and wires.
+    Boxes,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomPreset {
@@ -318,6 +338,10 @@ pub struct Settings {
     pub reader_follow_voice: bool,
 
     pub patch_inspector_h: f32,
+    pub voice_pictures: VoicePictures,
+    pub chain_view: ChainView,
+    /// Height of the effect editor on the CHAIN page; 0 = follow the window.
+    pub chain_editor_h: f32,
     pub patch_presets_w: f32,
     pub studio_split_ratio: f32,
     /// Height of the Audiobook waveform (drag the grip under it).
@@ -461,6 +485,9 @@ impl Settings {
             pdf_zoom: 1.0,
             reader_follow_voice: true,
             patch_inspector_h: 286.0,
+            voice_pictures: VoicePictures::default(),
+            chain_view: ChainView::default(),
+            chain_editor_h: 0.0,
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
             ab_wave_h: 120.0,
@@ -542,62 +569,10 @@ impl Settings {
         (nodes, wires)
     }
 
-    /// Walk the wired path from `Input` to `Output` and return `Some(stages)` if connected.
+    /// The effects between `Input` and `Output` in order, or `None` if no wire path joins them.
     pub fn trace_chain(&self) -> Option<Vec<StageKind>> {
-        let start = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id)?;
-        let end = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id)?;
-        let mut visited = vec![start];
-        let mut stages = Vec::new();
-        if self.dfs_chain(start, end, &mut visited, &mut stages) {
-            Some(stages)
-        } else {
-            None
-        }
-    }
-
-    fn dfs_chain(
-        &self,
-        cur: u32,
-        end: u32,
-        visited: &mut Vec<u32>,
-        stages: &mut Vec<StageKind>,
-    ) -> bool {
-        if cur == end {
-            return true;
-        }
-        if visited.len() >= 32 {
-            return false;
-        }
-        for w in &self.graph_wires {
-            if w.from != cur || visited.contains(&w.to) {
-                continue;
-            }
-            let Some(node) = self.graph_nodes.iter().find(|n| n.id == w.to) else {
-                continue;
-            };
-            if node.kind == BlueprintKind::Studio {
-                continue;
-            }
-            visited.push(w.to);
-            let pushed = if let Some(st) = node.kind.as_stage() {
-                if stages.len() < MAX_CHAIN_STAGES {
-                    stages.push(st);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if self.dfs_chain(w.to, end, visited, stages) {
-                return true;
-            }
-            if pushed {
-                stages.pop();
-            }
-            visited.pop();
-        }
-        false
+        let path = self.trace_path()?;
+        Some(path.iter().filter_map(|&id| self.node(id)?.kind.as_stage()).take(MAX_CHAIN_STAGES).collect())
     }
 
     /// Walk the wired path from `Input` to `Output` and return the active DSP stage order.
@@ -952,6 +927,43 @@ mod tests {
         st.set_string("k", old);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
+
+    /// A file from before the new CHAIN page loads, and an older version can read ours.
+    #[test]
+    fn new_chain_page_settings_are_safe_both_ways() {
+        use eframe::Storage as _;
+        #[derive(serde::Deserialize)]
+        #[serde(default)]
+        struct OlderVersion {
+            patch_inspector_h: f32,
+            muted: bool,
+        }
+        impl Default for OlderVersion {
+            fn default() -> Self {
+                OlderVersion { patch_inspector_h: 0.0, muted: false }
+            }
+        }
+        let mut st = MemStorage::default();
+        let mut d = Settings::default();
+        d.voice_pictures = VoicePictures::Dots;
+        d.chain_view = ChainView::Boxes;
+        d.chain_editor_h = 300.0;
+        d.muted = true;
+        d.patch_inspector_h = 311.0;
+        eframe::set_value(&mut st, "k", &d);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!((back.voice_pictures, back.chain_view, back.chain_editor_h), (VoicePictures::Dots, ChainView::Boxes, 300.0));
+        let old: OlderVersion = eframe::get_value(&st, "k").unwrap();
+        assert!(old.muted && old.patch_inspector_h == 311.0);
+
+        let saved = st.get_string("k").unwrap();
+        let before = saved.replacen("voice_pictures:Dots,", "", 1).replacen("chain_view:Boxes,", "", 1).replacen("chain_editor_h:300.0,", "", 1);
+        assert!(!before.contains("voice_pictures") && !before.contains("chain_"), "{before}");
+        st.set_string("k", before);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!((back.voice_pictures, back.chain_view, back.chain_editor_h), (VoicePictures::Studio, ChainView::Voice, 0.0));
+        assert!(back.muted);
     }
 
     #[test]
