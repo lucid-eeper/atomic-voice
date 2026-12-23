@@ -1,5 +1,20 @@
 # Atomic Voice — Changelog
 
+## Unreleased
+- Clearer sound in calls and recordings of the virtual mic: the step that keeps two devices in time no longer dulls the treble (it lost up to 3 dB at 16 kHz, and the amount kept changing). The headphone monitor gets the same fix, and skipping ahead after a hiccup no longer clicks.
+- The compressor no longer adds a slight roughness to low voices. Your settings sound as loud as before.
+- Safer takes: a recording is saved every second, so if the app crashes you lose at most about the last second. If the disk fills up or the drive is unplugged, recording stops at once and tells you.
+- Loading your own preset now also brings back the high cut and the gate's range, hold and release.
+- Takes on a drive that is not plugged in are kept in the book instead of being forgotten.
+- Quitting from the tray now waits until a running take and your settings are saved (it used to cut off after 0.6 seconds).
+- EDIT: cuts no longer click in exported files.
+- Playback stops with a message when the headphones are unplugged, instead of staying on "playing".
+- Follow no longer gets stuck at a lone dash, recognizes accented words, and gets cleaner audio to listen to.
+- Older Windows text and RTF books keep their curly quotes and dashes. Text files open again when the PDF add-on is installed. Damaged books show an error instead of closing the app.
+- Muting always fades, also in bypass, and silences echo and reverb tails. The high cut now also applies to the direct monitor.
+- A failed audio start no longer leaves work running in the background, and the log starts again the day after it was full.
+- CHAIN: the starting layout no longer has boxes on top of each other, and auto-align puts STUDIO REC under OUTPUT, so its cable no longer loops. A layout you arranged yourself stays as it is.
+
 ## v0.2.32 — Steadier Mic & Hearing Safety
 - Your voice no longer goes silent until you restart audio: a glitch from the mic is turned into a moment of silence, and noise removal and effects rebuild themselves if one goes wrong (each time is written to the troubleshooting log). STANDARD mode now ignores the leftover audio Windows marks as silence.
 - AI Voice is paused in public builds while its legal requirements are reviewed.

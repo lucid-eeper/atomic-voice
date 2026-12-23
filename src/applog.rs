@@ -297,11 +297,15 @@ fn file_notice() -> String {
 }
 
 fn write_line(st: &mut State, l: String) {
-    if st.full {
-        return;
-    }
     let t = now_parts();
     let want = st.dir.as_ref().map(|d| d.join(file_name(&t)));
+    if st.full {
+        // Only this day's file is full; the next day starts a new one.
+        if st.file.as_ref().map(|f| &f.1) == want.as_ref() {
+            return;
+        }
+        st.full = false;
+    }
     // A new day (or no file yet) opens the right file.
     if st.file.as_ref().map(|f| Some(&f.1) != want.as_ref()).unwrap_or(true) {
         st.file = None;

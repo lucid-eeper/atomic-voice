@@ -451,7 +451,7 @@ pub(crate) fn spawn(
                 }
                 if (sr - 48_000.0).abs() > 1.0 {
                     let _ = tx.send(Err(anyhow!(
-                        "{} is at {sr:.0} Hz. Open ASIO Panel / Focusrite Control and set sample rate to 48000 Hz.",
+                        "{} is at {sr:.0} Hz. Open the ASIO panel or your audio interface's own app and set the sample rate to 48000 Hz.",
                         entry.name
                     )));
                     (vtbl.release)(asio as *mut c_void);

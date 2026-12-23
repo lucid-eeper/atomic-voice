@@ -1192,8 +1192,10 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         st.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         st.ctx.request_repaint();
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        // The app closes itself once a running take and the settings are saved;
+                        // this only ends it if it hangs.
                         std::thread::spawn(|| {
-                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            std::thread::sleep(std::time::Duration::from_secs(8));
                             crate::applog::end_session("quit from the tray");
                             std::process::exit(0);
                         });

@@ -2179,7 +2179,8 @@ impl VoiceApp {
                 self.master_result = None;
                 self.record_take_result(res);
             } else {
-                let mode = if self.s.bypass {
+                // Without a DENOISE box in the path nothing is delayed, so nothing to line up.
+                let mode = if self.s.bypass || !self.s.active_chain().contains(&crate::params::StageKind::Denoise) {
                     NsMode::Off
                 } else {
                     NsMode::from_u32(self.s.ns_mode)
@@ -3416,9 +3417,9 @@ impl eframe::App for VoiceApp {
         eframe::set_value(storage, SETTINGS_KEY, &self.s);
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let t0 = std::time::Instant::now();
-        self.background_tick(ctx);
+        self.background_tick(ctx, frame);
         prof::add("logic", t0.elapsed());
         if self.hidden_to_tray {
             prof::hidden_tick();
@@ -3584,7 +3585,7 @@ impl VoiceApp {
     /// every frame, and on its own (without drawing) while the window is hidden in the tray.
     /// Before this existed, a mic lost while the app sat in the tray was only reconnected once
     /// the window was opened again, and `--quit` from the tray was ignored.
-    fn background_tick(&mut self, ctx: &egui::Context) {
+    fn background_tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Re-check every 6 hours: the app often lives in the tray for days.
         if self.s.auto_check_updates && self.last_update_check.elapsed() > Duration::from_secs(6 * 3600) {
             self.last_update_check = std::time::Instant::now();
@@ -3625,8 +3626,18 @@ impl VoiceApp {
                 crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.stop();
+                    if let Some(st) = frame.storage_mut() {
+                        eframe::App::save(self, st);
+                        st.flush();
+                    }
                     crate::applog::end_session("quit from the tray or another copy");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // In case the window does not act on Close: the take and the settings are
+                    // already saved, so ending here loses nothing.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(2000));
+                        std::process::exit(0);
+                    });
                 }
             }
         }
@@ -3664,6 +3675,12 @@ impl VoiceApp {
             || self.speech_last_needed.elapsed() >= Duration::from_secs(10)
         {
             self.speech.stop();
+        }
+        // The file could not be written (disk full, drive unplugged): stop at once and say so,
+        // instead of showing RECORDING until the user presses STOP.
+        if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording() && rec.has_failed()) {
+            crate::applog::event("error", "Recording stopped: the file could not be written");
+            self.toggle_recording();
         }
         self.poll_engine();
         if !ui_active {
@@ -4846,13 +4863,19 @@ impl VoiceApp {
                 }
             }
         }
+        // STUDIO REC goes straight under OUTPUT: both are fed by the same box, and its cable
+        // then runs down beside OUTPUT instead of looping around it.
+        let out_x = self.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map_or(0.84, |n| n.x);
         let mut extra_x = 0.04f32;
         for node in &mut self.s.graph_nodes {
             if !placed.contains(&node.id) {
                 if node.kind == BlueprintKind::Studio {
-                    node.x = 0.90;
-                    node.y = 0.86;
+                    node.x = out_x;
+                    node.y = 1.0;
                 } else {
+                    if (extra_x - out_x).abs() < 0.2 {
+                        extra_x += 0.43;
+                    }
                     node.x = extra_x;
                     node.y = 1.05;
                     extra_x += 0.215;

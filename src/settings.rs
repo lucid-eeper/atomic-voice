@@ -489,15 +489,15 @@ impl Settings {
 
     pub fn default_graph() -> (Vec<BlueprintNode>, Vec<BlueprintWire>) {
         let nodes = vec![
-            BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.30 },
-            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.17, y: 0.14 },
-            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.34, y: 0.14 },
-            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.24, y: 0.50 },
-            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.41, y: 0.50 },
-            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.56, y: 0.50 },
-            BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.69, y: 0.26 },
-            BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.84, y: 0.26 },
-            BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.84, y: 0.64 },
+            BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.12 },
+            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.235, y: 0.12 },
+            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.45, y: 0.12 },
+            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.665, y: 0.12 },
+            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.08, y: 0.62 },
+            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.295, y: 0.62 },
+            BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.51, y: 0.62 },
+            BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.725, y: 0.62 },
+            BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.725, y: 1.0 },
         ];
         let wires = vec![
             BlueprintWire { from: 1, to: 3 },
@@ -814,8 +814,13 @@ impl Settings {
         };
         self.lowcut_on = cp.lowcut_on;
         self.lowcut_hz = cp.lowcut_hz;
+        self.highcut_on = cp.highcut_on;
+        self.highcut_hz = cp.highcut_hz;
         self.gate_on = cp.gate_on;
         self.gate_threshold_db = cp.gate_threshold_db;
+        self.gate_range_db = cp.gate_range_db;
+        self.gate_hold_ms = cp.gate_hold_ms;
+        self.gate_release_ms = cp.gate_release_ms;
         self.eq_on = cp.eq_on;
         self.eq_gain_db = cp.eq_gain_db;
         if !cp.eq_bands.is_empty() {
@@ -962,6 +967,33 @@ mod tests {
 
         s.delete_custom_preset("MY CLEAN");
         assert!(!s.load_custom_preset("MY CLEAN"));
+    }
+
+    /// The layout a new user sees: no two boxes overlap or touch.
+    #[test]
+    fn default_chain_boxes_do_not_overlap() {
+        // Box size plus a gap for the cable, as a share of the canvas (see `patch_page_ui`).
+        let (w, h) = ((158.0 + 40.0) / 1026.0, (72.0 + 30.0) / 336.0);
+        let (nodes, _) = Settings::default_graph();
+        for (i, a) in nodes.iter().enumerate() {
+            for b in &nodes[i + 1..] {
+                assert!((a.x - b.x).abs() >= w || (a.y - b.y).abs() >= h, "{:?} and {:?}", a.kind, b.kind);
+            }
+        }
+    }
+
+    /// Everything a preset saves comes back when it is loaded.
+    #[test]
+    fn preset_restores_high_cut_and_gate_timing() {
+        let mut s = Settings::default();
+        (s.highcut_on, s.highcut_hz) = (true, 9_000.0);
+        (s.gate_range_db, s.gate_hold_ms, s.gate_release_ms) = (-24.0, 210.0, 330.0);
+        s.save_custom_preset("MINE");
+        (s.highcut_on, s.highcut_hz) = (false, 16_000.0);
+        (s.gate_range_db, s.gate_hold_ms, s.gate_release_ms) = (-60.0, 80.0, 150.0);
+        assert!(s.load_custom_preset("MINE"));
+        assert_eq!((s.highcut_on, s.highcut_hz), (true, 9_000.0));
+        assert_eq!((s.gate_range_db, s.gate_hold_ms, s.gate_release_ms), (-24.0, 210.0, 330.0));
     }
 
     #[test]
