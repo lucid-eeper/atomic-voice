@@ -138,6 +138,9 @@ pub struct Recorder {
     thread: Option<JoinHandle<()>>,
 }
 
+/// How often a running take's file is made complete on disk (header included).
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
 /// Cheap, cloneable remote control for the recorder (for the UI).
 #[derive(Clone)]
 pub struct RecControl {
@@ -145,6 +148,9 @@ pub struct RecControl {
     /// Samples written to the current take so far.
     pub take_samples: Arc<AtomicU64>,
     pub recording: Arc<AtomicBool>,
+    /// Set when the file could not be written (disk full, drive unplugged): nothing more is
+    /// being saved, even though the take has not been stopped yet.
+    pub failed: Arc<AtomicBool>,
 }
 
 impl Recorder {
@@ -158,17 +164,19 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let take_samples = Arc::new(AtomicU64::new(0));
         let recording = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
         let thread = {
+            let failed = failed.clone();
             let stop = stop.clone();
             let dropped = dropped.clone();
             let take_samples = take_samples.clone();
             let recording = recording.clone();
             thread::Builder::new().name("voice-recorder".into()).spawn(move || {
-                writer_thread(raw_rx, proc_rx, cmd_rx, stop, dropped, take_samples, recording)
+                writer_thread(raw_rx, proc_rx, cmd_rx, stop, dropped, take_samples, recording, failed)
             })?
         };
         Ok((
-            Recorder { ctl: RecControl { cmd, take_samples, recording }, stop, thread: Some(thread) },
+            Recorder { ctl: RecControl { cmd, take_samples, recording, failed }, stop, thread: Some(thread) },
             Tap { tx: raw_tx, dropped: dropped.clone() },
             Tap { tx: proc_tx, dropped },
         ))
@@ -188,6 +196,10 @@ impl Recorder {
 impl RecControl {
     pub fn is_recording(&self) -> bool {
         self.recording.load(Ordering::Relaxed)
+    }
+    /// The current take stopped being saved (disk full or similar). `stop` returns the reason.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
     pub fn seconds(&self) -> f32 {
         self.take_samples.load(Ordering::Relaxed) as f32 / SAMPLE_RATE as f32
@@ -244,6 +256,16 @@ fn write(w: &mut Wav, f: RecFormat, x: f32) -> Result<()> {
     Ok(())
 }
 
+/// Bring the files on disk up to date, header and all, so a crash of the app costs at most
+/// the last second of a take instead of leaving a file most programs refuse to open.
+fn save_so_far(t: &mut Take) -> Result<()> {
+    for (w, _) in [t.raw.as_mut(), t.processed.as_mut()].into_iter().flatten() {
+        w.flush().context("saving the recording")?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn writer_thread(
     mut raw_rx: Consumer<f32>,
     mut proc_rx: Consumer<f32>,
@@ -252,7 +274,9 @@ fn writer_thread(
     dropped: Arc<AtomicU64>,
     take_samples: Arc<AtomicU64>,
     recording: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
 ) {
+    let mut last_save = std::time::Instant::now();
     let mut raw_idx: u64 = 0;
     let mut proc_idx: u64 = 0;
     let mut take: Option<Take> = None;
@@ -267,6 +291,8 @@ fn writer_thread(
                         let _ = finish(t, &dropped);
                     }
                     err = None;
+                    failed.store(false, Ordering::Relaxed);
+                    last_save = std::time::Instant::now();
                     let r = open_take(&spec, raw_idx, &dropped);
                     let _ = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}")));
                     if let Ok(t) = r {
@@ -289,9 +315,16 @@ fn writer_thread(
             }
         }
         drain(&mut raw_rx, &mut proc_rx, &mut raw_idx, &mut proc_idx, &mut take, &mut err, &take_samples);
+        if last_save.elapsed() >= SAVE_EVERY {
+            last_save = std::time::Instant::now();
+            if let (Some(t), None) = (take.as_mut(), &err) {
+                err = save_so_far(t).err();
+            }
+        }
         if err.is_some() {
             // Disk full or similar: stop writing, keep the error for Stop.
             take = None;
+            failed.store(true, Ordering::Relaxed);
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -707,6 +740,28 @@ mod tests {
         assert!((l.rms_db - -20.0).abs() < 0.6, "rms {}", l.rms_db);
         let back = analyse_file(&out).unwrap();
         assert!((back.rms_db - l.rms_db).abs() < 0.05);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A take must be readable while it is still running: that is what is left on disk after
+    /// a crash.
+    #[test]
+    fn unfinished_take_is_readable_on_disk() {
+        let (rec, mut raw, _proc) = Recorder::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("voice-rec-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        rec.start(TakeSpec { dir: dir.clone(), format: RecFormat::Int24, raw: true, processed: false, processed_delay: 0 }).unwrap();
+        for _ in 0..24_000 {
+            raw.push(0.25);
+        }
+        thread::sleep(SAVE_EVERY + Duration::from_millis(600));
+        let copy = dir.join("copy.wav");
+        fs::copy(dir.join("Take 01 - raw.wav"), &copy).unwrap();
+        let (got, _) = read_mono(&copy).unwrap();
+        assert_eq!(got.len(), 24_000);
+        assert!((got[100] - 0.25).abs() < 1e-4);
+        assert!(!rec.control().has_failed());
+        rec.stop().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

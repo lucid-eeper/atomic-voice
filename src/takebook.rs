@@ -83,7 +83,23 @@ impl TakeBook {
     }
 
     fn prune_missing(&mut self) {
-        let gone: Vec<bool> = self.files.iter().map(|f| !f.path.exists()).collect();
+        // A damaged list must not point past the files it has.
+        let n = self.files.len();
+        if self.marks.iter().any(|m| m.file >= n) {
+            let old = std::mem::take(&mut self.marks);
+            let mut new_idx = vec![None; old.len()];
+            for (i, m) in old.into_iter().enumerate() {
+                if m.file < n {
+                    new_idx[i] = Some(self.marks.len());
+                    self.marks.push(m);
+                }
+            }
+            self.keepers = self.keepers.iter().filter_map(|(s, &m)| Some((*s, new_idx.get(m).copied()??))).collect();
+        }
+        // Files on a drive that is not connected right now are kept: dropping them here would
+        // lose the takes for good at the next save, even after the drive comes back.
+        let drive_missing = |p: &Path| p.ancestors().last().is_some_and(|r| !r.as_os_str().is_empty() && !r.exists());
+        let gone: Vec<bool> = self.files.iter().map(|f| !f.path.exists() && !drive_missing(&f.path)).collect();
         if !gone.iter().any(|g| *g) {
             return;
         }
@@ -214,6 +230,21 @@ mod tests {
         assert!((m[0].2 - (3.0 - FOLLOW_LAG + TAIL)).abs() < 1e-9);
         assert!((m[1].1 - (3.0 - FOLLOW_LAG)).abs() < 1e-9);
         assert_eq!(m[2], (6, 6.0 - FOLLOW_LAG, 8.0));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn unplugged_drive_keeps_its_takes_and_bad_marks_are_dropped() {
+        let Some(free) = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) else { return };
+        let mut tb = TakeBook::new(1);
+        tb.add_take("ext".into(), Path::new(&free).join("takes").join("a.wav"), &[(3, 0.0, 1.0)]);
+        tb.add_take("deleted".into(), std::env::temp_dir().join("av-no-such-take.wav"), &[(4, 0.0, 1.0)]);
+        tb.marks.push(Mark { sentence: 9, file: 77, start: 0.0, end: 1.0 });
+        tb.prune_missing();
+        assert_eq!(tb.files.len(), 1);
+        assert_eq!(tb.files[0].name, "ext");
+        assert_eq!(tb.marks.len(), 1);
+        assert_eq!(tb.marks[0].sentence, 3);
     }
 
     #[test]

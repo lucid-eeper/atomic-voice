@@ -267,6 +267,16 @@ pub fn open_in(path: &Path, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Resul
 
 /// Decode any format Symphonia knows into a 32-bit float WAV (written to a temp name first).
 fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+    let tmp = out.with_extension("wav.part");
+    let r = decode_to_part(src, &tmp, progress).and_then(|()| Ok(std::fs::rename(&tmp, out)?));
+    if r.is_err() {
+        // Our own half-written file: a full disk must not stay full because of it.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn decode_to_part(src: &Path, tmp: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::errors::Error as SErr;
@@ -292,7 +302,6 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| anyhow!("this audio format isn't supported ({e})"))?;
-    let tmp = out.with_extension("wav.part");
     let mut writer: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>> = None;
     let mut done_frames = 0u64;
     let mut sbuf: Option<SampleBuffer<f32>> = None;
@@ -315,7 +324,7 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
         let ch = spec.channels.count().max(1);
         if writer.is_none() {
             let ws = hound::WavSpec { channels: ch as u16, sample_rate: spec.rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-            writer = Some(hound::WavWriter::create(&tmp, ws)?);
+            writer = Some(hound::WavWriter::create(tmp, ws)?);
         }
         let need = decoded.capacity() as u64;
         if sbuf.as_ref().is_none_or(|b| b.capacity() < need as usize * ch) {
@@ -333,14 +342,11 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
             _ => (pkt.ts() as f32 / size as f32).min(0.99),
         };
         if !progress(p.min(1.0)) {
-            drop(writer);
-            let _ = std::fs::remove_file(&tmp);
             bail!("cancelled");
         }
     }
     let w = writer.ok_or_else(|| anyhow!("no audio could be decoded"))?;
     w.finalize()?;
-    std::fs::rename(&tmp, out)?;
     Ok(())
 }
 
@@ -522,7 +528,13 @@ impl Timeline {
         let mut tmp = Vec::new();
         let mut t = 0u64;
         let end = from + n as u64;
+        // At a cut the sound before it plays on for 5 ms while the sound after it fades in:
+        // two takes joined edge to edge click. The length does not change.
+        let xf = (src.rate as u64 / 200).max(1);
+        let mut before: Option<Clip> = None;
+        let mut old = Vec::new();
         for c in &self.clips {
+            let prev = before.replace(*c);
             let (cs, ce) = (t, t + c.len);
             t = ce;
             if ce <= from || cs >= end {
@@ -534,6 +546,19 @@ impl Timeline {
             for (fi, f) in tmp.chunks_exact(ch).enumerate() {
                 let g = c.gain_at(a + fi as u64);
                 out.extend(f.iter().map(|v| v * g));
+            }
+            let fade = xf.min(c.len);
+            if let Some(p) = prev.filter(|p| p.start + p.len != c.start && a < fade) {
+                let at = out.len() - tmp.len() / ch * ch;
+                src.read(p.start + p.len + a, (fade.min(b) - a) as usize, &mut old)?;
+                for fi in 0..(fade.min(b) - a) as usize {
+                    let k = (a + fi as u64 + 1) as f32 / (fade + 1) as f32;
+                    for i in fi * ch..(fi + 1) * ch {
+                        if let Some(v) = out.get_mut(at + i) {
+                            *v = *v * k + old.get(i).copied().unwrap_or(0.0) * p.g1 * (1.0 - k);
+                        }
+                    }
+                }
             }
             // A source shorter than expected: keep the timing with silence.
             let want = (b - a) as usize * ch;
@@ -785,6 +810,33 @@ mod tests {
         assert_eq!(tl.clips.len(), 1, "back to unity joins the clips");
         tl.silence(0, 10);
         assert_eq!(tl.clips[0].g0, 0.0);
+    }
+
+    #[test]
+    fn cuts_do_not_click_and_keep_their_length() {
+        let d = tmpdir("joins");
+        let p = d.join("tone.wav");
+        tone_wav(&p, 48000, 1.0);
+        let src = open_in(&p, &d.join("cache"), &|_| true).unwrap();
+        // A cut from the top of a wave to the bottom of another.
+        let mut tl = Timeline::whole(src.frames);
+        tl.delete(10_009, 20_100);
+        let mut whole = Vec::new();
+        tl.render(&src, 0, tl.len() as usize, &mut whole).unwrap();
+        assert_eq!(whole.len() as u64, 48_000 - 10_091);
+        let step = |v: &[f32]| v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        println!("largest step at the cut: {:.3}, inside the tone {:.3}", step(&whole[9_900..10_400]), step(&whole[..9_000]));
+        assert!(step(&whole[9_900..10_400]) < step(&whole[..9_000]) * 1.3);
+        // Rendering in small blocks gives exactly the same.
+        let (mut blocks, mut b, mut pos) = (Vec::new(), Vec::new(), 0u64);
+        while pos < tl.len() {
+            let n = 113.min(tl.len() - pos);
+            tl.render(&src, pos, n as usize, &mut b).unwrap();
+            blocks.extend_from_slice(&b);
+            pos += n;
+        }
+        assert_eq!(whole, blocks);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
