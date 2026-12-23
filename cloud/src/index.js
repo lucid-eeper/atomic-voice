@@ -121,25 +121,39 @@ export default {
         return new Response(null, { status: 200, headers });
       }
 
+      // Read only as fast as the visitor downloads: `pull` runs when there is room, so a slow
+      // connection does not pile the whole installer up in the Worker's memory.
+      let next = 0;
+      let reader = null;
       const stream = new ReadableStream({
-        async start(controller) {
+        async pull(controller) {
           try {
-            for (const name of chunks) {
-              const partRes = await env.ASSETS.fetch(new Request(new URL(`/chunks/${name}`, url.origin)));
-              if (!partRes.ok || !partRes.body) {
-                throw new Error(`Missing chunk: ${name}`);
+            while (true) {
+              if (!reader) {
+                if (next >= chunks.length) {
+                  controller.close();
+                  return;
+                }
+                const name = chunks[next++];
+                const partRes = await env.ASSETS.fetch(new Request(new URL(`/chunks/${name}`, url.origin)));
+                if (!partRes.ok || !partRes.body) {
+                  throw new Error(`Missing chunk: ${name}`);
+                }
+                reader = partRes.body.getReader();
               }
-              const reader = partRes.body.getReader();
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
+              const { done, value } = await reader.read();
+              if (!done) {
                 controller.enqueue(value);
+                return;
               }
+              reader = null;
             }
-            controller.close();
           } catch (err) {
             controller.error(err);
           }
+        },
+        async cancel(reason) {
+          if (reader) await reader.cancel(reason);
         },
       });
 
