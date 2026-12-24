@@ -62,6 +62,18 @@ impl Drop for Recordings {
     }
 }
 
+impl ScriptCheck {
+    /// Take the answer when there is one.
+    fn receive(&mut self) {
+        let res = match self.rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(res)) => res,
+            Some(Err(crossbeam_channel::TryRecvError::Disconnected)) => Err("Something went wrong. Close this and check the take again.".into()),
+            _ => return,
+        };
+        (self.rx, self.result) = (None, Some(res));
+    }
+}
+
 /// Recordings left behind by a copy of the app that crashed.
 pub(super) fn delete_old_recordings(dir: &std::path::Path, older_than: Duration) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -409,9 +421,7 @@ impl VoiceApp {
 
     fn script_check_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, c: &mut ScriptCheck) -> bool {
         let p = ui.painter().clone();
-        if let Some(Ok(res)) = c.rx.as_ref().map(|rx| rx.try_recv()) {
-            (c.rx, c.result) = (None, Some(res));
-        }
+        c.receive();
         let foot = r.bottom() - 40.0;
         let title = format!("{}, AGAINST THE SCRIPT", c.name.to_uppercase());
         let rep = match &c.result {
@@ -513,6 +523,17 @@ mod tests {
         assert!(fell_silent(&x));
         // Someone who has not started yet.
         assert!(!fell_silent(&tone(9.0, 0.001).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn a_script_check_that_dies_says_so() {
+        let (tx, rx) = bounded(1);
+        let mut c = ScriptCheck { take: PathBuf::new(), name: String::new(), progress: Arc::default(), rx: Some(rx), result: None, at: None, unsure: false };
+        c.receive();
+        assert!(c.result.is_none(), "still working");
+        drop(tx);
+        c.receive();
+        assert!(matches!(c.result, Some(Err(_))));
     }
 
     #[test]

@@ -741,7 +741,9 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     let (w, h) = ((bw * scale).round() as i32, (bh * scale).round() as i32);
     // Flash about once a second (the timer ticks every 150 ms).
     st.blink_ticks = st.blink_ticks.wrapping_add(1);
-    let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / if talking { 2 } else { 4 }) % 2 == 1;
+    // With hold to talk, muted is how it should be: only talking while muted flashes.
+    let flash = c.overlay_flash.load(Ordering::Relaxed) && (talking || !c.hold.load(Ordering::Relaxed));
+    let dim = flash && !adjusting && (st.blink_ticks / if talking { 2 } else { 4 }) % 2 == 1;
     if c.blink_dim.swap(dim, Ordering::Relaxed) != dim {
         InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
     }
