@@ -324,6 +324,8 @@ pub fn default_eq_bands() -> Vec<EqBandCfg> {
 pub struct Params {
     pub bypass: AtomicBool,
     pub muted: AtomicBool,
+    /// Set by the engine: someone talks while the mic is muted.
+    pub talking_muted: AtomicBool,
     /// 1-based input channel index (read live by the input callback).
     pub input_channel: AtomicU32,
 
@@ -415,6 +417,7 @@ impl Default for Params {
         Params {
             bypass: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            talking_muted: AtomicBool::new(false),
             input_channel: AtomicU32::new(1),
             input_gain_db: AtomicF32::new(0.0),
             lowcut_on: AtomicBool::new(true),

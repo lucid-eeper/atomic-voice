@@ -227,6 +227,7 @@ impl VoiceApp {
         }
         self.seed_demo_takes();
         self.demo_take();
+        self.open_test_tool();
         if let Ok(z) = std::env::var("AV_PDF_ZOOM") {
             self.s.pdf_zoom = z.parse().unwrap_or(1.0);
         }

@@ -57,6 +57,29 @@ pub struct Advice {
     pub settings: Settings,
     /// Loudness of the recording through the chain, before and after.
     pub lufs: (f32, f32),
+    /// The recording through the chain, before and after, to listen to.
+    pub before: Vec<f32>,
+    pub after: Vec<f32>,
+}
+
+impl Advice {
+    /// Make the changes in `to`, which may have changed in other ways since.
+    pub fn apply(&self, to: &mut Settings) {
+        copy_sound(&self.settings, to);
+    }
+}
+
+/// Everything the check may change.
+pub fn copy_sound(from: &Settings, to: &mut Settings) {
+    let f = from.clone();
+    to.input_gain_db = f.input_gain_db;
+    (to.lowcut_on, to.lowcut_hz) = (f.lowcut_on, f.lowcut_hz);
+    to.ns_mode = f.ns_mode;
+    to.gate_threshold_db = f.gate_threshold_db;
+    (to.eq_on, to.eq_gain_db, to.eq_bands) = (f.eq_on, f.eq_gain_db, f.eq_bands);
+    (to.deesser_on, to.deesser_threshold_db, to.deesser_amount_db) = (f.deesser_on, f.deesser_threshold_db, f.deesser_amount_db);
+    (to.comp_on, to.comp_threshold_db, to.comp_ratio, to.comp_makeup_db) = (f.comp_on, f.comp_threshold_db, f.comp_ratio, f.comp_makeup_db);
+    to.output_gain_db = f.output_gain_db;
 }
 
 fn db(p: f32) -> f32 {
@@ -381,7 +404,7 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
 
     let before = {
         let clean = denoise(&s, &h)?;
-        lufs(&play(&s, &h, clean.as_deref()).out)
+        play(&s, &h, clean.as_deref()).out
     };
 
     // 1. Input gain: the voice at a level every effect after it is made for.
@@ -550,9 +573,9 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
         *knob(&mut s) = old;
         last = run(&s);
     }
-    let after = lufs(&last.out);
+    let loud = (lufs(&before), lufs(&last.out));
     s.bypass = now.bypass;
-    Ok(Advice { reading, changes, notes, settings: s, lufs: (before, after) })
+    Ok(Advice { reading, changes, notes, settings: s, lufs: loud, before, after: last.out })
 }
 
 /// `tune` on a recorded WAV.
@@ -619,6 +642,10 @@ mod tests {
             a.changes.iter().for_each(|c| println!("   {:14} {} -> {}   {}", c.what, c.from, c.to, c.why));
             a.notes.iter().for_each(|c| println!("   ! {c}"));
             assert!((a.lufs.1 - TARGET_LUFS).abs() < 2.0, "{name}: {}", a.lufs.1);
+            // Everything it changed is copied over.
+            let mut mine = Settings::default();
+            a.apply(&mut mine);
+            assert_eq!(format!("{mine:?}"), format!("{:?}", a.settings), "{name}");
             // Doing it again changes nothing that matters.
             let again = tune(&mic, &a.settings).unwrap();
             again.changes.iter().for_each(|c| println!("   again: {} {} -> {}", c.what, c.from, c.to));

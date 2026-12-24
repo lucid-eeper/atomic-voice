@@ -22,6 +22,7 @@ pub mod models;
 pub mod mp3;
 pub mod ns;
 #[cfg(windows)]
+pub mod muted_ear;
 pub mod nvafx;
 #[cfg(windows)]
 pub mod nvprofile;

@@ -1,0 +1,480 @@
+//! Two tools that open over the page: the voice check (read a few lines, get settings made
+//! for this voice and mic) and the script check (what in a take is not as written).
+
+use super::shell::*;
+use super::*;
+use crate::playback::Segment;
+use crate::proof::{self, Finding};
+use crate::voicecheck::{self, Advice};
+use rtrb::{Consumer, RingBuffer};
+use std::path::Path;
+use std::sync::atomic::AtomicU32;
+
+const RATE: usize = 48_000;
+/// Reading stops by itself after this long.
+const READ_MAX: f32 = 40.0;
+/// Shown name of the saved settings.
+const MY_VOICE: &str = "MY VOICE";
+
+pub(super) enum Tool {
+    Voice(VoiceStep),
+    Script(ScriptCheck),
+}
+
+pub(super) enum VoiceStep {
+    Intro,
+    Listen { rx: Consumer<f32>, got: Vec<f32> },
+    Work(Receiver<Result<Advice, String>>),
+    /// The advice and the recording before and after it, to listen to.
+    Advice(Box<Advice>, [PathBuf; 2]),
+    /// In use; the settings from before it, to go back to.
+    Used(Box<Settings>),
+    Failed(String),
+}
+
+pub(super) struct ScriptCheck {
+    take: PathBuf,
+    name: String,
+    /// Per mille, or `STOP`.
+    progress: Arc<AtomicU32>,
+    rx: Option<Receiver<Result<proof::Report, String>>>,
+    result: Option<Result<proof::Report, String>>,
+    /// The finding last played.
+    at: Option<usize>,
+    /// Show what is probably the recognizer's mistake too.
+    unsure: bool,
+}
+
+const STOP: u32 = u32::MAX;
+
+impl Drop for ScriptCheck {
+    fn drop(&mut self) {
+        self.progress.store(STOP, Ordering::Relaxed);
+    }
+}
+
+fn rms_db(x: &[f32]) -> f32 {
+    10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).max(1e-12).log10()
+}
+
+/// The reader has finished: at least 8 s of reading, then 2.5 s far below the voice.
+fn fell_silent(x: &[f32]) -> bool {
+    let quiet = (voicecheck::QUIET_SECS * RATE as f32) as usize;
+    if x.len() < quiet + RATE * 21 / 2 {
+        return false;
+    }
+    let loud = x[quiet..].chunks(RATE / 10).map(rms_db).fold(-120.0, f32::max);
+    x[x.len() - RATE * 5 / 2..].chunks(RATE / 10).all(|c| rms_db(c) < loud - 26.0)
+}
+
+/// A finding as a sentence.
+fn finding_text(f: &Finding) -> String {
+    match f.kind {
+        proof::Kind::Missed => format!("\u{201c}{}\u{201d} is in the script but was not heard.", f.want),
+        proof::Kind::Added => format!("\u{201c}{}\u{201d} was heard but is not in the script.", f.said),
+        proof::Kind::Different => format!("\u{201c}{}\u{201d} is written, \u{201c}{}\u{201d} was heard.", f.want, f.said),
+        proof::Kind::Repeated => format!("\u{201c}{}\u{201d} was said twice.", f.said),
+        proof::Kind::Pause => format!("{:.1} seconds of silence.", f.end - f.start),
+    }
+}
+
+fn save_wav(path: &Path, x: &[f32]) -> Result<(), String> {
+    let spec = hound::WavSpec { channels: 1, sample_rate: RATE as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    for &v in x {
+        w.write_sample(v).map_err(|e| e.to_string())?;
+    }
+    w.finalize().map_err(|e| e.to_string())
+}
+
+impl VoiceApp {
+    pub(super) fn open_voice_check(&mut self) {
+        self.stop_playback();
+        self.tool = Some(Tool::Voice(VoiceStep::Intro));
+    }
+
+    /// Compare a take with the script that is open.
+    pub(super) fn open_script_check(&mut self, take: PathBuf, name: String) {
+        self.stop_playback();
+        // The chosen model, else any installed one.
+        let model = crate::models::pack(&self.s.speech_model)
+            .and_then(crate::models::files)
+            .or_else(|| crate::models::PACKS.iter().find_map(crate::models::files));
+        let mut c = ScriptCheck { take: take.clone(), name, progress: Arc::default(), rx: None, result: None, at: None, unsure: false };
+        match model {
+            None => c.result = Some(Err("This needs a speech model on your PC. Download one in Settings, Speech models. Nothing is uploaded.".into())),
+            Some(model) => {
+                let near = self.take_book.files.iter().position(|f| f.path == take).and_then(|i| self.take_book.marks.iter().find(|m| m.file == i)).map(|m| m.sentence);
+                let (doc, progress) = (self.reader_doc.clone(), c.progress.clone());
+                let (tx, rx) = bounded(1);
+                std::thread::spawn(move || {
+                    let step = |q: f32| progress.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| (old != STOP).then_some((q * 1000.0) as u32)).is_ok();
+                    let _ = tx.send(proof::check(&take, &doc, near, &model, &step).map_err(|e| format!("{e:#}")));
+                });
+                c.rx = Some(rx);
+            }
+        }
+        self.tool = Some(Tool::Script(c));
+    }
+
+    /// Testing aid (test profile only): `AV_TOOL=voice`, `AV_TOOL=advice:<wav>` or
+    /// `AV_TOOL=script:<wav>` opens a tool at the start.
+    pub(super) fn open_test_tool(&mut self) {
+        let Some(t) = std::env::var("AV_TOOL").ok().filter(|_| std::env::var_os("AV_TEST_PROFILE").is_some()) else { return };
+        match t.split_once(':') {
+            Some(("advice", f)) => {
+                let (f, now) = (PathBuf::from(f), self.s.clone());
+                let (tx, rx) = bounded(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send(voicecheck::tune_file(&f, &now).map_err(|e| format!("{e:#}")));
+                });
+                self.tool = Some(Tool::Voice(VoiceStep::Work(rx)));
+            }
+            Some(("script", f)) => self.open_script_check(f.into(), "Take 1".into()),
+            _ => self.open_voice_check(),
+        }
+    }
+
+    fn close_tool(&mut self) {
+        if let EngineState::Running { stats, .. } = &self.state {
+            *stats.listen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if self.tool.take().is_some() {
+            self.stop_playback();
+        }
+    }
+
+    /// The open tool, over the page and under the bars.
+    pub(super) fn tool_ui(&mut self, ctx: &egui::Context, pal: Palette, page: Rect) {
+        let Some(mut tool) = self.tool.take() else { return };
+        ctx.request_repaint_after(Duration::from_millis(match &tool {
+            Tool::Voice(VoiceStep::Listen { .. }) => 33,
+            Tool::Voice(VoiceStep::Work(_)) | Tool::Script(ScriptCheck { rx: Some(_), .. }) => 100,
+            _ => 500,
+        }));
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Area::new(egui::Id::unique("tool")).order(egui::Order::Foreground).fixed_pos(page.min).show(ctx, |ui| {
+            ui.set_clip_rect(page);
+            let (r, _) = ui.allocate_exact_size(page.size(), egui::Sense::click_and_drag());
+            ui.painter().rect_filled(r, 0.0, alpha(pal.bg, 0.82));
+            let bx = snap_rect(Rect::from_center_size(r.center(), egui::vec2(720.0f32.min(r.width() - 48.0), 560.0f32.min(r.height() - 32.0))));
+            ui.painter().rect_filled(bx, 0.0, pal.surface);
+            ui.painter().rect_stroke(bx, 0.0, Stroke::new(2.0, pal.border), egui::StrokeKind::Inside);
+            let x = Rect::from_min_size(Pos2::new(bx.right() - 52.0, bx.top() + 16.0), egui::vec2(36.0, 36.0));
+            close |= icon_btn(ui, pal, "tool_close", x, Ic::Close, 14.0, false, true).on_hover_text("Close").clicked();
+            let inner = bx.shrink(28.0);
+            close |= match &mut tool {
+                Tool::Voice(step) => self.voice_check_ui(ui, pal, inner, step),
+                Tool::Script(c) => self.script_check_ui(ui, pal, inner, c),
+            };
+        });
+        self.tool = Some(tool);
+        if close {
+            self.close_tool();
+        }
+    }
+
+    fn tool_head(ui: &egui::Ui, pal: Palette, r: Rect, title: &str, text: &str) -> f32 {
+        let p = ui.painter();
+        p.text(Pos2::new(r.left(), r.top() + 6.0), egui::Align2::LEFT_CENTER, title, mono(15.0), pal.ink);
+        let g = p.layout(text.to_string(), mono(13.0), pal.dim(), r.width() - 40.0);
+        let y = r.top() + 30.0;
+        let h = g.size().y;
+        p.galley(Pos2::new(r.left(), y), g, pal.dim());
+        y + h + 20.0
+    }
+
+    // -----------------------------------------------------------------------
+    // Voice check
+    // -----------------------------------------------------------------------
+
+    fn voice_check_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, step: &mut VoiceStep) -> bool {
+        let p = ui.painter().clone();
+        let foot = r.bottom() - 40.0;
+        let button = |ui: &egui::Ui, id: &str, x: f32, label: &str, look: Look, on: bool| {
+            let b = Rect::from_min_size(Pos2::new(x, foot), egui::vec2(btn_w(ui, label, 13.0, false), 40.0));
+            (btn(ui, pal, id, b, None, label, 13.0, look, on).clicked(), b.right() + 10.0)
+        };
+        let mut next = None;
+        let mut close = false;
+        match step {
+            VoiceStep::Intro => {
+                let y = Self::tool_head(ui, pal, r, "VOICE CHECK", "Read a few lines, and the app works out the settings for your voice, your mic and your room. You hear the result before anything changes.");
+                let lines = ["Sit the way you do when you talk or record.", "Stay quiet for three seconds, so the room can be heard.", "Read the text in your normal voice. It takes about fifteen seconds."];
+                for (i, l) in lines.iter().enumerate() {
+                    let cy = y + 16.0 + i as f32 * 34.0;
+                    p.text(Pos2::new(r.left(), cy), egui::Align2::LEFT_CENTER, format!("{}", i + 1), mono(15.0), pal.accent);
+                    p.text(Pos2::new(r.left() + 28.0, cy), egui::Align2::LEFT_CENTER, cut_text(&p, l, 13.0, r.width() - 28.0), mono(13.0), pal.ink);
+                }
+                let recording = self.is_recording_now();
+                match &self.state {
+                    EngineState::Running { stats, .. } => {
+                        if recording {
+                            p.text(Pos2::new(r.left(), foot - 24.0), egui::Align2::LEFT_CENTER, "Stop the recording first.", mono(13.0), pal.dim());
+                        }
+                        if button(ui, "vc_start", r.left(), "START", Look::Main, !recording).0 {
+                            let (tx, rx) = RingBuffer::new(RATE * (READ_MAX as usize + 10));
+                            *stats.listen.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                            next = Some(VoiceStep::Listen { rx, got: Vec::with_capacity(RATE * 45) });
+                        }
+                    }
+                    EngineState::Starting { .. } => {
+                        button(ui, "vc_wait", r.left(), "STARTING AUDIO", Look::Main, false);
+                    }
+                    _ => {
+                        p.text(Pos2::new(r.left(), foot - 24.0), egui::Align2::LEFT_CENTER, "The audio is off.", mono(13.0), pal.dim());
+                        if button(ui, "vc_audio", r.left(), "START AUDIO", Look::Main, self.devices_ready()).0 {
+                            self.start();
+                        }
+                    }
+                }
+            }
+            VoiceStep::Listen { rx, got } => {
+                if let Ok(c) = rx.read_chunk(rx.slots()) {
+                    let (a, b) = c.as_slices();
+                    got.extend_from_slice(a);
+                    got.extend_from_slice(b);
+                    c.commit_all();
+                }
+                let t = got.len() as f32 / RATE as f32;
+                let quiet = t < voicecheck::QUIET_SECS;
+                let y = Self::tool_head(ui, pal, r, if quiet { "STAY QUIET" } else { "NOW READ THIS" }, if quiet { "Listening to the room." } else { "In your normal voice, at your normal distance from the mic." });
+                let g = p.layout(voicecheck::TEXT.to_string(), self.book_font(24.0, false), if quiet { pal.faint() } else { pal.ink }, r.width());
+                p.galley(Pos2::new(r.left(), y + 8.0), g, pal.ink);
+                // Level of the last tenth of a second.
+                let bar = Rect::from_min_size(Pos2::new(r.left(), foot - 34.0), egui::vec2(r.width(), 10.0));
+                let q = ((rms_db(&got[got.len().saturating_sub(RATE / 10)..]) + 70.0) / 60.0).clamp(0.0, 1.0);
+                p.rect_filled(bar, 0.0, pal.recessed);
+                p.rect_filled(bar.with_max_x(bar.left() + bar.width() * q), 0.0, pal.ink);
+                let enough = t > voicecheck::QUIET_SECS + 6.0;
+                let label = if quiet { format!("{:.0}", (voicecheck::QUIET_SECS - t).ceil()) } else { "DONE READING".into() };
+                let done = button(ui, "vc_done", r.left(), &label, Look::Main, enough).0;
+                if rx.is_abandoned() {
+                    next = Some(VoiceStep::Failed("The audio stopped or the mic changed. Start again.".into()));
+                } else if done || t > READ_MAX || fell_silent(got) {
+                    if let EngineState::Running { stats, .. } = &self.state {
+                        *stats.listen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                    let (x, now) = (std::mem::take(got), self.s.clone());
+                    let (tx, work) = bounded(1);
+                    std::thread::spawn(move || {
+                        crate::ocr::lower_thread_priority();
+                        let _ = tx.send(voicecheck::tune(&x, &now).map_err(|e| format!("{e:#}")));
+                    });
+                    next = Some(VoiceStep::Work(work));
+                }
+            }
+            VoiceStep::Work(rx) => {
+                Self::tool_head(ui, pal, r, "WORKING IT OUT", "Playing your recording through the effects to find what suits it. This takes about ten seconds.");
+                match rx.try_recv() {
+                    Ok(Ok(a)) => next = Some(Self::advice_step(a)),
+                    Ok(Err(e)) => next = Some(VoiceStep::Failed(e)),
+                    Err(crossbeam_channel::TryRecvError::Empty) => {}
+                    Err(_) => next = Some(VoiceStep::Failed("Something went wrong. Start again.".into())),
+                }
+            }
+            VoiceStep::Advice(a, files) => {
+                let head = if a.changes.is_empty() { "Your settings already suit your voice. Nothing needs to change." } else { "Listen to yourself before and after. Nothing changes until you choose it." };
+                let y = Self::tool_head(ui, pal, r, "FOR YOUR VOICE", head);
+                let list = Rect::from_min_max(Pos2::new(r.left(), y), Pos2::new(r.right(), foot - 18.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        let w = list.width() - 14.0;
+                        for n in &a.notes {
+                            let p = ui.painter().clone();
+                            let g = p.layout(n.clone(), mono(13.0), pal.accent, w);
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(w, g.size().y + 14.0), egui::Sense::hover());
+                            p.galley(r.min, g, pal.accent);
+                        }
+                        for c in &a.changes {
+                            let p = ui.painter().clone();
+                            let x = 150.0;
+                            let g = p.layout(format!("{}  \u{2192}  {}", c.from, c.to), mono(13.0), pal.ink, w - x);
+                            let why = p.layout(c.why.clone(), mono(12.0), pal.dim(), w - x);
+                            let h = g.size().y + why.size().y + 4.0;
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(w, h + 16.0), egui::Sense::hover());
+                            p.hline(r.x_range(), r.top() + 1.0, Stroke::new(1.0, alpha(pal.border, 0.35)));
+                            let top = r.top() + 9.0;
+                            p.text(Pos2::new(r.left(), top), egui::Align2::LEFT_TOP, c.what, mono(13.0), pal.ink);
+                            let gh = g.size().y;
+                            p.galley(Pos2::new(r.left() + x, top), g, pal.ink);
+                            p.galley(Pos2::new(r.left() + x, top + gh + 4.0), why, pal.dim());
+                        }
+                    });
+                });
+                let playing = self.player.is_playing().then(|| self.player.current_tag()).flatten();
+                let mut x = r.left();
+                for (i, (id, label)) in [("vc_before", "BEFORE"), ("vc_after", "AFTER")].into_iter().enumerate() {
+                    let on = playing == Some(FILE_TAG - i);
+                    let (hit, to) = button(ui, id, x, if on { "STOP" } else { label }, Look::Outline, true);
+                    x = to;
+                    if hit {
+                        self.stop_playback();
+                        if !on {
+                            let secs = std::fs::metadata(&files[i]).map_or(0.0, |m| m.len() as f64 / 4.0 / RATE as f64);
+                            // The silence at the start need not be heard.
+                            self.play_segments(vec![Segment::new(files[i].clone(), voicecheck::QUIET_SECS as f64 - 0.3, secs, FILE_TAG - i)], false, "VOICE CHECK".into());
+                        }
+                    }
+                }
+                if let Some(e) = self.player.error() {
+                    p.text(Pos2::new(r.left(), foot - 8.0), egui::Align2::LEFT_CENTER, cut_text(&p, &e, 12.0, r.width()), mono(12.0), pal.accent);
+                }
+                let label = "USE THESE SETTINGS";
+                let b = Rect::from_min_max(Pos2::new(r.right() - btn_w(ui, label, 13.0, false), foot), r.max);
+                if !a.changes.is_empty() && btn(ui, pal, "vc_use", b, None, label, 13.0, Look::Main, true).clicked() {
+                    self.stop_playback();
+                    let before = Box::new(self.s.clone());
+                    a.apply(&mut self.s);
+                    self.s.save_custom_preset(MY_VOICE);
+                    next = Some(VoiceStep::Used(before));
+                }
+            }
+            VoiceStep::Used(before) => {
+                Self::tool_head(ui, pal, r, "DONE", "Your new settings are on, and saved as the preset MY VOICE. Do the check again when you change your mic or your room.");
+                let (ok, x) = button(ui, "vc_ok", r.left(), "CLOSE", Look::Main, true);
+                close = ok;
+                if button(ui, "vc_undo", x, "GO BACK TO HOW IT WAS", Look::Outline, true).0 {
+                    voicecheck::copy_sound(before, &mut self.s);
+                    self.s.preset = before.preset.clone();
+                    self.s.custom_presets = before.custom_presets.clone();
+                    close = true;
+                }
+            }
+            VoiceStep::Failed(e) => {
+                Self::tool_head(ui, pal, r, "THAT DID NOT WORK", e);
+                if button(ui, "vc_again", r.left(), "TRY AGAIN", Look::Main, true).0 {
+                    next = Some(VoiceStep::Intro);
+                }
+            }
+        }
+        if let Some(n) = next {
+            *step = n;
+        }
+        close
+    }
+
+    fn advice_step(mut a: Advice) -> VoiceStep {
+        let dir = std::env::temp_dir();
+        let files = ["before", "after"].map(|n| dir.join(format!("atomic-voice-check-{}-{n}.wav", std::process::id())));
+        for (f, x) in files.iter().zip([std::mem::take(&mut a.before), std::mem::take(&mut a.after)]) {
+            if let Err(e) = save_wav(f, &x) {
+                return VoiceStep::Failed(format!("Could not save the recording to listen to: {e}"));
+            }
+        }
+        VoiceStep::Advice(Box::new(a), files)
+    }
+
+    // -----------------------------------------------------------------------
+    // Script check
+    // -----------------------------------------------------------------------
+
+    fn script_check_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, c: &mut ScriptCheck) -> bool {
+        let p = ui.painter().clone();
+        if let Some(Ok(res)) = c.rx.as_ref().map(|rx| rx.try_recv()) {
+            (c.rx, c.result) = (None, Some(res));
+        }
+        let foot = r.bottom() - 40.0;
+        let title = format!("{}, AGAINST THE SCRIPT", c.name.to_uppercase());
+        let rep = match &c.result {
+            None => {
+                let y = Self::tool_head(ui, pal, r, &title, "Listening to the take and following along in the script. This stays on your PC.");
+                let bar = Rect::from_min_size(Pos2::new(r.left(), y + 8.0), egui::vec2(r.width(), 10.0));
+                let q = c.progress.load(Ordering::Relaxed).min(1000) as f32 / 1000.0;
+                p.rect_filled(bar, 0.0, pal.recessed);
+                p.rect_filled(bar.with_max_x(bar.left() + bar.width() * q), 0.0, pal.ink);
+                return false;
+            }
+            Some(Err(e)) => {
+                Self::tool_head(ui, pal, r, &title, e);
+                return false;
+            }
+            Some(Ok(rep)) => rep,
+        };
+        let sure = rep.findings.iter().filter(|f| f.sure).count();
+        let unsure = rep.findings.len() - sure;
+        let head = match sure {
+            0 if unsure == 0 => format!("Read as written, all {} words.", rep.total),
+            0 => "No clear slips. A few places could not be heard well enough to be sure.".to_string(),
+            1 => "One place is not as written. Click it to listen.".to_string(),
+            n => format!("{n} places are not as written. Click one to listen."),
+        };
+        let y = Self::tool_head(ui, pal, r, &title, &head);
+        let list = Rect::from_min_max(Pos2::new(r.left(), y), Pos2::new(r.right(), foot - 14.0));
+        let mut play = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let w = list.width() - 14.0;
+                for (i, f) in rep.findings.iter().enumerate().filter(|(_, f)| f.sure || c.unsure) {
+                    let p = ui.painter().clone();
+                    let x = 190.0;
+                    let g = p.layout(finding_text(f), mono(13.0), if f.sure { pal.ink } else { pal.dim() }, w - x - 12.0);
+                    let gh = g.size().y;
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, gh + 22.0), egui::Sense::click());
+                    if c.at == Some(i) || resp.hovered() {
+                        p.rect_filled(r, 0.0, pal.recessed);
+                    }
+                    p.hline(r.x_range(), r.top(), Stroke::new(1.0, alpha(pal.border, 0.35)));
+                    let top = r.top() + 11.0;
+                    p.text(Pos2::new(r.left() + 10.0, top), egui::Align2::LEFT_TOP, booth::short_time(f.start as f32), mono(13.0), pal.dim());
+                    p.text(Pos2::new(r.left() + 72.0, top), egui::Align2::LEFT_TOP, f.kind.label(), mono(13.0), if f.sure { pal.accent } else { pal.dim() });
+                    p.galley(Pos2::new(r.left() + x, top), g, pal.ink);
+                    if resp.on_hover_text("Play this place").clicked() {
+                        play = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(i) = play {
+            let f = &rep.findings[i];
+            self.stop_playback();
+            // With a little of what comes before and after, to hear the place in its sentence.
+            self.play_segments(vec![Segment::new(c.take.clone(), (f.start - 1.5).max(0.0), f.end + 1.2, FILE_TAG)], false, "SCRIPT CHECK".into());
+            // The page behind shows the sentence.
+            self.reader_follower.cursor = f.words.start.min(self.reader_doc.tokens.len().saturating_sub(1));
+            c.at = Some(i);
+        }
+        let mut x = r.left();
+        let mut close = false;
+        if let Some(f) = c.at.and_then(|i| rep.findings.get(i)) {
+            let label = "OPEN THIS PLACE IN EDIT";
+            let b = Rect::from_min_size(Pos2::new(x, foot), egui::vec2(btn_w(ui, label, 13.0, false), 40.0));
+            if btn(ui, pal, "sc_edit", b, None, label, 13.0, Look::Main, true).clicked() {
+                self.edit_open_at(c.take.clone(), f.start, f.end);
+                close = true;
+            }
+            x = b.right() + 10.0;
+        }
+        if unsure > 0 {
+            let label = if c.unsure { "HIDE THE UNSURE ONES".to_string() } else { format!("SHOW {unsure} UNSURE") };
+            let b = Rect::from_min_size(Pos2::new(x, foot), egui::vec2(btn_w(ui, &label, 13.0, false), 40.0));
+            if btn(ui, pal, "sc_unsure", b, None, &label, 13.0, Look::Outline, true).on_hover_text("Places where the speech recognition probably misheard").clicked() {
+                c.unsure = !c.unsure;
+            }
+        }
+        close
+    }
+}
+
+/// Playback tag of these tools: no sentence and no take has it.
+const FILE_TAG: usize = usize::MAX;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_listening_after_the_reader_does() {
+        let tone = |secs: f32, a: f32| (0..(secs * RATE as f32) as usize).map(move |i| a * (i as f32 * 0.05).sin());
+        let mut x: Vec<f32> = tone(3.0, 0.001).chain(tone(10.0, 0.1)).collect();
+        assert!(!fell_silent(&x));
+        x.extend(tone(2.0, 0.001));
+        assert!(!fell_silent(&x), "only a pause");
+        x.extend(tone(0.6, 0.001));
+        assert!(fell_silent(&x));
+        // Someone who has not started yet.
+        assert!(!fell_silent(&tone(9.0, 0.001).collect::<Vec<_>>()));
+    }
+}

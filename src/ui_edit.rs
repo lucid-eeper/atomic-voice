@@ -42,6 +42,8 @@ pub(super) struct EditState {
     /// Timeline generation of the last export, and of the export that is running.
     exported: Option<u64>,
     exporting: u64,
+    /// Place to select once the file is open, in seconds.
+    go_to: Option<(PathBuf, f64, f64)>,
     /// Another file to open, once the edits to this one may go.
     pending: Option<PathBuf>,
     /// First frame shown, and frames per pixel.
@@ -103,6 +105,27 @@ impl VoiceApp {
             return;
         }
         self.edit_open_now(path);
+    }
+
+    /// Open a file with the part from `a` to `b` seconds selected.
+    pub(super) fn edit_open_at(&mut self, path: PathBuf, a: f64, b: f64) {
+        self.ed.go_to = Some((path.clone(), a, b));
+        self.edit_open(path);
+        self.edit_go();
+    }
+
+    fn edit_go(&mut self) {
+        let Some(src) = self.ed.src.clone() else { return };
+        let Some((_, a, b)) = self.ed.go_to.take_if(|g| g.0 == src.original) else { return };
+        // After edits the seconds of the file are not those of the timeline any more.
+        if self.ed.tl.len() != src.frames {
+            return;
+        }
+        let at = |t: f64| ((t.max(0.0) * src.rate as f64) as u64).min(src.frames);
+        self.ed.cursor = at(a);
+        self.ed.sel = (at(b) > at(a)).then(|| (at(a), at(b)));
+        self.ed.fpp = src.rate as f64 * 12.0 / 1000.0;
+        self.ed.view = at(a - 4.0) as f64;
     }
 
     fn edit_open_now(&mut self, path: PathBuf) {
@@ -327,6 +350,7 @@ impl VoiceApp {
                     if restore.is_none() {
                         self.edit_autosave();
                     }
+                    self.edit_go();
                     // Testing aid (test profile only): AV_EDIT_DEMO=1 makes a few edits.
                     if std::env::var_os("AV_EDIT_DEMO").is_some() && std::env::var_os("AV_TEST_PROFILE").is_some() {
                         let n = self.ed.tl.len();
@@ -493,6 +517,8 @@ impl VoiceApp {
         let right = page.right() - 24.0;
         let r_wav = Rect::from_min_size(Pos2::new(right - w(wav), y0), egui::vec2(w(wav), 36.0));
         let r_flac = Rect::from_min_size(Pos2::new(r_wav.left() - 6.0 - w(flac), y0), egui::vec2(w(flac), 36.0));
+        let mp3 = if wide { "EXPORT ACX MP3" } else { "ACX MP3" };
+        let r_mp3 = Rect::from_min_size(Pos2::new(r_flac.left() - 6.0 - w(mp3), y0), egui::vec2(w(mp3), 36.0));
 
         let mut x = page.left() + 24.0;
         let open_w = w("OPEN");
@@ -526,7 +552,7 @@ impl VoiceApp {
         let mut y = y0;
         for g in groups {
             let gw: f32 = g.iter().map(|t| w(t.1) + 6.0).sum();
-            if x + gw > r_flac.left() - 12.0 {
+            if x + gw > if y > y0 { right } else { r_mp3.left() - 12.0 } {
                 y += 44.0;
                 x = page.left() + 24.0;
             }
@@ -545,6 +571,10 @@ impl VoiceApp {
                 act = id;
             }
         }
+        let tip = if has { "Saves the edited sound as the MP3 to upload to ACX: its loudness and peaks, room tone at both ends, 192 kbit/s. The original stays as it is." } else { "Open a file first" };
+        if btn(ui, pal, "mp3", r_mp3, None, mp3, 13.0, Look::Outline, has && !busy && total > 0).on_hover_text(tip).clicked() {
+            act = "mp3";
+        }
         let (s0, s1) = self.edit_sel().unwrap_or((self.ed.cursor, self.ed.cursor));
         let c = self.ed.cursor;
         match act {
@@ -561,6 +591,7 @@ impl VoiceApp {
             "silence" => self.edit_change(|t| t.silence(s0, s1)),
             "flac" => self.edit_export(ExportFormat::Flac),
             "wav" => self.edit_export(ExportFormat::Wav),
+            "mp3" => self.edit_export(ExportFormat::AcxMp3),
             _ => {}
         }
         y - page.top() + 46.0

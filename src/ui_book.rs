@@ -779,6 +779,35 @@ impl VoiceApp {
                 self.master_src = Some(src);
             }
         }
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::hover());
+        let half = ((x1 - x0 - 8.0) * 0.5).floor();
+        let b = Rect::from_min_size(Pos2::new(x0, r.top() + 4.0), egui::vec2(half, 36.0));
+        if btn(ui, pal, "acx_mp3", b, None, "SAVE ACX MP3", 13.0, Look::Outline, src.is_some() && !busy)
+            .on_hover_text(if src.is_some() { "Saves the MP3 to upload: ACX loudness and peaks, room tone at both ends, 192 kbit/s. Your take stays as it is." } else { "Record a take first" })
+            .clicked()
+        {
+            if let (Some(t), Some(src)) = (&take, src.clone()) {
+                let out = src.with_file_name(format!("{} - ACX.mp3", t.name));
+                let (tx, rx) = bounded(1);
+                let from = src.clone();
+                std::thread::spawn(move || {
+                    let r = crate::mp3::WavSound::open(&from).and_then(|s| crate::mp3::export_acx(&s, &out, &|_| true));
+                    let _ = tx.send(r.map(|l| (out, l)).map_err(|e| format!("{e:#}")));
+                });
+                self.master_rx = Some(rx);
+                self.master_result = None;
+                self.master_src = Some(src);
+            }
+        }
+        let b = Rect::from_min_max(Pos2::new(x1 - half, b.top()), Pos2::new(x1, b.bottom()));
+        if btn(ui, pal, "script_check", b, None, "CHECK SCRIPT", 13.0, Look::Outline, src.is_some() && self.rec_now().is_none())
+            .on_hover_text(if src.is_some() { "Listens to the take and lists every word that is not as written" } else { "Record a take first" })
+            .clicked()
+        {
+            if let (Some(t), Some(src)) = (&take, src.clone()) {
+                self.open_script_check(src, take_label(&t.name));
+            }
+        }
         if let Some(res) = self.master_result.as_ref().filter(|_| src.is_some() && self.master_src == src) {
             let (t, col) = match res {
                 Ok((f, l)) => (format!("Saved {}, {:.1} dB.", f.file_name().unwrap_or_default().to_string_lossy(), l.rms_db), pal.ok),

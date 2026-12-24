@@ -272,6 +272,9 @@ pub struct Settings {
     /// Icon-only overlay instead of the MIC MUTED box, and whether it flashes.
     pub mute_overlay_icon: bool,
     pub mute_overlay_flash: bool,
+    /// Say so on screen when someone talks while muted. None = never chosen: the same as
+    /// the indicator, so whoever switched that off gets nothing new on screen.
+    pub mute_talk_notice: Option<bool>,
     pub preset: String,
 
     pub bypass: bool,
@@ -442,6 +445,7 @@ impl Settings {
             mute_overlay_scale: 100,
             mute_overlay_icon: false,
             mute_overlay_flash: true,
+            mute_talk_notice: None,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),

@@ -43,6 +43,8 @@ mod editor;
 mod boxes;
 #[path = "ui_book.rs"]
 mod book;
+#[path = "ui_tools.rs"]
+mod tools;
 #[path = "ui_booth.rs"]
 mod booth;
 #[cfg(test)]
@@ -249,6 +251,8 @@ pub struct VoiceApp {
     settings_back: AppPage,
     /// Open drop-down and the control it hangs from.
     menu: Option<(shell::Menu, Rect)>,
+    /// Voice check or script check, open over the page.
+    tool: Option<tools::Tool>,
     /// Opened by the click still being handled, so that click must not close it.
     menu_fresh: bool,
     /// Put the cursor in the preset menu's name field when it opens.
@@ -644,6 +648,7 @@ impl VoiceApp {
             confirm_delete_preset: None,
             settings_back: AppPage::Chain,
             menu: None,
+            tool: None,
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),
@@ -794,6 +799,7 @@ impl VoiceApp {
             self.adjusting_overlay,
             self.s.mute_overlay_icon,
             self.s.mute_overlay_flash,
+            self.s.mute_talk_notice.unwrap_or(self.s.mute_overlay),
         );
     }
 
@@ -1740,6 +1746,13 @@ impl VoiceApp {
             });
             settings_row(ui, pal, rw, "Flash while muted", "The dot (text box) or the icon blinks so it catches your eye. Turn off for a steady marker.", |ui| {
                 changed |= ink_switch(ui, pal, &mut self.s.mute_overlay_flash);
+            });
+            settings_row(ui, pal, rw, "Tell me when I talk while muted", "The marker turns white and says YOU ARE MUTED. It also works with the indicator switched off. Only this PC listens for it, and nothing is kept.", |ui| {
+                let mut on = self.s.mute_talk_notice.unwrap_or(self.s.mute_overlay);
+                if ink_switch(ui, pal, &mut on) {
+                    self.s.mute_talk_notice = Some(on);
+                    changed = true;
+                }
             });
             let mut adjust_click = (false, false);
             settings_row(
@@ -3839,7 +3852,7 @@ impl VoiceApp {
         // Not while a new mute shortcut is being chosen (nor just after: that key press can
         // arrive here a moment later), and not behind the setup guide.
         let choosing_key = self.capturing_mute_key || self.mute_key_chosen_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
-        if !ctx.egui_wants_keyboard_input() && !choosing_key && self.setup_step.is_none() {
+        if !ctx.egui_wants_keyboard_input() && !choosing_key && self.setup_step.is_none() && self.tool.is_none() {
             let mods = ctx.input(|i| i.modifiers);
             let cmd = mods.command || mods.ctrl;
 
@@ -4219,6 +4232,7 @@ impl VoiceApp {
         let t_page = std::time::Instant::now();
         // The new pages draw right up to the window's edges; the others keep a margin.
         let margin = if matches!(self.page, AppPage::Chain | AppPage::Booth | AppPage::Audiobook | AppPage::Edit) { Margin::ZERO } else { Margin::symmetric(14, 10) };
+        let page = ui.available_rect_before_wrap();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(margin))
             .show(ui, |ui| match self.page {
@@ -4230,6 +4244,7 @@ impl VoiceApp {
             });
         prof::add("page", t_page.elapsed());
         self.menus_ui(&ctx, pal);
+        self.tool_ui(&ctx, pal, page);
 
         // Bottom-right resize grip + crisp 1.5px outer frame
         let vp_rect = ctx.content_rect();

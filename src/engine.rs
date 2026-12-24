@@ -74,6 +74,9 @@ pub const FX_LIVE_PITCH_CENTS: usize = 7;
 pub const FX_LIVE_N: usize = 8;
 
 pub struct Stats {
+    /// While the voice check listens: the mic as it comes in, before the input gain.
+    /// The audio side only ever tries the lock.
+    pub listen: std::sync::Mutex<Option<Producer<f32>>>,
     pub input_peak: AtomicF32,
     pub input_rms: AtomicF32,
     pub output_peak: AtomicF32,
@@ -151,6 +154,7 @@ impl Default for Stats {
         // ~12 s of blocks; newer ones are dropped while the UI is not reading.
         let (meter_tx, meter_rx) = crossbeam_channel::bounded(480);
         Stats {
+            listen: std::sync::Mutex::new(None),
             input_peak: AtomicF32::zero(),
             input_rms: AtomicF32::zero(),
             output_peak: AtomicF32::zero(),
@@ -711,6 +715,7 @@ impl InputState {
                 0.0
             }
         };
+        let mut listen = self.stats.listen.try_lock().ok();
         for f in 0..frames {
             let mut x = 0f32;
             for c in 0..tracked_ch {
@@ -724,6 +729,9 @@ impl InputState {
                 x = sample_at(f, ch_idx);
             }
             self.rec_raw.push(x);
+            if let Some(tx) = listen.as_mut().and_then(|l| l.as_mut()) {
+                let _ = tx.push(x);
+            }
             nonzero |= x != 0.0;
             peak = peak.max(x.abs());
             sum_sq += x * x;
@@ -744,6 +752,7 @@ impl InputState {
                 }
             }
         }
+        drop(listen);
         if bad > 0 {
             self.stats.bad_input_samples.fetch_add(bad, Ordering::Relaxed);
         }
@@ -1473,6 +1482,7 @@ fn processing_thread(
     let mut stage_tap = StageTap::default();
     let mut last_frame_done: Option<Instant> = None;
     let mut ns_resets_seen = 0u64;
+    let mut ear = crate::muted_ear::MutedEar::default();
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -1498,6 +1508,10 @@ fn processing_thread(
         // Mute is applied here too, after every effect, so it fades instead of cutting in
         // bypass, and an echo placed after the limiter does not ring on while muted.
         conn_gain.set_target(if connected && !muted { 1.0 } else { 0.0 });
+        if !muted {
+            ear.rest();
+            p.talking_muted.store(false, Ordering::Relaxed);
+        }
         let mut mode = if bypass || !connected || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
         if matches!(mode, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) && !ns.has_rtx() {
             mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
@@ -1544,6 +1558,9 @@ fn processing_thread(
             frame_in[..a.len()].copy_from_slice(a);
             frame_in[a.len()..n].copy_from_slice(b);
             chunk.commit_all();
+            if muted {
+                p.talking_muted.store(ear.hear(&frame_in[..n]), Ordering::Relaxed);
+            }
             for &x in &frame_in[..n] {
                 stage_tap.push(&stats.stages, TRACK_MIC, x, || (0.0, 0.0));
                 if focus == 0 {
@@ -1703,6 +1720,7 @@ fn processing_thread(
             }
         }
     }
+    params.talking_muted.store(false, Ordering::Relaxed);
 }
 
 /// Lock-free, zero-allocation adaptive sample-rate converter for output rings.

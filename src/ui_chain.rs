@@ -931,6 +931,11 @@ impl VoiceApp {
             }
         }
         menu_rule(ui, pal);
+        if menu_row(ui, pal, "VOICE CHECK", "Read a few lines and get settings made for your voice and mic", false) {
+            self.open_voice_check();
+            done = true;
+        }
+        menu_rule(ui, pal);
         let gap = |ui: &mut egui::Ui| ui.add_space(6.0);
         let row = |ui: &mut egui::Ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());

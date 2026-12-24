@@ -47,6 +47,10 @@ pub struct MuteKeyConfig {
     pub overlay_icon: AtomicBool,
     /// Flash the dot (box style) or the icon while muted.
     pub overlay_flash: AtomicBool,
+    /// Say so when someone talks while muted, also with the indicator switched off.
+    pub talk_notice: AtomicBool,
+    /// Someone talks while muted right now (internal).
+    pub talking: AtomicBool,
     /// The "off" half of the flash (internal).
     pub blink_dim: AtomicBool,
     /// False when Windows refused the shortcut (another app already uses it).
@@ -66,6 +70,8 @@ impl Default for MuteKeyConfig {
             sizing: AtomicBool::new(false),
             overlay_icon: AtomicBool::new(false),
             overlay_flash: AtomicBool::new(true),
+            talk_notice: AtomicBool::new(true),
+            talking: AtomicBool::new(false),
             blink_dim: AtomicBool::new(false),
             registered: AtomicBool::new(true),
         }
@@ -105,8 +111,9 @@ impl SystemTray {
 
     /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool) {
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool, talk_notice: bool) {
         let c = &self.mute_cfg;
+        c.talk_notice.store(talk_notice, Ordering::Relaxed);
         c.overlay_icon.store(icon, Ordering::Relaxed);
         c.overlay_flash.store(flash, Ordering::Relaxed);
         c.mods.store(mods, Ordering::Relaxed);
@@ -663,7 +670,12 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     }
     let c = &st.mute_cfg;
     let adjusting = c.adjusting.load(Ordering::Relaxed);
-    let want = adjusting || (c.overlay.load(Ordering::Relaxed) && st.params.muted.load(Ordering::Relaxed));
+    let muted = st.params.muted.load(Ordering::Relaxed);
+    let talking = !adjusting && muted && c.talk_notice.load(Ordering::Relaxed) && st.params.talking_muted.load(Ordering::Relaxed);
+    if c.talking.swap(talking, Ordering::Relaxed) != talking {
+        InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
+    }
+    let want = adjusting || talking || (c.overlay.load(Ordering::Relaxed) && muted);
     if !want {
         if st.overlay_shown.take().is_some() {
             ShowWindow(st.overlay_hwnd, SW_HIDE);
@@ -682,7 +694,7 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     let (w, h) = ((bw * scale).round() as i32, (bh * scale).round() as i32);
     // Flash about once a second (the timer ticks every 150 ms).
     st.blink_ticks = st.blink_ticks.wrapping_add(1);
-    let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / 4) % 2 == 1;
+    let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / if talking { 2 } else { 4 }) % 2 == 1;
     if c.blink_dim.swap(dim, Ordering::Relaxed) != dim {
         InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
     }
@@ -786,11 +798,11 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let hdc = BeginPaint(hwnd, &mut ps);
         let mut rc = Rect::default();
         GetClientRect(hwnd, &mut rc);
-        let (adjusting, icon, dim) = if cfg.is_null() {
-            (false, false, false)
+        let (adjusting, icon, dim, talking) = if cfg.is_null() {
+            (false, false, false, false)
         } else {
             let c = &*cfg;
-            (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed))
+            (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed), c.talking.load(Ordering::Relaxed))
         };
         // Draw at 4x into memory and scale down with averaging: smooth edges and crisp text
         // at every size (plain GDI shapes have no anti-aliasing).
@@ -799,7 +811,7 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let mem = CreateCompatibleDC(hdc);
         let bmp = CreateCompatibleBitmap(hdc, w * SS, h * SS);
         let old_bmp = SelectObject(mem, bmp);
-        paint_overlay(mem, Rect { left: 0, top: 0, right: w * SS, bottom: h * SS }, adjusting, icon, dim);
+        paint_overlay(mem, Rect { left: 0, top: 0, right: w * SS, bottom: h * SS }, adjusting, icon, dim, talking);
         SetStretchBltMode(hdc, HALFTONE);
         SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
         StretchBlt(hdc, 0, 0, w, h, mem, 0, 0, w * SS, h * SS, SRCCOPY);
@@ -817,9 +829,11 @@ const RED: u32 = 0x0000_1CE6; // RGB(230, 28, 0) as 0x00BBGGRR
 
 /// Red box with a white dot and MIC MUTED, centred as one group; or a crossed-out mic icon.
 /// `dim` is the "off" half of the flash: the dot (text style) or the icon goes faint.
-unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: bool) {
+/// `talking`: someone talks while muted, so the colours are swapped and the text says so.
+unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: bool, talking: bool) {
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-    let red = CreateSolidBrush(RED);
+    let (paper, full, faint_icon, faint_dot) = if talking { (WHITE, RED, 0x0090_90F0, 0x00C0_C0FA) } else { (RED, WHITE, 0x0090_90F0, 0x0070_6AF0) };
+    let red = CreateSolidBrush(paper);
     FillRect(hdc, &rc, red);
     DeleteObject(red);
     let null_pen = GetStockObject(NULL_PEN);
@@ -842,7 +856,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         DeleteObject(white);
     }
     if icon {
-        let ink = if dim { 0x0090_90F0 } else { WHITE }; // faint pink-white while dimmed
+        let ink = if dim { faint_icon } else { full }; // faint pink-white while dimmed
         let u = h as f32 / 44.0;
         let px = |v: f32| (v * u).round() as i32;
         let cx = w / 2;
@@ -868,7 +882,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         SelectObject(hdc, op);
         DeleteObject(pen);
         // Slash: a red gap under a white bar so it reads on top of the mic.
-        for (width, col) in [(px(7.0).max(4), RED), (px(3.0).max(2), ink)] {
+        for (width, col) in [(px(7.0).max(4), paper), (px(3.0).max(2), ink)] {
             let pen = CreatePen(0, width, col);
             let op = SelectObject(hdc, pen);
             MoveToEx(hdc, cx - px(13.0), px(7.0), std::ptr::null_mut());
@@ -878,7 +892,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         }
         return;
     }
-    let text = wide_z("MIC MUTED");
+    let text = wide_z(if talking { "YOU ARE MUTED" } else { "MIC MUTED" });
     let n = text.len() as i32 - 1;
     let face = wide_z("Segoe UI");
     let dot = h * 34 / 100;
@@ -901,7 +915,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     let x0 = (w - (dot + gap + size.cx)) / 2;
     if dot > 0 {
         // The "off" half of the flash is a faint dot, not a gap, so the group stays centred.
-        let brush = CreateSolidBrush(if dim { 0x0070_6AF0 } else { WHITE });
+        let brush = CreateSolidBrush(if dim { faint_dot } else { full });
         let ob = SelectObject(hdc, brush);
         let op = SelectObject(hdc, null_pen);
         let top = (h - dot) / 2;
@@ -913,7 +927,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     if font != 0 {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, 1);
-        SetTextColor(hdc, WHITE);
+        SetTextColor(hdc, full);
         // Baseline so the capitals (about 0.7 of the font height in Segoe UI) sit in the middle.
         SetTextAlign(hdc, TA_BASELINE);
         TextOutW(hdc, x0 + dot + gap, (h as f32 / 2.0 + fh as f32 * 0.35).round() as i32, text.as_ptr(), n);
