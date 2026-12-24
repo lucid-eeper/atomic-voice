@@ -74,6 +74,87 @@ enum ActiveModel {
     RtxDereverb(crate::nvafx::NvDenoiser),
 }
 
+impl ActiveModel {
+    /// Load the model for `mode`. Takes 0.1 to a few seconds. The RTX modes fall back to
+    /// DeepFilterNet when the NVIDIA model does not start; `None` if that fails too.
+    fn load(mode: NsMode, atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) -> ActiveModel {
+        #[cfg(windows)]
+        {
+            use crate::nvafx::NvDenoiser;
+            let rtx = match mode {
+                NsMode::NvidiaRtx => NvDenoiser::try_load(rtx_intensity).map(ActiveModel::Rtx),
+                NsMode::NvidiaRtxDereverb => {
+                    NvDenoiser::try_load_dereverb_denoiser(rtx_intensity).map(ActiveModel::RtxDereverbDenoise)
+                }
+                NsMode::NvidiaDereverb => NvDenoiser::try_load_dereverb(rtx_intensity).map(ActiveModel::RtxDereverb),
+                _ => Err(anyhow::anyhow!("not an RTX mode")),
+            };
+            if let Ok(m) = rtx {
+                return m;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = rtx_intensity;
+        match mode {
+            NsMode::Off | NsMode::Light => ActiveModel::None,
+            NsMode::Best => Dfn::load(DFN3_MODEL, atten_lim_db, pf_beta).map_or(ActiveModel::None, ActiveModel::Best),
+            _ => Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta).map_or(ActiveModel::None, ActiveModel::Fast),
+        }
+    }
+
+    /// Clean one frame. Without a model `output` is a copy of the input.
+    fn run(&mut self, input: &[f32], output: &mut [f32], atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) -> Heard {
+        match self {
+            ActiveModel::Fast(d) | ActiveModel::Best(d) => {
+                return Heard::Snr(d.process(input, output, atten_lim_db, pf_beta));
+            }
+            #[cfg(windows)]
+            ActiveModel::Rtx(r) | ActiveModel::RtxDereverbDenoise(r) | ActiveModel::RtxDereverb(r) => {
+                if r.process(input, output, rtx_intensity) {
+                    return Heard::NoReading;
+                }
+            }
+            ActiveModel::None => {}
+        }
+        output.copy_from_slice(input);
+        Heard::Snr(None)
+    }
+}
+
+/// What a model says about the voice in a frame.
+enum Heard {
+    /// Local signal-to-noise ratio in dB (DeepFilterNet), if it ran.
+    Snr(Option<f32>),
+    /// The model ran but tells nothing about the voice (RTX).
+    NoReading,
+}
+
+/// A model on its way from the thread that loaded it to the one that uses it.
+///
+/// The models are not `Send`: tract keeps its state behind trait objects without that bound,
+/// and the NVIDIA one holds raw pointers. SAFETY: `spare_thread` hands over the only owner
+/// of a finished model through a channel (a happens-before edge) and keeps nothing of it, so
+/// no two threads ever touch one at the same time. Neither library ties a model to the
+/// thread that made it (`models_can_be_loaded_on_another_thread` compares the output).
+struct Moved(ActiveModel);
+unsafe impl Send for Moved {}
+
+/// Run `job` on a thread of its own, away from the audio.
+fn spare_thread(job: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("voice-ns-loader".into()).spawn(job);
+}
+
+/// A loaded model listens along for this many frames before it takes over, so its first
+/// unsettled frames are not heard.
+const WARM_UP_FRAMES: u32 = 20;
+
+/// The next model, while the current one keeps cleaning the voice.
+enum Next {
+    None,
+    Loading(NsMode, crossbeam_channel::Receiver<Moved>),
+    WarmingUp(NsMode, ActiveModel, u32),
+}
+
 pub struct Suppressor {
     with_dfn: bool,
     rtx_available: bool,
@@ -81,6 +162,12 @@ pub struct Suppressor {
     rnn_in: [f32; FRAME],
     rnn_out: [f32; FRAME],
     active: ActiveModel,
+    /// The mode `active` was loaded for. It can be another kind of model (RTX that did not
+    /// start is replaced by DeepFilterNet) and is not tried again until the mode changes.
+    active_for: Option<NsMode>,
+    next: Next,
+    /// Load models on another thread and keep the voice going meanwhile.
+    background: bool,
     off_frames: u32,
     guard_gain: f32,
     hold_frames: u32,
@@ -119,6 +206,9 @@ impl Suppressor {
             rnn_in: [0.0; FRAME],
             rnn_out: [0.0; FRAME],
             active: ActiveModel::None,
+            active_for: None,
+            next: Next::None,
+            background: false,
             off_frames: 0,
             guard_gain: 1.0,
             hold_frames: 0,
@@ -132,6 +222,13 @@ impl Suppressor {
             sup.ensure_active(initial_mode, atten_lim_db, pf_beta, rtx_intensity);
         }
         Ok(sup)
+    }
+
+    /// From now on a mode switch loads the new model on another thread. Until it is ready the
+    /// old one goes on (or RNNoise, if there is none), then the two are crossfaded, so live
+    /// audio has no hole. Without this the switch happens at once, inside `process`.
+    pub fn load_in_background(&mut self) {
+        self.background = true;
     }
 
     pub fn has_dfn(&self) -> bool {
@@ -152,60 +249,70 @@ impl Suppressor {
     }
 
     fn ensure_active(&mut self, mode: NsMode, atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) {
-        let already_matches = match (&self.active, mode) {
-            (ActiveModel::Fast(_), NsMode::Fast) => true,
-            (ActiveModel::Best(_), NsMode::Best) => true,
-            #[cfg(windows)]
-            (ActiveModel::Rtx(_), NsMode::NvidiaRtx) => true,
-            #[cfg(windows)]
-            (ActiveModel::RtxDereverbDenoise(_), NsMode::NvidiaRtxDereverb) => true,
-            #[cfg(windows)]
-            (ActiveModel::RtxDereverb(_), NsMode::NvidiaDereverb) => true,
-            (_, NsMode::Off | NsMode::Light) => return,
-            _ => false,
-        };
-        if already_matches {
+        if matches!(mode, NsMode::Off | NsMode::Light) || !self.with_dfn {
             return;
         }
-        // Drop previous model first to free its RAM/VRAM before allocating the next one.
-        self.active = ActiveModel::None;
-        match mode {
-            NsMode::Fast if self.with_dfn => {
-                if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
-                    self.active = ActiveModel::Fast(d);
+        if self.active_for == Some(mode) {
+            // Also when the user went back before the other model was ready.
+            self.drop_next();
+            return;
+        }
+        if !self.background {
+            // Drop the previous model first to free its RAM/VRAM before allocating the next one.
+            self.active = ActiveModel::None;
+            self.active = ActiveModel::load(mode, atten_lim_db, pf_beta, rtx_intensity);
+            self.active_for = Some(mode);
+            return;
+        }
+        match &self.next {
+            Next::Loading(m, rx) if *m == mode => match rx.try_recv() {
+                Ok(Moved(model)) => self.next = Next::WarmingUp(mode, model, 0),
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+                // The loader died: stay with what we have.
+                Err(_) => {
+                    self.next = Next::None;
+                    self.active_for = Some(mode);
                 }
-            }
-            NsMode::Best if self.with_dfn => {
-                if let Ok(d) = Dfn::load(DFN3_MODEL, atten_lim_db, pf_beta) {
-                    self.active = ActiveModel::Best(d);
-                }
-            }
-            #[cfg(windows)]
-            NsMode::NvidiaRtx if self.with_dfn => {
-                if let Ok(r) = crate::nvafx::NvDenoiser::try_load(rtx_intensity) {
-                    self.active = ActiveModel::Rtx(r);
-                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
-                    self.active = ActiveModel::Fast(d);
-                }
-            }
-            #[cfg(windows)]
-            NsMode::NvidiaRtxDereverb if self.with_dfn => {
-                if let Ok(r) = crate::nvafx::NvDenoiser::try_load_dereverb_denoiser(rtx_intensity) {
-                    self.active = ActiveModel::RtxDereverbDenoise(r);
-                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
-                    self.active = ActiveModel::Fast(d);
-                }
-            }
-            #[cfg(windows)]
-            NsMode::NvidiaDereverb if self.with_dfn => {
-                if let Ok(r) = crate::nvafx::NvDenoiser::try_load_dereverb(rtx_intensity) {
-                    self.active = ActiveModel::RtxDereverb(r);
-                } else if let Ok(d) = Dfn::load(DFN3_LL_MODEL, atten_lim_db, pf_beta) {
-                    self.active = ActiveModel::Fast(d);
-                }
-            }
+            },
+            Next::WarmingUp(m, ..) if *m == mode => {}
             _ => {
-                let _ = rtx_intensity;
+                self.drop_next();
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                spare_thread(move || {
+                    let _ = tx.send(Moved(ActiveModel::load(mode, atten_lim_db, pf_beta, rtx_intensity)));
+                });
+                self.next = Next::Loading(mode, rx);
+            }
+        }
+    }
+
+    /// Forget the model that was on its way (freed on another thread, that can take a while).
+    fn drop_next(&mut self) {
+        if let Next::WarmingUp(_, model, _) = std::mem::replace(&mut self.next, Next::None) {
+            let model = Moved(model);
+            spare_thread(move || drop(model));
+        }
+    }
+
+    /// Let the new model listen along, and crossfade to it once it has settled.
+    fn warm_up(&mut self, input: &[f32], output: &mut [f32], atten_lim_db: f32, pf_beta: f32, rtx_intensity: f32) {
+        let Next::WarmingUp(mode, model, frames) = &mut self.next else { return };
+        let mode = *mode;
+        let mut fresh = [0f32; FRAME];
+        model.run(input, &mut fresh, atten_lim_db, pf_beta, rtx_intensity);
+        *frames += 1;
+        if *frames < WARM_UP_FRAMES {
+            return;
+        }
+        for (i, (o, n)) in output.iter_mut().zip(fresh).enumerate() {
+            let t = (i + 1) as f32 / FRAME as f32;
+            *o += (n - *o) * t;
+        }
+        if let Next::WarmingUp(_, model, _) = std::mem::replace(&mut self.next, Next::None) {
+            let old = Moved(std::mem::replace(&mut self.active, model));
+            self.active_for = Some(mode);
+            if !matches!(old.0, ActiveModel::None) {
+                spare_thread(move || drop(old));
             }
         }
     }
@@ -245,6 +352,8 @@ impl Suppressor {
         // frame, and send silence for this one frame instead of NaN.
         output.fill(0.0);
         self.active = ActiveModel::None;
+        self.active_for = None;
+        self.next = Next::None;
         self.rnnoise = None;
         self.guard_gain = 1.0;
         self.resets += 1;
@@ -274,6 +383,8 @@ impl Suppressor {
             self.off_frames = self.off_frames.saturating_add(1);
             if self.off_frames == 500 {
                 self.active = ActiveModel::None;
+                self.active_for = None;
+                self.next = Next::None;
                 self.rnnoise = None;
             }
             return (1.0, 1.0);
@@ -291,7 +402,9 @@ impl Suppressor {
         let crest = peak / (rms + 1e-6);
 
         let guard = kb_guard.clamp(0.0, 1.0);
-        let run_rnn = mode == NsMode::Light || guard > 0.01;
+        // No model yet (it is still loading): RNNoise cleans the voice until it is there.
+        let stand_in = self.background && matches!(self.active, ActiveModel::None);
+        let run_rnn = mode == NsMode::Light || guard > 0.01 || stand_in;
         let rnn_vad = if run_rnn {
             // RNNoise expects 16-bit scale and returns neural speech probability in [0, 1].
             for (d, s) in self.rnn_in.iter_mut().zip(input) {
@@ -304,63 +417,29 @@ impl Suppressor {
             0.0
         };
 
-        let voice_prob = match mode {
-            NsMode::Off => unreachable!(),
-            NsMode::Light => {
-                for (d, s) in output.iter_mut().zip(self.rnn_out.iter()) {
-                    *d = s / 32768.0;
-                }
-                rnn_vad
+        let heard = if mode == NsMode::Light || stand_in {
+            for (d, s) in output.iter_mut().zip(self.rnn_out.iter()) {
+                *d = s / 32768.0;
             }
-            NsMode::Fast | NsMode::Best => {
-                let dfn_lsnr = match &mut self.active {
-                    ActiveModel::Fast(d) | ActiveModel::Best(d) => {
-                        d.process(input, output, atten_lim_db, pf_beta)
-                    }
-                    _ => {
-                        output.copy_from_slice(input);
-                        None
-                    }
-                };
-                let lsnr_p = dfn_lsnr
-                    .map(|l| ((l + 8.0) / 16.0).clamp(0.0, 1.0))
-                    .unwrap_or(rnn_vad);
+            Heard::Snr(None)
+        } else {
+            self.active.run(input, output, atten_lim_db, pf_beta, rtx_intensity)
+        };
+        if mode != NsMode::Light {
+            self.warm_up(input, output, atten_lim_db, pf_beta, rtx_intensity);
+        }
+        let voice_prob = match heard {
+            Heard::Snr(Some(l)) => {
+                let lsnr_p = ((l + 8.0) / 16.0).clamp(0.0, 1.0);
                 if guard > 0.01 {
                     (0.72 * rnn_vad + 0.28 * lsnr_p).clamp(0.0, 1.0)
                 } else {
                     lsnr_p
                 }
             }
-            NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => {
-                #[cfg(windows)]
-                let rtx_ok = match &mut self.active {
-                    ActiveModel::Rtx(r)
-                    | ActiveModel::RtxDereverbDenoise(r)
-                    | ActiveModel::RtxDereverb(r) => r.process(input, output, rtx_intensity),
-                    _ => false,
-                };
-                #[cfg(not(windows))]
-                let rtx_ok = {
-                    let _ = rtx_intensity;
-                    false
-                };
-                if rtx_ok {
-                    if guard > 0.01 { rnn_vad } else { 1.0 }
-                } else if let ActiveModel::Fast(d) = &mut self.active {
-                    let dfn_lsnr = d.process(input, output, atten_lim_db, pf_beta);
-                    let lsnr_p = dfn_lsnr
-                        .map(|l| ((l + 8.0) / 16.0).clamp(0.0, 1.0))
-                        .unwrap_or(rnn_vad);
-                    if guard > 0.01 {
-                        (0.72 * rnn_vad + 0.28 * lsnr_p).clamp(0.0, 1.0)
-                    } else {
-                        lsnr_p
-                    }
-                } else {
-                    output.copy_from_slice(input);
-                    rnn_vad
-                }
-            }
+            Heard::Snr(None) => rnn_vad,
+            Heard::NoReading if guard > 0.01 => rnn_vad,
+            Heard::NoReading => 1.0,
         };
 
         if guard > 0.01 {
@@ -418,6 +497,83 @@ impl Suppressor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Same input through a model made here and one made on another thread: same output. This
+    /// is what `Moved` relies on. The RTX part runs only where its SDK is installed.
+    #[test]
+    fn models_can_be_loaded_on_another_thread() {
+        let mut modes = vec![NsMode::Fast, NsMode::Best];
+        #[cfg(windows)]
+        if crate::nvafx::NvDenoiser::is_available() {
+            modes.push(NsMode::NvidiaRtx);
+        }
+        for mode in modes {
+            let load = move || ActiveModel::load(mode, 100.0, 0.02, 1.0);
+            let mut here = load();
+            let Moved(mut there) = std::thread::spawn(move || Moved(load())).join().unwrap();
+            assert!(!matches!(there, ActiveModel::None));
+            for k in 0..60 {
+                let x = test_voice(k);
+                let (mut a, mut b) = ([0f32; FRAME], [0f32; FRAME]);
+                here.run(&x, &mut a, 100.0, 0.02, 1.0);
+                there.run(&x, &mut b, 100.0, 0.02, 1.0);
+                for i in 0..FRAME {
+                    assert!((a[i] - b[i]).abs() < 1e-4, "{mode:?} frame {k} sample {i}: {} {}", a[i], b[i]);
+                }
+            }
+            // Freed on yet another thread, as after a switch.
+            let there = Moved(there);
+            std::thread::spawn(move || drop(there)).join().unwrap();
+        }
+    }
+
+    /// A buzz with syllables, 10 ms per call.
+    fn test_voice(frame: usize) -> [f32; FRAME] {
+        std::array::from_fn(|i| {
+            let t = (frame * FRAME + i) as f32 / SAMPLE_RATE as f32;
+            let syll = (0.5 + 0.5 * (t * 4.0 * std::f32::consts::TAU).sin()).powi(2);
+            (1..20).map(|h| (t * 140.0 * h as f32 * std::f32::consts::TAU).sin() / h as f32).sum::<f32>() * 0.1 * syll
+        })
+    }
+
+    /// Switching modes in live audio: no frame waits for the new model, the voice never
+    /// stops, and the new model is in use in the end.
+    #[test]
+    fn mode_switch_does_not_stop_the_voice() {
+        for from in [NsMode::Light, NsMode::Fast] {
+            let mut ns = Suppressor::new(true, from, 100.0, 0.02, 1.0).unwrap();
+            ns.load_in_background();
+            let mut out = [0f32; FRAME];
+            let mut k = 0;
+            let mut worst = std::time::Duration::ZERO;
+            let mut quiet = 0;
+            let mut quiet_max = 0;
+            let mut step = |ns: &mut Suppressor, mode, k: &mut usize| {
+                let t0 = std::time::Instant::now();
+                ns.process(mode, &test_voice(*k), &mut out, 100.0, 0.02, 0.0, 1.0);
+                let took = t0.elapsed();
+                *k += 1;
+                let e = out.iter().map(|x| x * x).sum::<f32>();
+                (took, e)
+            };
+            for _ in 0..100 {
+                step(&mut ns, from, &mut k);
+            }
+            let t0 = std::time::Instant::now();
+            while ns.active_for != Some(NsMode::Best) {
+                let (took, e) = step(&mut ns, NsMode::Best, &mut k);
+                worst = worst.max(took);
+                quiet = if e < 1e-7 { quiet + 1 } else { 0 };
+                quiet_max = quiet_max.max(quiet);
+                assert!(t0.elapsed().as_secs() < 60, "the model never took over");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            println!("{from:?} -> Best: ready after {:?}, slowest frame {worst:?}, longest silence {quiet_max} frames", t0.elapsed());
+            assert!(matches!(ns.active, ActiveModel::Best(_)));
+            // One syllable pause is about 6 frames here.
+            assert!(quiet_max < 12, "{quiet_max} silent frames");
+        }
+    }
 
     #[test]
     fn keyboard_shield_attenuates_impulsive_click_and_off_is_passthrough() {

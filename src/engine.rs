@@ -402,7 +402,8 @@ impl Engine {
                         params.ns_post_filter.get(),
                         params.ns_rtx_intensity.get(),
                     ) {
-                        Ok(ns) => {
+                        Ok(mut ns) => {
+                            ns.load_in_background();
                             let _ = ready_tx.send(Ok((ns.has_dfn(), ns.has_rtx(), ns.dfn_lookahead_frames())));
                             ns
                         }

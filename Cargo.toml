@@ -65,5 +65,10 @@ debug = false
 [profile.dev]
 opt-level = 2
 
+# tract checks for doubled layer names only with debug assertions, and the "Best" noise model has
+# one, so tests could not load a model that works in every release.
+[profile.dev.package.tract-core]
+debug-assertions = false
+
 [patch.crates-io]
 asio-sys = { path = "vendor/asio-sys" }

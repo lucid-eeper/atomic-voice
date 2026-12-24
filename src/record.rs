@@ -116,18 +116,74 @@ enum Cmd {
     Stop(Sender<Result<TakeReport>>),
 }
 
-/// Audio-thread side: push one sample. Never blocks; drops (and counts) if the writer is behind.
+/// How much sound the rings hold while the disk is not answering. A sleeping USB drive needs
+/// 5 to 10 seconds to spin up.
+const RING_SECS: usize = 12;
+
+/// Audio-thread side: push one sample. Never blocks. If the writer is so far behind that the
+/// ring is full, samples are lost, but their number is passed on as soon as there is room
+/// (see `gap_marker`), and the writer puts the same length of silence in the file. The take
+/// keeps its real length, and the raw and processed files stay lined up.
 pub struct Tap {
     tx: Producer<f32>,
     dropped: Arc<AtomicU64>,
+    /// Samples lost since the last one that got through.
+    lost: u32,
+}
+
+/// Most samples one marker can stand for (the 22 free bits of a NaN).
+const GAP_MAX: u32 = 0x003F_FFFF;
+
+/// "`n` samples are missing here", as a NaN whose spare bits hold the count. Real samples are
+/// never NaN: `Tap::push` turns those into silence.
+fn gap_marker(n: u32) -> f32 {
+    f32::from_bits(0x7FC0_0000 | n.min(GAP_MAX))
+}
+
+/// The count in a `gap_marker`, or `None` for a normal sample.
+#[inline]
+fn gap_len(x: f32) -> Option<u32> {
+    x.is_nan().then(|| x.to_bits() & GAP_MAX)
+}
+
+/// One ring entry as the samples it stands for: itself, or silence for a gap.
+#[inline]
+fn real_samples(x: f32) -> std::iter::RepeatN<f32> {
+    match gap_len(x) {
+        None => std::iter::repeat_n(x, 1),
+        Some(n) => std::iter::repeat_n(0.0, n as usize),
+    }
 }
 
 impl Tap {
     #[inline]
     pub fn push(&mut self, x: f32) {
-        if self.tx.push(x).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if self.lost > 0 && !self.pass_on_gap() {
+            self.lose_one();
+            return;
         }
+        if self.tx.push(if x.is_nan() { 0.0 } else { x }).is_err() {
+            self.lose_one();
+        }
+    }
+
+    #[cold]
+    fn lose_one(&mut self) {
+        self.lost = self.lost.saturating_add(1);
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Tell the writer how much is missing. False while the ring is still full.
+    #[cold]
+    fn pass_on_gap(&mut self) -> bool {
+        while self.lost > 0 {
+            let n = self.lost.min(GAP_MAX);
+            if self.tx.push(gap_marker(n)).is_err() {
+                return false;
+            }
+            self.lost -= n;
+        }
+        true
     }
 }
 
@@ -156,7 +212,7 @@ pub struct RecControl {
 impl Recorder {
     /// Returns the recorder plus the raw tap (input callback) and processed tap (processing thread).
     pub fn new() -> Result<(Recorder, Tap, Tap)> {
-        let cap = SAMPLE_RATE as usize * 2;
+        let cap = SAMPLE_RATE as usize * RING_SECS;
         let (raw_tx, raw_rx) = RingBuffer::<f32>::new(cap);
         let (proc_tx, proc_rx) = RingBuffer::<f32>::new(cap);
         let dropped = Arc::new(AtomicU64::new(0));
@@ -177,8 +233,8 @@ impl Recorder {
         };
         Ok((
             Recorder { ctl: RecControl { cmd, take_samples, recording, failed }, stop, thread: Some(thread) },
-            Tap { tx: raw_tx, dropped: dropped.clone() },
-            Tap { tx: proc_tx, dropped },
+            Tap { tx: raw_tx, dropped: dropped.clone(), lost: 0 },
+            Tap { tx: proc_tx, dropped, lost: 0 },
         ))
     }
 
@@ -348,23 +404,19 @@ fn drain(
     let n = raw_rx.slots();
     if let Ok(chunk) = raw_rx.read_chunk(n) {
         let (a, b) = chunk.as_slices();
-        if let Some(t) = take.as_mut() {
-            for &x in a.iter().chain(b) {
-                if *raw_idx >= t.start {
-                    if let Some((w, _)) = t.raw.as_mut() {
-                        if let Err(e) = write(w, t.format, x) {
-                            res = Err(e);
-                        }
-                    }
-                    if t.processed.is_none() {
-                        t.meter.push(x);
-                        take_samples.fetch_add(1, Ordering::Relaxed);
+        for x in a.iter().chain(b).flat_map(|&x| real_samples(x)) {
+            if let Some(t) = take.as_mut().filter(|t| *raw_idx >= t.start) {
+                if let Some((w, _)) = t.raw.as_mut() {
+                    if let Err(e) = write(w, t.format, x) {
+                        res = Err(e);
                     }
                 }
-                *raw_idx += 1;
+                if t.processed.is_none() {
+                    t.meter.push(x);
+                    take_samples.fetch_add(1, Ordering::Relaxed);
+                }
             }
-        } else {
-            *raw_idx += (a.len() + b.len()) as u64;
+            *raw_idx += 1;
         }
         chunk.commit_all();
     }
@@ -372,21 +424,17 @@ fn drain(
     let n = proc_rx.slots();
     if let Ok(chunk) = proc_rx.read_chunk(n) {
         let (a, b) = chunk.as_slices();
-        if let Some(t) = take.as_mut() {
-            for &x in a.iter().chain(b) {
-                if *proc_idx >= t.start + t.delay {
-                    if let Some((w, _)) = t.processed.as_mut() {
-                        if let Err(e) = write(w, t.format, x) {
-                            res = Err(e);
-                        }
-                        t.meter.push(x);
-                        take_samples.fetch_add(1, Ordering::Relaxed);
+        for x in a.iter().chain(b).flat_map(|&x| real_samples(x)) {
+            if let Some(t) = take.as_mut().filter(|t| *proc_idx >= t.start + t.delay) {
+                if let Some((w, _)) = t.processed.as_mut() {
+                    if let Err(e) = write(w, t.format, x) {
+                        res = Err(e);
                     }
+                    t.meter.push(x);
+                    take_samples.fetch_add(1, Ordering::Relaxed);
                 }
-                *proc_idx += 1;
             }
-        } else {
-            *proc_idx += (a.len() + b.len()) as u64;
+            *proc_idx += 1;
         }
         chunk.commit_all();
     }
@@ -763,6 +811,35 @@ mod tests {
         assert!(!rec.control().has_failed());
         rec.stop().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The disk stalls so long that sound is lost: the take keeps its length, and what comes
+    /// after the hole is at the right place.
+    #[test]
+    fn lost_samples_become_silence_of_the_same_length() {
+        let (tx, mut rx) = RingBuffer::<f32>::new(8);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut tap = Tap { tx, dropped: dropped.clone(), lost: 0 };
+        for i in 1..=20 {
+            tap.push(i as f32);
+        }
+        let mut got: Vec<f32> = Vec::new();
+        while let Ok(x) = rx.pop() {
+            got.extend(real_samples(x));
+        }
+        for x in [21.0, f32::NAN, 23.0] {
+            tap.push(x);
+        }
+        while let Ok(x) = rx.pop() {
+            got.extend(real_samples(x));
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 12);
+        let mut want: Vec<f32> = (1..=8).map(|i| i as f32).collect();
+        want.extend([0.0; 12]);
+        want.extend([21.0, 0.0, 23.0]);
+        assert_eq!(got, want);
+        assert_eq!(gap_len(gap_marker(GAP_MAX)), Some(GAP_MAX));
+        assert_eq!(gap_len(f32::INFINITY), None);
     }
 
     #[test]
