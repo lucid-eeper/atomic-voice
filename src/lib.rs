@@ -44,6 +44,7 @@ pub mod shot;
 pub mod chain;
 pub mod stages;
 pub mod takebook;
+pub mod voicecheck;
 pub mod spectrum;
 pub mod test_build;
 pub mod speech;
