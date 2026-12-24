@@ -77,6 +77,7 @@
         <ul class="nav-links">
           <li><a href="/#features">Features</a></li>
           <li><a href="/#setup">Setup</a></li>
+          <li class="nav-dl"><a href="/#download">Download</a></li>
           <li><a href="/changelog.html">Changelog</a></li>
           <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a></li>
         </ul>
@@ -99,10 +100,7 @@
             <li>Noise removal in 20 ms</li>
           </ul>
           <div class="actions">
-            <span class="status" role="status">
-              <span class="dot" aria-hidden="true"></span>
-              Public download paused while we wait for code signing
-            </span>
+            <a class="btn btn-primary" href="/download/AtomicVoiceWebSetup.exe" download>Download for Windows</a>
             <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
           </div>
           <div class="release" id="meta">Loading the latest release…</div>
@@ -120,9 +118,8 @@
       <div class="build-stage">
         <canvas class="build-canvas" aria-hidden="true"></canvas>
         <div class="wrap build-copy">
-          <p class="build-kicker">Inside the chain <span class="build-count">01 / 08</span></p>
           <h2 id="build-title">Watch your voice get cleaned up, one block at a time</h2>
-          <div class="build-ticks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <div class="build-progress" aria-hidden="true"><div class="build-ticks"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><span class="build-count">01 / 08</span></div>
           <ol class="build-steps">
             <li><strong>Your mic</strong> hears everything: your voice, the fan, the keyboard and the room.</li>
             <li><strong>Denoise</strong> takes out fans, traffic and room hum in 20 ms.</li>
@@ -255,6 +252,32 @@
             <li>In Discord, OBS, Zoom or your other app, choose <strong>CABLE Output</strong> as your microphone.</li>
           </ol>
         </div>
+      </div>
+    </section>
+
+    <section class="download" id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <h2 id="download-title">Download Atomic Voice</h2>
+        <p class="download-lede">Free for Windows 10 and 11, 64-bit. No account and no sign-in.</p>
+        <div class="dl-grid">
+          <article class="dl-card dl-main">
+            <p class="dl-tag">Recommended</p>
+            <h3>Web installer</h3>
+            <p>About 0.7 MB. It downloads the latest release from this site, checks its signature and fingerprint, and then starts the normal setup.</p>
+            <a class="btn btn-primary" href="/download/AtomicVoiceWebSetup.exe" download>Download the web installer</a>
+          </article>
+          <article class="dl-card">
+            <p class="dl-tag dl-tag-quiet">Offline</p>
+            <h3>Full installer</h3>
+            <p><span id="full-size">The whole app in one file</span>. Use it on a PC without internet, or if your network blocks the web installer.</p>
+            <details class="dl-sha" id="full-sha" hidden>
+              <summary>SHA-256 checksum</summary>
+              <p class="sha"></p>
+            </details>
+            <a class="btn btn-ghost" href="/download/AtomicVoiceSetup.exe" download>Download the full installer</a>
+          </article>
+        </div>
+        <p class="dl-foot">Until code signing is approved, Windows may say the app is from an unknown publisher. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. <a href="#code-signing">Read the code signing policy</a>.</p>
       </div>
     </section>
 

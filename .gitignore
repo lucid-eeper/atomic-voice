@@ -32,5 +32,6 @@ ASIOSDK/
 # Installer & Cloudflare build artifacts
 /dist/
 /cloud/public/chunks/
+/cloud/public/websetup/
 /cloud/node_modules/
 /cloud/.wrangler/

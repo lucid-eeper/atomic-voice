@@ -123,32 +123,37 @@
     });
   });
 
-  // Latest release line under the hero.
+  // Latest release line under the hero, and the full installer's size and checksum.
   const meta = document.getElementById('meta');
-  if (meta) {
+  const fullSize = document.getElementById('full-size');
+  const fullSha = document.getElementById('full-sha');
+  if (meta || fullSize) {
     getJson('/latest.json')
       .then((m) => {
-        meta.textContent = '';
-        const line = el('span');
-        line.appendChild(document.createTextNode('Latest release '));
-        line.appendChild(el('span', 'ver', 'v' + (m.version || '') + ' beta'));
-        if (m.size) {
-          line.appendChild(document.createTextNode(' · ' + (m.size / (1024 * 1024)).toFixed(1) + ' MB installer · '));
+        const mb = m.size ? (m.size / (1024 * 1024)).toFixed(1) + ' MB' : '';
+        if (meta) {
+          meta.textContent = '';
+          const line = el('span');
+          line.appendChild(document.createTextNode('Latest release '));
+          line.appendChild(el('span', 'ver', 'v' + (m.version || '') + ' beta'));
+          line.appendChild(document.createTextNode(' · '));
+          const link = el('a', null, "What's new");
+          link.href = '/changelog.html';
+          line.appendChild(link);
+          line.appendChild(document.createTextNode(' · '));
+          const off = el('a', null, 'Offline installer');
+          off.href = '#download';
+          line.appendChild(off);
+          meta.appendChild(line);
         }
-        const link = el('a', null, "What's new");
-        link.href = '/changelog.html';
-        line.appendChild(link);
-        meta.appendChild(line);
-
-        if (m.sha256) {
-          const d = el('details');
-          d.appendChild(el('summary', null, 'Installer checksum (SHA-256)'));
-          d.appendChild(el('p', 'sha', m.sha256));
-          meta.appendChild(d);
+        if (fullSize && mb) fullSize.textContent = mb + ', the whole app in one file';
+        if (fullSha && m.sha256) {
+          fullSha.querySelector('.sha').textContent = m.sha256;
+          fullSha.hidden = false;
         }
       })
       .catch(() => {
-        meta.textContent = 'Release info could not be loaded. Try again in a minute.';
+        if (meta) meta.textContent = 'Release info could not be loaded. Try again in a minute.';
       });
   }
 

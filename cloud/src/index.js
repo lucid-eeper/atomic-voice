@@ -63,7 +63,7 @@ export default {
     const isWorkersDev = url.hostname.endsWith(".workers.dev");
 
     // Block direct public access to raw internal chunks
-    if (url.pathname.startsWith("/chunks/")) {
+    if (url.pathname.startsWith("/chunks/") || url.pathname.startsWith("/websetup/")) {
       return new Response("Not Found", { status: 404, headers: securityHeaders("api") });
     }
 
@@ -144,6 +144,22 @@ export default {
       });
 
       return new Response(stream, { status: 200, headers });
+    }
+
+    if (url.pathname === "/download/AtomicVoiceWebSetup.exe") {
+      // The small web installer is one static file (under 1 MB), uploaded with each site deploy.
+      const res = await env.ASSETS.fetch(new Request(new URL("/websetup/AtomicVoiceWebSetup.exe", url.origin), { method: request.method }));
+      if (!res.ok) {
+        return new Response("Web installer not found", { status: 404, headers: securityHeaders("download") });
+      }
+      const headers = securityHeaders("download");
+      headers.set("Content-Type", "application/octet-stream");
+      headers.set("Content-Disposition", 'attachment; filename="AtomicVoiceWebSetup.exe"');
+      headers.set("Cache-Control", "public, max-age=300, s-maxage=3600");
+      headers.set("Access-Control-Allow-Origin", "*");
+      const len = res.headers.get("Content-Length");
+      if (len) headers.set("Content-Length", len);
+      return new Response(request.method === "HEAD" ? null : res.body, { status: 200, headers });
     }
 
     const res = await env.ASSETS.fetch(request);
