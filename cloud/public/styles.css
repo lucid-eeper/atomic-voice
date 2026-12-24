@@ -265,7 +265,7 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 
 .story-on .setup { padding: 0; height: 260vh; }
 .story-on .setup-stage { position: sticky; top: 65px; height: calc(100vh - 65px); display: grid; align-content: center; }
-.story-on .steps li { opacity: 0.22; transform: translateX(24px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease), border-color 0.6s; }
+.story-on .steps li { opacity: 0.22; transform: translateY(8px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease), border-color 0.6s; }
 .story-on .steps li.on { opacity: 1; transform: none; }
 .story-on .steps li.now { border-color: var(--line-strong); background: var(--raised); }
 
