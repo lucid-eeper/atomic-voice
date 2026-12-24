@@ -24,9 +24,6 @@ fn link(ui: &mut egui::Ui, pal: Palette, t: &str) -> bool {
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if r.has_focus() {
-        ui.painter().rect_stroke(r.rect.expand(3.0), 0.0, Stroke::new(1.0, pal.ink), egui::StrokeKind::Inside);
-    }
     r.clicked()
 }
 
@@ -114,7 +111,7 @@ pub(super) fn ink_switch(ui: &mut egui::Ui, pal: Palette, on: &mut bool) -> bool
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    paint_switch(ui.painter(), pal, snap_rect(r), 1.2, *on, resp.hovered() || resp.has_focus());
+    paint_switch(ui.painter(), pal, snap_rect(r), 1.2, *on, resp.hovered());
     let label = if *on { "On" } else { "Off" };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
     resp.on_hover_text(label).clicked()
@@ -266,9 +263,6 @@ impl VoiceApp {
                         p.rect_filled(item, 0.0, pal.ink);
                     } else if resp.hovered() {
                         p.rect_filled(item, 0.0, pal.raise2());
-                    }
-                    if resp.has_focus() {
-                        p.rect_stroke(item, 0.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
                     }
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

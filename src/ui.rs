@@ -323,6 +323,8 @@ pub struct VoiceApp {
     /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
     /// The + tab's list of closed workspaces.
     add_menu_open: bool,
+    /// Tab was used last, not the mouse.
+    key_focus: bool,
     /// Device choice of the last failed start, so changing anything retries.
     failed_choice: Option<(String, u32, String, String, InputMode)>,
     /// FlexASIO settings as last read from or written to FlexASIO.toml.
@@ -613,6 +615,7 @@ impl VoiceApp {
             minimize_once: std::env::args().any(|a| a == "--minimized"),
             window_restored: false,
             add_menu_open: false,
+            key_focus: false,
             failed_choice: None,
             flex_cfg: None,
             flex_msg: None,
@@ -2884,6 +2887,7 @@ impl VoiceApp {
         if self.add_menu_open {
             self.add_menu_ui(&ctx, pal);
         }
+        self.focus_ring_ui(&ctx, pal);
         if self.setup_step.is_some() {
             self.setup_guide_ui(&ctx, pal);
         } else if self.s.nv_profile_consent.is_none() && NsMode::from_u32(self.s.ns_mode).is_nvidia() {
