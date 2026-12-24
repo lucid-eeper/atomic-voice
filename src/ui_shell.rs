@@ -349,6 +349,7 @@ pub(super) enum Centre {
     Audio,
     Booth,
     Book,
+    Edit,
 }
 
 /// Labels beside the record button, short ones when there is little room.
@@ -363,7 +364,7 @@ const REC_W: f32 = 72.0;
 impl Centre {
     fn labels(self, ui: &egui::Ui, room: f32) -> CentreLabels {
         let sets: &[(&'static str, &'static str)] = match self {
-            Centre::Audio => &[("", "")],
+            Centre::Audio | Centre::Edit => &[("", "")],
             Centre::Book => &[("RETAKE SENTENCE", "PLAY SENTENCE"), ("RETAKE", "PLAY")],
             Centre::Booth => &[("START OVER", "PLAY TAKE"), ("START OVER", "PLAY")],
         };
@@ -677,6 +678,7 @@ impl VoiceApp {
         let labels = centre.labels(ui, room);
         let cw = match centre {
             Centre::Audio => bw + 12.0 + sw,
+            Centre::Edit => 174.0,
             _ => labels.width,
         };
         let cx = (bar.center().x - cw * 0.5).min(hear.left() - 20.0 - cw).max(left_min + dev_min + 20.0).round();
@@ -710,6 +712,11 @@ impl VoiceApp {
             self.open_menu(Menu::Mic, anchor);
         }
 
+        if centre == Centre::Edit {
+            let r = Rect::from_min_size(Pos2::new(cx, cy - 23.0), egui::vec2(cw, 46.0));
+            self.edit_play_ui(ui, pal, r);
+            return;
+        }
         if centre != Centre::Audio {
             self.centre_ui(ui, pal, Pos2::new(cx, cy), centre, labels);
             return;
@@ -741,6 +748,7 @@ impl VoiceApp {
         match self.page {
             AppPage::Booth => Centre::Booth,
             AppPage::Audiobook => Centre::Book,
+            AppPage::Edit => Centre::Edit,
             _ => Centre::Audio,
         }
     }
@@ -769,7 +777,7 @@ impl VoiceApp {
             self.record_press();
         }
         match centre {
-            Centre::Audio => {}
+            Centre::Audio | Centre::Edit => {}
             Centre::Book => {
                 let sid = self.reader_doc.tokens.get(self.reader_follower.cursor).map(|t| t.sentence_id);
                 if btn(ui, pal, "retake", left, None, l.left.0, 13.0, Look::Outline, sid.is_some())

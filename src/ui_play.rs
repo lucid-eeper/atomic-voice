@@ -11,6 +11,10 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("AV_TEST_PROFILE") {
         return Some(PathBuf::from(d));
     }
+    // Unit tests never touch the user's own files.
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("atomic-voice-tests-{}", std::process::id())));
+    }
     eframe::storage_dir("Atomic Voice")
 }
 

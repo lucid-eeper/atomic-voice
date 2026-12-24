@@ -17,7 +17,7 @@ const MIN_COL: f32 = 104.0;
 /// dB lines behind the wave.
 pub(super) const MARKS: [f32; 4] = [-6.0, -12.0, -24.0, -36.0];
 /// Square size of the Dots style.
-const CELL: f32 = 4.0;
+pub(super) const CELL: f32 = 4.0;
 
 /// Everything the CHAIN page remembers between frames and does not save.
 pub(super) struct ChainUi {
@@ -152,6 +152,12 @@ impl WaveInk {
 }
 
 impl WaveInk {
+    /// The sound around a selection.
+    pub fn rest(pal: Palette) -> Self {
+        let edge = alpha(pal.accent, 0.45);
+        WaveInk { v: [alpha(pal.accent, 0.28), edge, alpha(pal.accent, 0.75)], peak: alpha(pal.accent, 0.42), rms: pal.accent, cut: edge }
+    }
+
     /// Sound that is heard but not kept, on the recording pages.
     pub fn idle(pal: Palette) -> Self {
         WaveInk { peak: alpha(if pal.dark { pal.slate() } else { pal.border }, 0.5), ..WaveInk::new(pal, true) }
@@ -187,7 +193,8 @@ pub(super) fn wave_step(m: &mut egui::Mesh, x: f32, w: f32, mid: f32, half: f32,
 }
 
 /// The same time step in the Dots style: `x` is a cell column and `cx` its number.
-fn wave_dots(m: &mut egui::Mesh, x: f32, cx: i64, cell: f32, mid: f32, half: f32, s: &Slice, ink: &WaveInk) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wave_dots(m: &mut egui::Mesh, x: f32, cx: i64, cell: f32, mid: f32, half: f32, s: &Slice, ink: &WaveInk) {
     let h = wave_height(to_db(s.hi.max(-s.lo))) * half;
     let cut = wave_height(to_db(s.cut_hi.max(-s.cut_lo))) * half;
     let n = (h.max(cut).max(cell) / cell) as i64;

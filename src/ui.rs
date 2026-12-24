@@ -3351,11 +3351,7 @@ fn window_spot_visible(_pos: Pos2, _size: egui::Vec2, _ppp: f32) -> bool {
 
 /// Where the loaded script is stored (next to eframe's `app.ron`).
 fn book_cache_path() -> Option<PathBuf> {
-    // A test instance (AV_TEST_PROFILE) keeps its script in its own folder.
-    if let Some(d) = std::env::var_os("AV_TEST_PROFILE") {
-        return Some(PathBuf::from(d).join("reader_book.txt"));
-    }
-    eframe::storage_dir("Atomic Voice").map(|d| d.join("reader_book.txt"))
+    play::app_data_dir().map(|d| d.join("reader_book.txt"))
 }
 
 /// Persist the loaded script via temp file + rename so a crash never leaves half a book.
@@ -4222,7 +4218,7 @@ impl VoiceApp {
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
         // The new pages draw right up to the window's edges; the others keep a margin.
-        let margin = if matches!(self.page, AppPage::Chain | AppPage::Booth | AppPage::Audiobook) { Margin::ZERO } else { Margin::symmetric(14, 10) };
+        let margin = if matches!(self.page, AppPage::Chain | AppPage::Booth | AppPage::Audiobook | AppPage::Edit) { Margin::ZERO } else { Margin::symmetric(14, 10) };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(margin))
             .show(ui, |ui| match self.page {

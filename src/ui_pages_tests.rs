@@ -189,3 +189,73 @@ fn pages_draw_at_every_size_without_a_book_or_takes() {
         }
     }
 }
+
+/// Two seconds of a quiet tone, opened in the editor.
+fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    (0..96_000).for_each(|i| w.write_sample(((i as f32 * 0.03).sin() * 8_000.0) as i16).unwrap());
+    w.finalize().unwrap();
+    r.app.edit_open(path.clone());
+    wait_open(r);
+    path
+}
+
+fn wait_open(r: &mut Rig) {
+    for _ in 0..400 {
+        r.rest();
+        if r.app.ed.src.is_some() && !r.app.ed.opening() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the sound did not open: {:?}", r.app.ed.status);
+}
+
+#[test]
+fn editor_selects_moves_edges_changes_level_and_asks_before_dropping_edits() {
+    let mut r = rig(AppPage::Edit);
+    open_test_sound(&mut r, "one.wav");
+    let y = 450.0;
+    r.drag(Pos2::new(360.0, y), Pos2::new(720.0, y));
+    let (a, b) = r.app.ed.sel.unwrap();
+    assert!((a as i64 - 24_000).abs() < 200 && (b as i64 - 48_000).abs() < 200, "{a} {b}");
+    // The right edge moves, the left one stays.
+    r.drag(Pos2::new(721.0, y), Pos2::new(1080.0, y));
+    let (a2, b2) = r.app.ed.sel.unwrap();
+    assert!(a2 == a && (b2 as i64 - 72_000).abs() < 200, "{a2} {b2}");
+    // APPLY LEVEL waits for a level.
+    let whole = r.app.ed.tl.clone();
+    press(&mut r, "apply_level");
+    assert_eq!(r.app.ed.tl, whole);
+    r.app.ed.level = -6.0;
+    r.rest();
+    press(&mut r, "apply_level");
+    assert!(r.app.ed.tl != whole && r.app.ed.level == 0.0);
+    press(&mut r, "undo");
+    assert_eq!(r.app.ed.tl, whole);
+    let fit = r.app.ed.fpp;
+    press(&mut r, "zoom_in");
+    assert!(r.app.ed.fpp < fit);
+    press(&mut r, "zoom_fit");
+    assert_eq!(r.app.ed.fpp, fit);
+    press(&mut r, "delete");
+    assert_eq!(r.app.ed.tl.len(), 96_000 - (b2 - a2));
+
+    // Another file asks first: keeping, then dropping.
+    let two = r.app.ed.src.as_ref().unwrap().original.with_file_name("two.wav");
+    std::fs::copy(&r.app.ed.src.as_ref().unwrap().original, &two).unwrap();
+    r.app.edit_open(two.clone());
+    r.rest();
+    press(&mut r, "ask_keep");
+    assert!(r.app.ed.src.as_ref().unwrap().original != two && !r.app.ed.opening());
+    r.app.edit_open(two.clone());
+    r.rest();
+    press(&mut r, "ask_open");
+    wait_open(&mut r);
+    assert_eq!(r.app.ed.src.as_ref().unwrap().original, two);
+    assert_eq!(r.app.ed.tl.len(), 96_000);
+}

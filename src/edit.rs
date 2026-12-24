@@ -20,43 +20,54 @@ use std::sync::Arc;
 /// Frames per peak at each level: ~190, ~12 and ~0.7 peaks per second at 48 kHz.
 pub const PEAK_BLOCKS: [u64; 3] = [256, 4096, 65536];
 
-/// Min / max of the mono mix per block, at three resolutions, as i16 (−32767..32767).
+/// Min, max and RMS of the mono mix per block, at three resolutions, as i16 (−32767..32767).
 #[derive(Clone, Debug, Default)]
 pub struct Peaks {
-    pub levels: [Vec<[i16; 2]>; 3],
+    pub levels: [Vec<[i16; 3]>; 3],
 }
 
 fn to_i16(v: f32) -> i16 {
     (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
+const EMPTY_BLOCK: (f32, f32, u64, f64) = (f32::MAX, f32::MIN, 0, 0.0);
+
+fn pack(c: &(f32, f32, u64, f64)) -> [i16; 3] {
+    [to_i16(c.0), to_i16(c.1), to_i16((c.3 / c.2.max(1) as f64).sqrt() as f32)]
+}
+
 /// Builds peaks while frames stream past.
 #[derive(Default)]
 pub struct PeakBuilder {
     peaks: Peaks,
-    cur: [(f32, f32, u64); 3],
+    /// Min, max, frames and sum of squares of the block being filled.
+    cur: [(f32, f32, u64, f64); 3],
 }
 
 impl PeakBuilder {
     pub fn new() -> Self {
-        PeakBuilder { peaks: Peaks::default(), cur: [(f32::MAX, f32::MIN, 0); 3] }
+        PeakBuilder { peaks: Peaks::default(), cur: [EMPTY_BLOCK; 3] }
     }
 
     /// Interleaved frames with `ch` channels.
     pub fn push(&mut self, data: &[f32], ch: usize) {
         for f in data.chunks_exact(ch.max(1)) {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            let mut sum = 0.0;
             for &v in f {
                 lo = lo.min(v);
                 hi = hi.max(v);
+                sum += v;
             }
+            let sq = (sum as f64 / f.len() as f64).powi(2);
             for (lvl, c) in self.cur.iter_mut().enumerate() {
                 c.0 = c.0.min(lo);
                 c.1 = c.1.max(hi);
                 c.2 += 1;
+                c.3 += sq;
                 if c.2 == PEAK_BLOCKS[lvl] {
-                    self.peaks.levels[lvl].push([to_i16(c.0), to_i16(c.1)]);
-                    *c = (f32::MAX, f32::MIN, 0);
+                    self.peaks.levels[lvl].push(pack(c));
+                    *c = EMPTY_BLOCK;
                 }
             }
         }
@@ -65,7 +76,7 @@ impl PeakBuilder {
     pub fn finish(mut self) -> Peaks {
         for (lvl, c) in self.cur.iter().enumerate() {
             if c.2 > 0 {
-                self.peaks.levels[lvl].push([to_i16(c.0), to_i16(c.1)]);
+                self.peaks.levels[lvl].push(pack(c));
             }
         }
         self.peaks
@@ -73,20 +84,22 @@ impl PeakBuilder {
 }
 
 impl Peaks {
-    /// Min / max (as −1..1) of source frames `a..b`, using the coarsest level that still has
+    /// Min, max and RMS (as −1..1) of source frames `a..b`, using the coarsest level that still has
     /// at least one block per range. `None` when the range is finer than the finest level.
-    pub fn range(&self, a: u64, b: u64) -> Option<(f32, f32)> {
+    pub fn range(&self, a: u64, b: u64) -> Option<[f32; 3]> {
         let n = b.saturating_sub(a);
         let lvl = (0..3).rev().find(|&l| PEAK_BLOCKS[l] <= n.max(1))?;
         let bs = PEAK_BLOCKS[lvl];
         let v = &self.levels[lvl];
         let (i0, i1) = ((a / bs) as usize, b.div_ceil(bs) as usize);
-        let (mut lo, mut hi) = (i16::MAX, i16::MIN);
-        for p in v.get(i0.min(v.len())..i1.min(v.len()))? {
+        let (mut lo, mut hi, mut sq) = (i16::MAX, i16::MIN, 0.0f32);
+        let blocks = v.get(i0.min(v.len())..i1.min(v.len()))?;
+        for p in blocks {
             lo = lo.min(p[0]);
             hi = hi.max(p[1]);
+            sq += (p[2] as f32 / 32767.0).powi(2);
         }
-        (lo <= hi).then(|| (lo as f32 / 32767.0, hi as f32 / 32767.0))
+        (lo <= hi).then(|| [lo as f32 / 32767.0, hi as f32 / 32767.0, (sq / blocks.len() as f32).sqrt()])
     }
 }
 
@@ -569,11 +582,11 @@ impl Timeline {
         Ok(())
     }
 
-    /// Min / max of the mono mix over timeline frames `a..b` from the peaks (gain applied),
+    /// Min, max and RMS of the mono mix over timeline frames `a..b` from the peaks (gain applied),
     /// or `None` when zoomed in further than the finest peaks.
-    pub fn peak_range(&self, src: &Source, a: u64, b: u64) -> Option<(f32, f32)> {
+    pub fn peak_range(&self, src: &Source, a: u64, b: u64) -> Option<[f32; 3]> {
         let mut t = 0u64;
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        let (mut lo, mut hi, mut sq, mut n) = (f32::MAX, f32::MIN, 0.0f32, 0u64);
         for c in &self.clips {
             let (cs, ce) = (t, t + c.len);
             t = ce;
@@ -584,12 +597,14 @@ impl Timeline {
                 break;
             }
             let (x0, x1) = (a.max(cs) - cs, b.min(ce) - cs);
-            let (l, h) = src.peaks.range(c.start + x0, c.start + x1)?;
+            let [l, h, r] = src.peaks.range(c.start + x0, c.start + x1)?;
             let g = c.gain_at(x0).max(c.gain_at(x1));
             lo = lo.min(l * g);
             hi = hi.max(h * g);
+            sq += (r * g).powi(2) * (x1 - x0) as f32;
+            n += x1 - x0;
         }
-        (lo <= hi).then_some((lo, hi))
+        (lo <= hi).then(|| [lo, hi, (sq / n.max(1) as f32).sqrt()])
     }
 }
 
@@ -847,7 +862,8 @@ mod tests {
         let cache = d.join("cache");
         let src = open_in(&src_path, &cache, &|_| true).unwrap();
         assert_eq!((src.rate, src.channels, src.frames), (48000, 1, 48000));
-        let (lo, hi) = src.peaks.range(0, 48000).unwrap();
+        let [lo, hi, rms] = src.peaks.range(0, 48000).unwrap();
+        assert!(rms > 0.0 && rms <= hi.max(-lo), "{rms}");
         assert!(hi > 0.45 && lo < -0.45, "{lo} {hi}");
         let mut tl = Timeline::whole(src.frames);
         tl.delete(0, 24000);
