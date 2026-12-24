@@ -5,6 +5,7 @@
 - AUDIOBOOK: CHECK SCRIPT listens to a take and lists every word that was missed, added, read differently or said twice, and long pauses. Click a line to hear that place, or open it in EDIT. It runs on your PC with a speech model from Settings.
 - AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
 - The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
+- Hold to talk, in Settings > Mute: your mic stays muted and opens only while you hold your mute shortcut. It closes a moment after you let go, so your last word is not cut off.
 - A take keeps its exact length when the disk is slow for a moment: what could not be saved becomes silence, so your voice stays in time with video.
 - Switching noise removal no longer interrupts your voice. The new one loads in the background and fades in.
 - Noise removal "Fast" needs a little over half the processor time it did, and "Best" about a fifth less, with the same sound and delay.

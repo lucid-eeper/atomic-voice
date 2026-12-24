@@ -62,6 +62,17 @@ impl Drop for Recordings {
     }
 }
 
+/// Recordings left behind by a copy of the app that crashed.
+pub(super) fn delete_old_recordings(dir: &std::path::Path, older_than: Duration) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let ours = f.file_name().to_str().is_some_and(|n| n.starts_with("atomic-voice-check-") && n.ends_with(".wav"));
+        let old = || f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e >= older_than);
+        if ours && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
 const STOP: u32 = u32::MAX;
 
 impl Drop for ScriptCheck {
@@ -152,7 +163,7 @@ impl VoiceApp {
         }
     }
 
-    fn close_tool(&mut self) {
+    pub(super) fn close_tool(&mut self) {
         if let EngineState::Running { stats, .. } = &self.state {
             *stats.listen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -514,6 +525,13 @@ mod tests {
         assert!(files.iter().all(|f| !f.exists()));
         // Already gone: nothing to wait for.
         drop(Recordings(files));
+        let (left, other) = (dir.join("atomic-voice-check-1-after.wav"), dir.join("my-take.wav"));
+        [&left, &other].iter().for_each(|f| save_wav(f, &[0.1; 100]).unwrap());
+        delete_old_recordings(&dir, Duration::from_secs(3600));
+        assert!(left.exists(), "another copy may be using it");
+        delete_old_recordings(&dir, Duration::ZERO);
+        assert!(!left.exists() && other.exists());
+        std::fs::remove_file(&other).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 }

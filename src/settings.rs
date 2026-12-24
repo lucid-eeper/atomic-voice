@@ -264,6 +264,8 @@ pub struct Settings {
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
     pub mute_key_mods: u32,
     pub mute_key_vk: u32,
+    /// The mic is open only while the shortcut is held.
+    pub mute_key_hold: bool,
     /// Show the red MIC MUTED overlay while muted; where the user put it (screen px, None =
     /// top centre) and its size in percent.
     pub mute_overlay: bool,
@@ -440,6 +442,7 @@ impl Settings {
             speech_model: String::new(),
             mute_key_mods: 0,
             mute_key_vk: 0,
+            mute_key_hold: false,
             mute_overlay: true,
             mute_overlay_pos: None,
             mute_overlay_scale: 100,

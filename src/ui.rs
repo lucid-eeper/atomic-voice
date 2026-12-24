@@ -529,8 +529,14 @@ impl VoiceApp {
             app.restore_pdf_view();
         }
         app.apply_speech_engine();
+        if app.s.mute_key_hold && app.s.mute_key_vk != 0 {
+            // Closed while the key was held, or unmuted by hand last time.
+            app.s.muted = true;
+            app.params.muted.store(true, Ordering::Relaxed);
+        }
         app.apply_mute_key();
         opt_out_of_power_throttling();
+        std::thread::spawn(|| tools::delete_old_recordings(&std::env::temp_dir(), Duration::from_secs(3600)));
         crate::audio_watch::start();
         app.refresh_devices();
         app.apply_test_env();
@@ -802,6 +808,7 @@ impl VoiceApp {
             self.s.mute_overlay_icon,
             self.s.mute_overlay_flash,
             self.s.mute_talk_notice.unwrap_or(self.s.mute_overlay),
+            self.s.mute_key_hold,
         );
     }
 
@@ -2355,8 +2362,8 @@ impl VoiceApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                     }
                 }
-                crate::tray::TrayCmd::ToggleMute => {
-                    self.s.muted = self.params.muted.load(Ordering::Relaxed);
+                crate::tray::TrayCmd::Mute(muted) => {
+                    self.s.muted = muted;
                 }
                 crate::tray::TrayCmd::ToggleMonitor => {
                     self.s.monitor_on = self.params.monitor_on.load(Ordering::Relaxed);
@@ -2374,6 +2381,7 @@ impl VoiceApp {
                 }
                 crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
+                    self.close_tool();
                     self.stop();
                     if let Some(st) = frame.storage_mut() {
                         eframe::App::save(self, st);
@@ -2391,6 +2399,7 @@ impl VoiceApp {
             }
         }
         if let crate::updater::UpdateState::ReadyToRestart(installer_path) = self.updater.state() {
+            self.close_tool();
             self.stop();
             if !self.update_launched {
                 self.update_launched = true;

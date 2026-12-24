@@ -509,6 +509,7 @@ impl VoiceApp {
             if click.1 {
                 self.s.mute_key_mods = 0;
                 self.s.mute_key_vk = 0;
+                self.s.mute_key_hold = false;
                 self.capturing_mute_key = false;
                 self.apply_mute_key();
             }
@@ -520,6 +521,18 @@ impl VoiceApp {
             if !self.capturing_mute_key && mute_key_blocks_typing(self.s.mute_key_mods, self.s.mute_key_vk) {
                 para(ui, "While this is your mute shortcut, that key mutes instead of typing in other apps.", 13.0, pal.amber);
                 ui.add_space(18.0);
+            }
+            if self.s.mute_key_vk != 0 {
+                let mut changed = false;
+                settings_row(ui, pal, rw, "Hold to talk", "Your mic stays muted and opens only while you hold the shortcut.", |ui| {
+                    changed = ink_switch(ui, pal, &mut self.s.mute_key_hold);
+                });
+                if changed {
+                    if self.s.mute_key_hold {
+                        self.s.muted = true;
+                    }
+                    self.apply_mute_key();
+                }
             }
         });
         settings_group(ui, pal, w, |ui, rw| {

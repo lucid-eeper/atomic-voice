@@ -12,7 +12,9 @@ use std::thread::{self, JoinHandle};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCmd {
     Show,
-    ToggleMute,
+    /// The mic was muted or opened from outside the window. Says which, because the window
+    /// writes its own state every frame and could otherwise undo it.
+    Mute(bool),
     ToggleMonitor,
     CheckUpdates,
     Quit,
@@ -32,6 +34,8 @@ pub struct SystemTray {
 pub struct MuteKeyConfig {
     pub mods: AtomicU32,
     pub vk: AtomicU32,
+    /// Hold to talk: the mic is open only while the shortcut is held.
+    pub hold: AtomicBool,
     pub overlay: AtomicBool,
     /// Overlay top-left in screen pixels; `i32::MIN` = default (top centre of the main screen).
     pub overlay_x: AtomicI32,
@@ -62,6 +66,7 @@ impl Default for MuteKeyConfig {
         MuteKeyConfig {
             mods: AtomicU32::new(0),
             vk: AtomicU32::new(0),
+            hold: AtomicBool::new(false),
             overlay: AtomicBool::new(true),
             overlay_x: AtomicI32::new(i32::MIN),
             overlay_y: AtomicI32::new(i32::MIN),
@@ -111,8 +116,9 @@ impl SystemTray {
 
     /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool, talk_notice: bool) {
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool, talk_notice: bool, hold: bool) {
         let c = &self.mute_cfg;
+        c.hold.store(hold && vk != 0, Ordering::Relaxed);
         c.talk_notice.store(talk_notice, Ordering::Relaxed);
         c.overlay_icon.store(icon, Ordering::Relaxed);
         c.overlay_flash.store(flash, Ordering::Relaxed);
@@ -182,6 +188,9 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const HOTKEY_MUTE: i32 = 1;
 const MOD_NOREPEAT: u32 = 0x4000;
 const OVERLAY_TIMER: usize = 7;
+const HOLD_TIMER: usize = 8;
+/// How often a held key is looked at, ms.
+const HOLD_EVERY: u32 = 20;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -332,6 +341,7 @@ extern "system" {
     fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
     fn RegisterHotKey(h_wnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(h_wnd: isize, id: i32) -> i32;
+    fn KillTimer(h_wnd: isize, id: usize) -> i32;
     fn SetTimer(h_wnd: isize, id: usize, elapse: u32, func: *const c_void) -> usize;
     fn SetWindowPos(h_wnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(h_wnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
@@ -409,6 +419,42 @@ extern "system" {
 
 const GWLP_USERDATA: i32 = -21;
 
+/// Hold to talk while the mic is open: waits for the key to be let go.
+#[derive(Default)]
+struct Held {
+    open: bool,
+    up: u32,
+}
+
+impl Held {
+    /// The mic stays open this many looks after the key is let go (200 ms), so the end of the
+    /// last word is not cut off.
+    const TAIL: u32 = 200 / HOLD_EVERY;
+
+    fn press(&mut self) {
+        *self = Held { open: true, up: 0 };
+    }
+
+    /// `down` = the key is still held. True once, when the mic has to close.
+    fn look(&mut self, down: bool) -> bool {
+        self.up = if down { 0 } else { self.up + 1 };
+        self.open && self.up > Self::TAIL && {
+            self.open = false;
+            true
+        }
+    }
+}
+
+/// Is the shortcut's key or button down? A mouse button is kept from Windows by our hook, so
+/// only the hook knows about it.
+fn shortcut_down(vk: u32) -> bool {
+    if is_mouse_vk(vk) {
+        SWALLOWED_DOWN.load(Ordering::Relaxed)
+    } else {
+        unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+    }
+}
+
 struct TrayState {
     ctx: egui::Context,
     params: Arc<Params>,
@@ -417,6 +463,7 @@ struct TrayState {
     hicon: isize,
     mute_cfg: Arc<MuteKeyConfig>,
     overlay_hwnd: isize,
+    held: Held,
     /// Last applied (x, y, w, h, adjusting) while visible.
     overlay_shown: Option<(i32, i32, i32, i32, bool, bool)>,
     blink_ticks: u32,
@@ -1096,6 +1143,13 @@ fn restore_main_window(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+unsafe fn set_muted(st: &mut TrayState, muted: bool) {
+    st.params.muted.store(muted, Ordering::Relaxed);
+    let _ = st.cmd_tx.send(TrayCmd::Mute(muted));
+    st.ctx.request_repaint();
+    sync_overlay(st);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
     let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
@@ -1106,15 +1160,33 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     }
     if msg == WM_HOTKEY && wparam as i32 == HOTKEY_MUTE && !ptr.is_null() {
         let st = &mut *ptr;
-        let muted = st.params.muted.load(Ordering::Relaxed);
-        st.params.muted.store(!muted, Ordering::Relaxed);
-        let _ = st.cmd_tx.send(TrayCmd::ToggleMute);
-        st.ctx.request_repaint();
-        sync_overlay(st);
+        if st.mute_cfg.hold.load(Ordering::Relaxed) {
+            st.held.press();
+            SetTimer(hwnd, HOLD_TIMER, HOLD_EVERY, std::ptr::null());
+            set_muted(st, false);
+        } else {
+            let muted = st.params.muted.load(Ordering::Relaxed);
+            set_muted(st, !muted);
+        }
+        return 0;
+    }
+    if msg == WM_TIMER && wparam == HOLD_TIMER && !ptr.is_null() {
+        let st = &mut *ptr;
+        if st.held.look(shortcut_down(st.mute_cfg.vk.load(Ordering::Relaxed))) {
+            set_muted(st, true);
+        }
+        if !st.held.open {
+            KillTimer(hwnd, HOLD_TIMER);
+        }
         return 0;
     }
     if msg == WM_MUTE_KEY_CHANGED && !ptr.is_null() {
         let st = &mut *ptr;
+        if std::mem::take(&mut st.held).open {
+            // Changed while it was held: nobody would notice the key being let go.
+            KillTimer(hwnd, HOLD_TIMER);
+            set_muted(st, true);
+        }
         apply_mute_key(hwnd, &st.mute_cfg);
         sync_overlay(st);
         st.ctx.request_repaint();
@@ -1184,7 +1256,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                     }
                     ID_MUTE => {
                         st.params.muted.store(!muted, Ordering::Relaxed);
-                        let _ = st.cmd_tx.send(TrayCmd::ToggleMute);
+                        let _ = st.cmd_tx.send(TrayCmd::Mute(!muted));
                         st.ctx.request_repaint();
                     }
                     ID_HEAR => {
@@ -1305,6 +1377,7 @@ fn run_tray(
             hicon,
             overlay_hwnd: create_overlay(hinst, Arc::as_ptr(&mute_cfg)),
             mute_cfg,
+            held: Held::default(),
             overlay_shown: None,
             blink_ticks: 0,
         });
@@ -1418,6 +1491,61 @@ pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole way through a real tray window: `cargo test --lib hold_to_talk_live -- --ignored`.
+    /// Nothing is typed: the window gets the message Windows sends for the shortcut (F24).
+    #[test]
+    #[ignore]
+    fn hold_to_talk_live() {
+        let params = Arc::new(Params::default());
+        params.muted.store(true, Ordering::Relaxed);
+        let tray = SystemTray::start(egui::Context::default(), params.clone(), Default::default());
+        let wait = |ms| thread::sleep(std::time::Duration::from_millis(ms));
+        while tray.tray_hwnd.load(Ordering::Relaxed) == 0 {
+            wait(10);
+        }
+        let hwnd = tray.tray_hwnd.load(Ordering::Relaxed);
+        let mutes = || tray.poll().into_iter().filter_map(|c| if let TrayCmd::Mute(m) = c { Some(m) } else { None }).collect::<Vec<_>>();
+        let press = || unsafe {
+            PostMessageW(hwnd, WM_HOTKEY, HOTKEY_MUTE as usize, 0);
+        };
+        let set = |hold| tray.set_mute_key(0, 0x87, false, None, 100, false, false, false, false, hold);
+        set(true);
+        wait(200);
+        assert!(tray.mute_key_ok());
+        press();
+        wait(100);
+        assert!(!params.muted.load(Ordering::Relaxed), "open");
+        wait(500);
+        assert!(params.muted.load(Ordering::Relaxed), "closed again, the key is not down");
+        assert_eq!(mutes(), [false, true]);
+        // Switched off while open: closed at once, and a press toggles again.
+        press();
+        wait(60);
+        set(false);
+        wait(60);
+        assert_eq!(mutes(), [false, true]);
+        press();
+        wait(500);
+        assert_eq!(mutes(), [false]);
+        assert!(!params.muted.load(Ordering::Relaxed), "stays open");
+    }
+
+    #[test]
+    fn hold_to_talk_closes_shortly_after_the_key_is_let_go() {
+        let mut h = Held::default();
+        assert!((0..100).all(|_| !h.look(false)), "nothing to close before a press");
+        h.press();
+        assert!((0..500).all(|_| !h.look(true)), "open as long as it is held");
+        assert!((0..Held::TAIL).all(|_| !h.look(false)), "the last word is not cut off");
+        assert!(h.look(false));
+        assert!((0..100).all(|_| !h.look(false)), "closes once");
+        // Let go and pressed again within the tail: it stays open.
+        h.press();
+        assert!((0..Held::TAIL).all(|_| !h.look(false)));
+        h.press();
+        assert!((0..Held::TAIL).all(|_| !h.look(false)) && h.look(false));
+    }
 
     #[test]
     fn single_instance_mutex_blocks_duplicate_until_dropped() {
