@@ -674,72 +674,148 @@ fn read_mono(path: &Path) -> Result<(Vec<f32>, hound::WavSpec)> {
     Ok((all.into_iter().step_by(ch.max(1)).collect(), spec))
 }
 
-/// Make an ACX-ready copy: raise or lower to RMS -20 dB, keep peaks under -3.5 dB with a smooth
-/// look-ahead limiter, 24-bit. Returns the new file's analysis. The noise floor rises with the gain,
-/// so check it in the result.
-pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
-    let (mut x, _) = read_mono(input)?;
-    let before = {
-        let mut m = LoudnessMeter::new();
-        x.iter().for_each(|&s| m.push(s));
-        m.finish()
-    };
-    if before.rms_db < -100.0 {
-        return Err(anyhow!("the take is silent"));
+/// The first channel of a WAV file, in blocks.
+pub(crate) fn read_blocks(path: &Path, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
+    let mut r = hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    const N: usize = 16_384;
+    let mut buf = Vec::with_capacity(N);
+    macro_rules! blocks {
+        ($samples:expr, $conv:expr) => {
+            for s in $samples.step_by(ch) {
+                buf.push($conv(s?));
+                if buf.len() == N {
+                    sink(&buf)?;
+                    buf.clear();
+                }
+            }
+        };
     }
-    let ceiling = 10f32.powf(-3.5 / 20.0);
-    // Two passes: the limiter lowers RMS a little, so correct once more.
-    let mut gain_db = -20.0 - before.rms_db;
-    let mut out = Vec::new();
-    for _ in 0..2 {
-        let g = 10f32.powf(gain_db / 20.0);
-        out = limit(&x.iter().map(|s| s * g).collect::<Vec<_>>(), ceiling);
-        let mut m = LoudnessMeter::new();
-        out.iter().for_each(|&s| m.push(s));
-        let r = m.finish();
-        gain_db += -20.0 - r.rms_db;
+    match spec.sample_format {
+        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), |v: f32| v),
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
+            blocks!(r.samples::<i32>(), |v: i32| v as f32 * scale)
+        }
     }
-    x.clear();
-    let mut w = hound::WavWriter::create(output, RecFormat::Int24.spec())
-        .with_context(|| format!("creating {}", output.display()))?;
-    let mut m = LoudnessMeter::new();
-    for &s in &out {
-        write(&mut w, RecFormat::Int24, s)?;
-        m.push(s);
-    }
-    w.finalize()?;
-    Ok(m.finish())
+    if buf.is_empty() { Ok(()) } else { sink(&buf) }
 }
 
-/// Offline look-ahead peak limiter (5 ms attack ramp, 80 ms release). Output never exceeds `ceil`.
-fn limit(x: &[f32], ceil: f32) -> Vec<f32> {
-    let n = x.len();
-    let look = (SAMPLE_RATE as usize) * 5 / 1000;
-    // Gain each sample needs on its own.
-    let need: Vec<f32> = x.iter().map(|s| if s.abs() > ceil { ceil / s.abs() } else { 1.0 }).collect();
-    // Start ramping the gain down `look` samples before each peak, so the peak is reached
-    // without a sudden step (cost is proportional to the number of over-ceiling samples).
-    let mut g = need.clone();
-    for j in 0..n {
-        let t = need[j];
-        if t < 1.0 {
-            for k in 1..=look.min(j) {
-                let ramp = t + (1.0 - t) * (k as f32 / look as f32);
-                if ramp < g[j - k] {
-                    g[j - k] = ramp;
+/// Gain that brings a recording to the ACX loudness (RMS -20 dB) with peaks kept under a ceiling.
+pub(crate) struct Leveler {
+    gain: f32,
+    ceiling: f32,
+}
+
+/// Plays the whole recording into the function it is given.
+pub(crate) type Replay<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()>;
+
+impl Leveler {
+    /// Measure the recording (it is played twice).
+    pub(crate) fn plan(ceiling_db: f32, play: Replay) -> Result<Leveler> {
+        let ceiling = 10f32.powf(ceiling_db / 20.0);
+        let mut m = LoudnessMeter::new();
+        play(&mut |b| {
+            b.iter().for_each(|&s| m.push(s));
+            Ok(())
+        })?;
+        let before = m.finish();
+        if before.rms_db < -100.0 {
+            return Err(anyhow!("the take is silent"));
+        }
+        let lin = |db: f32| 10f32.powf(db / 20.0);
+        let gain_db = -20.0 - before.rms_db;
+        // The limiter lowers RMS a little, so correct once.
+        let mut lim = Leveler { gain: lin(gain_db), ceiling }.start();
+        let mut m = LoudnessMeter::new();
+        let mut out = Vec::new();
+        play(&mut |b| {
+            lim.push(b, &mut out);
+            out.drain(..).for_each(|s| m.push(s));
+            Ok(())
+        })?;
+        lim.finish(&mut out);
+        out.iter().for_each(|&s| m.push(s));
+        Ok(Leveler { gain: lin(gain_db - 20.0 - m.finish().rms_db), ceiling })
+    }
+
+    /// Begin the real pass.
+    pub(crate) fn start(&self) -> LevelPass {
+        LevelPass { gain: self.gain, ceil: self.ceiling, held: std::collections::VecDeque::new(), env: 1.0 }
+    }
+}
+
+/// Applies the gain, then a look-ahead peak limiter (5 ms attack ramp, 80 ms release). The
+/// output never exceeds the ceiling and has the same length as the input.
+pub(crate) struct LevelPass {
+    gain: f32,
+    ceil: f32,
+    /// Samples of the last 5 ms with the gain each may have at most.
+    held: std::collections::VecDeque<(f32, f32)>,
+    env: f32,
+}
+
+impl LevelPass {
+    const LOOK: usize = SAMPLE_RATE as usize * 5 / 1000;
+
+    pub(crate) fn push(&mut self, x: &[f32], out: &mut Vec<f32>) {
+        for &s in x {
+            let s = s * self.gain;
+            let t = if s.abs() > self.ceil { self.ceil / s.abs() } else { 1.0 };
+            if t < 1.0 {
+                // Start ramping down before the peak, so it is reached without a sudden step.
+                for (k, h) in self.held.iter_mut().rev().enumerate() {
+                    h.1 = h.1.min(t + (1.0 - t) * ((k + 1) as f32 / Self::LOOK as f32));
                 }
+            }
+            self.held.push_back((s, t));
+            if self.held.len() > Self::LOOK {
+                self.pass_one(out);
             }
         }
     }
-    // Forward pass: smooth release.
-    let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
-    let mut env = 1.0f32;
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        env = if g[i] < env { g[i] } else { g[i] + (env - g[i]) * rel };
-        out.push((x[i] * env).clamp(-ceil, ceil));
+
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) {
+        while !self.held.is_empty() {
+            self.pass_one(out);
+        }
     }
-    out
+
+    fn pass_one(&mut self, out: &mut Vec<f32>) {
+        if let Some((s, g)) = self.held.pop_front() {
+            let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
+            self.env = if g < self.env { g } else { g + (self.env - g) * rel };
+            out.push((s * self.env).clamp(-self.ceil, self.ceil));
+        }
+    }
+}
+
+/// Make an ACX-ready copy: raise or lower to RMS -20 dB, keep peaks under -3.5 dB with a smooth
+/// look-ahead limiter, 24-bit. Returns the new file's analysis. The noise floor rises with the gain,
+/// so check it in the result. Streams the file, so length does not matter.
+pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
+    let lev = Leveler::plan(-3.5, &mut |sink| read_blocks(input, sink))?;
+    let mut w = hound::WavWriter::create(output, RecFormat::Int24.spec())
+        .with_context(|| format!("creating {}", output.display()))?;
+    let mut m = LoudnessMeter::new();
+    let mut lim = lev.start();
+    let mut out = Vec::new();
+    let mut save = |out: &mut Vec<f32>| -> Result<()> {
+        for s in out.drain(..) {
+            write(&mut w, RecFormat::Int24, s)?;
+            m.push(s);
+        }
+        Ok(())
+    };
+    read_blocks(input, &mut |b| {
+        lim.push(b, &mut out);
+        save(&mut out)
+    })?;
+    lim.finish(&mut out);
+    save(&mut out)?;
+    w.finalize()?;
+    Ok(m.finish())
 }
 
 #[cfg(test)]
@@ -765,6 +841,54 @@ mod tests {
         assert!((l.lufs - -23.0).abs() < 0.2, "{}", l.lufs);
         assert!((l.rms_db - -23.01).abs() < 0.05, "{}", l.rms_db);
         assert!((l.peak_db - -20.0).abs() < 0.05);
+    }
+
+    /// The whole-file limiter this used to be, to compare with.
+    fn limit(x: &[f32], ceil: f32) -> Vec<f32> {
+        let n = x.len();
+        let look = (SAMPLE_RATE as usize) * 5 / 1000;
+        // Gain each sample needs on its own.
+        let need: Vec<f32> = x.iter().map(|s| if s.abs() > ceil { ceil / s.abs() } else { 1.0 }).collect();
+        // Start ramping the gain down `look` samples before each peak, so the peak is reached
+        // without a sudden step (cost is proportional to the number of over-ceiling samples).
+        let mut g = need.clone();
+        for j in 0..n {
+            let t = need[j];
+            if t < 1.0 {
+                for k in 1..=look.min(j) {
+                    let ramp = t + (1.0 - t) * (k as f32 / look as f32);
+                    if ramp < g[j - k] {
+                        g[j - k] = ramp;
+                    }
+                }
+            }
+        }
+        // Forward pass: smooth release.
+        let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
+        let mut env = 1.0f32;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            env = if g[i] < env { g[i] } else { g[i] + (env - g[i]) * rel };
+            out.push((x[i] * env).clamp(-ceil, ceil));
+        }
+        out
+    }
+
+    #[test]
+    fn streaming_limiter_equals_the_whole_file_one() {
+        let mut x = sine(180.0, -6.0, 2.0);
+        for (i, s) in x.iter_mut().enumerate() {
+            *s *= if (i / 3000) % 5 == 0 { 3.0 } else { 0.4 };
+        }
+        let want = limit(&x, 0.6);
+        let mut lim = LevelPass { gain: 1.0, ceil: 0.6, held: Default::default(), env: 1.0 };
+        let mut got = Vec::new();
+        x.chunks(777).for_each(|c| lim.push(c, &mut got));
+        lim.finish(&mut got);
+        assert_eq!(got.len(), want.len());
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!((a - b).abs() < 1e-6, "sample {i}: {a} {b}");
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod logo;
 pub mod measure;
 pub mod meters;
 pub mod models;
+pub mod mp3;
 pub mod ns;
 #[cfg(windows)]
 pub mod nvafx;

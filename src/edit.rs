@@ -603,6 +603,8 @@ pub enum ExportFormat {
     Wav,
     /// 24-bit FLAC.
     Flac,
+    /// MP3 with the levels, room tone and format ACX asks for (192 kbit/s, 44.1 kHz).
+    AcxMp3,
 }
 
 impl ExportFormat {
@@ -610,6 +612,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Wav => "wav",
             ExportFormat::Flac => "flac",
+            ExportFormat::AcxMp3 => "mp3",
         }
     }
 }
@@ -625,6 +628,10 @@ pub fn export(src: Arc<Source>, tl: Timeline, out: PathBuf, fmt: ExportFormat) -
 }
 
 pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+    if fmt == ExportFormat::AcxMp3 {
+        crate::mp3::export_acx(&TimelineSound { src, tl }, out, progress)?;
+        return Ok(());
+    }
     let total = tl.len();
     let ch = src.channels.max(1) as usize;
     let tmp = out.with_extension(format!("{}.part", fmt.ext()));
@@ -670,9 +677,36 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
             }
             std::fs::write(&tmp, &bytes)?;
         }
+        ExportFormat::AcxMp3 => unreachable!("done above"),
     }
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+/// The rendered timeline in mono, for the MP3 export.
+struct TimelineSound<'a> {
+    src: &'a Source,
+    tl: &'a Timeline,
+}
+
+impl crate::mp3::Sound for TimelineSound<'_> {
+    fn rate(&self) -> u32 {
+        self.src.rate
+    }
+    fn play(&self, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
+        let ch = self.src.channels.max(1) as usize;
+        let (mut buf, mut mono) = (Vec::new(), Vec::new());
+        let (mut pos, total) = (0u64, self.tl.len());
+        while pos < total {
+            let n = 65536.min(total - pos) as usize;
+            self.tl.render(self.src, pos, n, &mut buf)?;
+            mono.clear();
+            mono.extend(buf.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+            sink(&mono)?;
+            pos += n as u64;
+        }
+        Ok(())
+    }
 }
 
 /// Feeds the rendered timeline to the FLAC encoder block by block.
