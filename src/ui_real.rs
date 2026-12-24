@@ -226,6 +226,7 @@ impl VoiceApp {
             }
         }
         self.seed_demo_takes();
+        self.demo_take();
         if let Ok(z) = std::env::var("AV_PDF_ZOOM") {
             self.s.pdf_zoom = z.parse().unwrap_or(1.0);
         }
@@ -809,6 +810,8 @@ pub(super) struct Demo {
     /// Loudness of the current swing of the voice; real voices are never even.
     shake: f32,
     hiss: f32,
+    /// `AV_DEMO_REC=<seconds>`: pretend a take was started then.
+    rec_at: Option<u64>,
 }
 
 fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
@@ -847,7 +850,18 @@ impl Demo {
             click: 0.0,
             shake: 1.0,
             hiss: 0.0,
+            rec_at: std::env::var("AV_DEMO_REC").ok().and_then(|v| v.parse::<f32>().ok()).map(|s| (s * 48_000.0) as u64),
         }
+    }
+
+    /// Length of the pretend take so far.
+    pub fn rec_seconds(&self) -> Option<f32> {
+        self.rec_at.and_then(|at| self.n.checked_sub(at)).map(|n| n as f32 / 48_000.0)
+    }
+
+    /// Where the pretend take starts in the wave.
+    pub fn rec_row(&self) -> Option<u64> {
+        self.rec_at.map(|at| at / crate::stages::ROW_SAMPLES as u64)
     }
 
     fn random(&mut self) -> f32 {

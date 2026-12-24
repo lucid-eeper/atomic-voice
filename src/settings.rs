@@ -353,6 +353,8 @@ pub struct Settings {
     pub ab_wave_h: f32,
     /// Height of the Booth frequency analyser (drag the grip above it).
     pub booth_freq_h: f32,
+    /// BOOTH: the frequency analyser under the wave is shown.
+    pub booth_show_freq: bool,
     /// BOOTH lyrics pad: shown, and its text.
     pub booth_show_lyrics: bool,
     pub booth_lyrics: String,
@@ -484,7 +486,7 @@ impl Settings {
             reader_text: crate::reader::DEFAULT_SAMPLE_TEXT.to_string(),
             reader_word_idx: 0,
             reader_wpm: 155.0,
-            reader_font_size: 18.5,
+            reader_font_size: 22.0,
             reader_white_pages: false,
             reader_page_view: true,
             pdf_zoom: 1.0,
@@ -500,6 +502,7 @@ impl Settings {
             studio_split_ratio: 0.64,
             ab_wave_h: 120.0,
             booth_freq_h: 96.0,
+            booth_show_freq: false,
             booth_show_lyrics: false,
             booth_lyrics: String::new(),
             fx_on: r(&p.fx_on),
