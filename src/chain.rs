@@ -181,74 +181,68 @@ impl Settings {
     }
 }
 
-/// Where the boxes sit on screen: points per layout unit, zoom, and the top-left offset.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BoxFit {
-    pub ux: f32,
-    pub uy: f32,
-    pub z: f32,
-    pub off: (f32, f32),
-    /// Box height at zoom 1: 112 with room to spare, 82 in a low window.
-    pub h: f32,
+/// Size of a box on the canvas at 100%. RECORDING is lower: it has no waveform.
+pub const BOX_W: f32 = 204.0;
+pub const BOX_H: f32 = 126.0;
+pub const STUDIO_H: f32 = 72.0;
+/// Points per layout unit: 84 between tidied boxes sideways, 104 between the rows.
+pub const SPACE: (f32, f32) = (1340.0, 460.0);
+/// Distance of the grid lines; every fifth is stronger.
+pub const GRID: f32 = 24.0;
+pub const ZOOM: std::ops::RangeInclusive<f32> = 0.45..=1.85;
+
+pub fn box_h(kind: BlueprintKind) -> f32 {
+    if kind == BlueprintKind::Studio { STUDIO_H } else { BOX_H }
 }
 
-pub const BOX_W: f32 = 186.0;
-/// STUDIO REC is only a header: no sound passes through it.
-pub const STUDIO_H: f32 = 30.0;
-
-impl BoxFit {
-    pub fn pos(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.off.0 + x * self.ux * self.z, self.off.1 + y * self.uy * self.z)
-    }
-
-    pub fn height(&self, kind: BlueprintKind) -> f32 {
-        if kind == BlueprintKind::Studio { STUDIO_H } else { self.h }
-    }
-}
-
-/// Spreads the saved layout over a `w` x `h` area without changing it: the same rows and
-/// columns, as far apart as fits. Boxes only get smaller when spreading is not enough.
-pub fn fit_boxes(nodes: &[BlueprintNode], w: f32, h: f32) -> BoxFit {
-    let (mx, my) = (24.0, 14.0);
-    let min = |f: fn(&BlueprintNode) -> f32| nodes.iter().map(f).fold(f32::MAX, f32::min);
-    let max = |f: fn(&BlueprintNode) -> f32| nodes.iter().map(f).fold(f32::MIN, f32::max);
-    if nodes.is_empty() {
-        return BoxFit { ux: 1026.0, uy: 336.0, z: 1.0, off: (mx, my), h: 112.0 };
-    }
-    let (x0, x1, y0, y1) = (min(|n| n.x), max(|n| n.x), min(|n| n.y), max(|n| n.y));
-    let place = |z: f32, bh: f32| {
-        let mut f = BoxFit { ux: 0.0, uy: 0.0, z, off: (0.0, 0.0), h: bh };
-        // The lowest box decides how much height the rows can use.
-        let low = nodes.iter().filter(|n| n.y >= y1 - 0.01).map(|n| f.height(n.kind)).fold(0.0, f32::max);
-        f.ux = ((w - 2.0 * mx) / z - BOX_W).max(100.0) / (x1 - x0).max(0.215);
-        f.uy = (((h - 2.0 * my) / z - low).max(40.0) / (y1 - y0).max(0.1)).min(345.0);
-        let used = ((y1 - y0) * f.uy + low) * z;
-        f.off = (mx - x0 * f.ux * z, ((h - used) * 0.5).max(my) - y0 * f.uy * z);
-        f
-    };
-    // Boxes the user stacked on purpose stay stacked; only new overlaps count.
-    let hits = |f: &BoxFit| {
-        nodes.iter().enumerate().any(|(i, a)| {
-            nodes[i + 1..].iter().any(|b| {
-                let (dx, dy) = ((a.x - b.x).abs(), (a.y - b.y).abs());
-                if dx < 0.17 && dy < 0.25 {
-                    return false;
-                }
-                let top = if a.y < b.y { a } else { b };
-                dx * f.ux < BOX_W + 22.0 && dy * f.uy < f.height(top.kind) + 12.0
-            })
-        })
-    };
-    for step in 0..=11 {
-        let z = 1.0 - step as f32 * 0.05;
-        for bh in [112.0, 82.0] {
-            let f = place(z, bh);
-            if !hits(&f) {
-                return f;
+/// How far apart a saved layout is drawn. Older versions had smaller boxes (158 x 72 points at
+/// 1220 x 460 per unit), so what lay side by side there gets as much more room as it needs now.
+/// Boxes that covered each other already stay as they are.
+pub fn box_space(nodes: &[BlueprintNode]) -> (f32, f32) {
+    const GAP: f32 = 16.0;
+    let mut pairs = Vec::new();
+    for (i, a) in nodes.iter().enumerate() {
+        for b in &nodes[i + 1..] {
+            let (dx, dy) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+            if dx >= 0.125 || dy >= 0.15 {
+                pairs.push((dx, dy, box_h(if a.y < b.y { a.kind } else { b.kind }) + GAP));
             }
         }
     }
-    place(0.45, 82.0)
+    let mut best = (f32::MAX, SPACE);
+    for c in 0..=35 {
+        for r in 0..=55 {
+            let (mx, my) = (1.0 + c as f32 * 0.01, 1.0 + r as f32 * 0.02);
+            let (ux, uy) = (SPACE.0 * mx, SPACE.1 * my);
+            if mx * my < best.0 && pairs.iter().all(|&(dx, dy, h)| dx * ux >= BOX_W + GAP || dy * uy >= h) {
+                best = (mx * my, (ux, uy));
+            }
+        }
+    }
+    best.1
+}
+
+/// Zoom and offset that show every box in the middle of a `w` x `h` canvas, never larger than
+/// 100%, clear of the buttons at the top and the hint at the bottom.
+pub fn fit_view(nodes: &[BlueprintNode], space: (f32, f32), w: f32, h: f32) -> (f32, (f32, f32)) {
+    let (side, top, bottom) = (28.0, 64.0, 40.0);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for n in nodes {
+        let (x, y) = (n.x * space.0, n.y * space.1);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + BOX_W), y1.max(y + box_h(n.kind)));
+    }
+    if nodes.is_empty() {
+        return (1.0, (side, top));
+    }
+    let (fw, fh) = ((w - 2.0 * side).max(50.0), (h - top - bottom).max(50.0));
+    let z = (fw / (x1 - x0)).min(fh / (y1 - y0)).clamp(0.2, 1.0);
+    (z, (side + (fw - (x1 - x0) * z) * 0.5 - x0 * z, top + (fh - (y1 - y0) * z) * 0.5 - y0 * z))
+}
+
+/// The nearest place on the grid.
+pub fn snap_to_grid(at: (f32, f32), space: (f32, f32)) -> (f32, f32) {
+    let on = |v: f32, u: f32| (v * u / GRID).round() * GRID / u;
+    (on(at.0, space.0), on(at.1, space.1))
 }
 
 #[cfg(test)]
@@ -330,33 +324,59 @@ mod tests {
         assert!(Settings::default().is_tidy());
     }
 
+    fn rects(nodes: &[BlueprintNode], space: (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+        nodes.iter().map(|n| (n.x * space.0, n.y * space.1, n.x * space.0 + BOX_W, n.y * space.1 + box_h(n.kind))).collect()
+    }
+
+    fn touch(r: &[(f32, f32, f32, f32)]) -> bool {
+        r.iter().enumerate().any(|(i, a)| r[i + 1..].iter().any(|b| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3))
+    }
+
     #[test]
-    fn boxes_fit_every_window_without_touching() {
+    fn the_view_shows_every_box_in_every_window() {
         let mut long = Settings::default();
         for k in [BlueprintKind::Leveler, BlueprintKind::Warmth, BlueprintKind::Space, BlueprintKind::Tune] {
             long.insert_effect(k);
         }
         for s in [Settings::default(), long] {
-            for (w, h) in [(1440.0, 370.0), (1080.0, 204.0), (1080.0, 190.0), (1920.0, 560.0), (880.0, 160.0)] {
-                let f = fit_boxes(&s.graph_nodes, w, h);
-                let r: Vec<_> = s
-                    .graph_nodes
-                    .iter()
-                    .map(|n| {
-                        let (x, y) = f.pos(n.x, n.y);
-                        (x, y, x + BOX_W * f.z, y + f.height(n.kind) * f.z)
-                    })
-                    .collect();
-                for (i, a) in r.iter().enumerate() {
-                    assert!(a.0 >= 10.0 && a.2 <= w - 10.0 && a.1 >= 4.0 && a.3 <= h - 4.0, "{w}x{h} {:?} {a:?} {f:?}", s.graph_nodes[i].kind);
-                    for b in &r[i + 1..] {
-                        assert!(a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1, "{w}x{h} {a:?} {b:?} {f:?}");
-                    }
+            assert_eq!(box_space(&s.graph_nodes), SPACE);
+            let r = rects(&s.graph_nodes, SPACE);
+            assert!(!touch(&r));
+            for (w, h) in [(1068.0, 712.0), (1440.0, 712.0), (764.0, 472.0), (404.0, 300.0), (1920.0, 900.0)] {
+                let (z, off) = fit_view(&s.graph_nodes, SPACE, w, h);
+                assert!(z <= 1.0);
+                for b in &r {
+                    let (l, t, rr, bb) = (off.0 + b.0 * z, off.1 + b.1 * z, off.0 + b.2 * z, off.1 + b.3 * z);
+                    assert!(l >= 27.0 && rr <= w - 27.0 && t >= 63.0 && bb <= h - 39.0, "{w}x{h} {b:?}");
                 }
             }
         }
-        // At the size of the approved picture the boxes are full size.
-        let f = fit_boxes(&Settings::default().graph_nodes, 1440.0, 370.0);
-        assert_eq!((f.z, f.h), (1.0, 112.0));
+        assert_eq!(fit_view(&Settings::default().graph_nodes, SPACE, 1440.0, 712.0).0, 1.0);
+    }
+
+    /// Boxes placed as tight as the older, smaller ones allowed.
+    #[test]
+    fn a_tight_layout_from_an_older_version_gets_room() {
+        let mut s = Settings::default();
+        for (i, n) in s.graph_nodes.iter_mut().enumerate() {
+            (n.x, n.y) = ((i % 4) as f32 * 0.131, (i / 4) as f32 * 0.16);
+        }
+        assert!(touch(&rects(&s.graph_nodes, SPACE)), "would overlap without more room");
+        assert!(!touch(&rects(&s.graph_nodes, box_space(&s.graph_nodes))));
+        // One box laid over another on purpose does not push the rest apart.
+        let mut s = Settings::default();
+        s.graph_nodes.push(BlueprintNode { id: 60, kind: BlueprintKind::Warmth, x: s.graph_nodes[1].x + 0.03, y: s.graph_nodes[1].y + 0.04 });
+        assert_eq!(box_space(&s.graph_nodes), SPACE);
+    }
+
+    #[test]
+    fn snapping_lands_on_the_grid_lines() {
+        for space in [SPACE, (1500.0, 700.0)] {
+            let (x, y) = snap_to_grid((0.313, 0.771), space);
+            for v in [x * space.0 / GRID, y * space.1 / GRID] {
+                assert!((v - v.round()).abs() < 1e-3);
+            }
+            assert!((x - 0.313).abs() * space.0 <= 12.01 && (y - 0.771).abs() * space.1 <= 12.01);
+        }
     }
 }

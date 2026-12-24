@@ -342,6 +342,11 @@ pub struct Settings {
     pub chain_view: ChainView,
     /// Height of the effect editor on the CHAIN page; 0 = follow the window.
     pub chain_editor_h: f32,
+    /// Boxes view: the controls of the selected box are shown beside the canvas.
+    pub chain_details: bool,
+    pub chain_grid: bool,
+    /// Boxes view: points per layout unit; 0 = work it out from the layout (`chain::box_space`).
+    pub chain_space: (f32, f32),
     pub patch_presets_w: f32,
     pub studio_split_ratio: f32,
     /// Height of the Audiobook waveform (drag the grip under it).
@@ -488,6 +493,9 @@ impl Settings {
             voice_pictures: VoicePictures::default(),
             chain_view: ChainView::default(),
             chain_editor_h: 0.0,
+            chain_details: true,
+            chain_grid: true,
+            chain_space: (0.0, 0.0),
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
             ab_wave_h: 120.0,
@@ -949,6 +957,9 @@ mod tests {
         d.voice_pictures = VoicePictures::Dots;
         d.chain_view = ChainView::Boxes;
         d.chain_editor_h = 300.0;
+        d.chain_details = false;
+        d.chain_grid = false;
+        d.chain_space = (1340.0, 500.0);
         d.muted = true;
         d.patch_inspector_h = 311.0;
         eframe::set_value(&mut st, "k", &d);
@@ -958,11 +969,12 @@ mod tests {
         assert!(old.muted && old.patch_inspector_h == 311.0);
 
         let saved = st.get_string("k").unwrap();
-        let before = saved.replacen("voice_pictures:Dots,", "", 1).replacen("chain_view:Boxes,", "", 1).replacen("chain_editor_h:300.0,", "", 1);
+        let before = saved.replacen("voice_pictures:Dots,", "", 1).replacen("chain_view:Boxes,", "", 1).replacen("chain_editor_h:300.0,", "", 1).replacen("chain_details:false,", "", 1).replacen("chain_grid:false,", "", 1).replacen("chain_space:(1340.0,500.0),", "", 1);
         assert!(!before.contains("voice_pictures") && !before.contains("chain_"), "{before}");
         st.set_string("k", before);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert_eq!((back.voice_pictures, back.chain_view, back.chain_editor_h), (VoicePictures::Studio, ChainView::Voice, 0.0));
+        assert!(back.chain_details && back.chain_grid && back.chain_space == (0.0, 0.0));
         assert!(back.muted);
     }
 

@@ -142,12 +142,58 @@ fn knob(ui: &mut egui::Ui, rk: &mut Rack, pal: Palette, label: &str, v: &mut f32
     slider(ui, pal, label, r, label, v, range, def, on, fmt);
 }
 
+/// Joined mode buttons in the next free place, one line for a `row` that may run over by that
+/// much. The narrow panel has them four to a line, all the same width.
+#[allow(clippy::too_many_arguments)]
+fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &str, row: Option<f32>, value: T, items: &[(T, &str)], on: bool) -> Option<T> {
+    const H: f32 = 32.0;
+    if !side {
+        if let Some(over) = row {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), H), egui::Sense::hover());
+            return segments(ui, pal, id, r.min, r.width() + over, H, value, items, on).0;
+        }
+        // Measured first, so what follows starts below the last line.
+        let (pick, used) = segments(ui, pal, id, ui.cursor().min, ui.available_width(), H, value, items, on);
+        ui.allocate_rect(used, egui::Sense::hover());
+        return pick;
+    }
+    let per = items.len().clamp(1, 4);
+    let lines = items.len().div_ceil(per);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lines as f32 * (H - 2.0) + 2.0), egui::Sense::hover());
+    let step = (area.width() - 2.0) / per as f32;
+    let (mut pick, mut lit) = (None, None);
+    let fade = if on { 1.0 } else { 0.5 };
+    for (i, (v, label)) in items.iter().enumerate() {
+        let at = area.min + egui::vec2((i % per) as f32 * step, (i / per) as f32 * (H - 2.0));
+        let r = snap_rect(Rect::from_min_size(at, egui::vec2(step + 2.0, H)));
+        let resp = ui.interact(r, ui.scope_id().with(("mode", id, i)), if on { egui::Sense::click() } else { egui::Sense::hover() });
+        let cur = *v == value;
+        let hot = on && resp.hovered() && !cur;
+        let p = ui.painter();
+        p.rect_filled(r, 0.0, if cur { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
+        p.rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.border, fade)), egui::StrokeKind::Inside);
+        let fs = fit_font_size(measure_mono_text_w(ui, label, 12.5), r.width() - 10.0, 12.5, 8.5);
+        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(fs), if cur { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
+        if cur {
+            lit = Some(r);
+        }
+        if resp.clicked() && !cur {
+            pick = Some(*v);
+        }
+    }
+    if let Some(r) = lit {
+        ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.accent, fade)), egui::StrokeKind::Inside);
+    }
+    pick
+}
+
 fn note(ui: &mut egui::Ui, text: &str, col: Color32) {
     ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0).color(col)).wrap());
 }
 
 impl VoiceApp {
     pub(super) fn editor_ui(&mut self, ui: &mut egui::Ui, pal: Palette, area: Rect, path: &[u32]) {
+        self.ch.side = false;
         let id = self.selected_node_id;
         let Some(kind) = self.kind_of(id) else { return };
         let pad_y = if area.height() < 260.0 { 14.0 } else if area.height() < 280.0 { 16.0 } else { 20.0 };
@@ -159,33 +205,7 @@ impl VoiceApp {
         // Title row
         let p = ui.painter().clone();
         let head = Rect::from_min_size(left.min, egui::vec2(left.width(), 30.0));
-        let mut x = head.right();
-        let fixed = matches!(kind, BlueprintKind::Input | BlueprintKind::Output);
-        if !fixed {
-            let w = btn_w(ui, "REMOVE", 13.0, false) - 8.0;
-            x -= w;
-            if btn(ui, pal, "remove", Rect::from_min_size(Pos2::new(x, head.top()), egui::vec2(w, 30.0)), None, "REMOVE", 13.0, Look::Quiet, true)
-                .on_hover_text("Take this effect out of the chain. Undo brings it back")
-                .clicked()
-            {
-                let next = path.iter().position(|&n| n == id).and_then(|i| path.get(i + 1)).copied();
-                self.delete_node(id, true);
-                if let Some(next) = next {
-                    self.select_box(next);
-                }
-                return;
-            }
-            if kind != BlueprintKind::Studio {
-                for (dir, ic, bid, tip) in [(1, Ic::Right, "later", "Move later in the chain"), (-1, Ic::Left, "earlier", "Move earlier in the chain")] {
-                    x -= 32.0;
-                    let r = Rect::from_min_size(Pos2::new(x, head.top()), egui::vec2(30.0, 30.0));
-                    if icon_btn(ui, pal, bid, r, ic, 18.0, false, self.s.can_move_effect(id, dir)).on_hover_text(tip).clicked() {
-                        self.move_box(id, dir);
-                        return;
-                    }
-                }
-            }
-        }
+        let Some(x) = self.head_buttons(ui, pal, head, id, kind, path) else { return };
         let (name, what) = stage_words(kind);
         let t = p.text(Pos2::new(head.left(), head.center().y), egui::Align2::LEFT_CENTER, name, mono(17.0), pal.ink);
         let room = x - t.right() - 24.0;
@@ -206,12 +226,96 @@ impl VoiceApp {
         });
     }
 
+    /// REMOVE and the arrows at the right end of the title row. Returns where they start, or
+    /// nothing when one was used and the box may be gone.
+    fn head_buttons(&mut self, ui: &egui::Ui, pal: Palette, head: Rect, id: u32, kind: BlueprintKind, path: &[u32]) -> Option<f32> {
+        let mut x = head.right();
+        let fixed = matches!(kind, BlueprintKind::Input | BlueprintKind::Output);
+        if !fixed {
+            let w = btn_w(ui, "REMOVE", 13.0, false) - 8.0;
+            x -= w;
+            if btn(ui, pal, "remove", Rect::from_min_size(Pos2::new(x, head.top()), egui::vec2(w, 30.0)), None, "REMOVE", 13.0, Look::Quiet, true)
+                .on_hover_text("Take this effect out of the chain. Undo brings it back")
+                .clicked()
+            {
+                let next = path.iter().position(|&n| n == id).and_then(|i| path.get(i + 1)).copied();
+                self.delete_node(id, true);
+                if let Some(next) = next {
+                    self.select_box(next);
+                }
+                return None;
+            }
+            if kind != BlueprintKind::Studio {
+                for (dir, ic, bid, tip) in [(1, Ic::Right, "later", "Move later in the chain"), (-1, Ic::Left, "earlier", "Move earlier in the chain")] {
+                    x -= 32.0;
+                    let r = Rect::from_min_size(Pos2::new(x, head.top()), egui::vec2(30.0, 30.0));
+                    if icon_btn(ui, pal, bid, r, ic, 18.0, false, self.s.can_move_effect(id, dir)).on_hover_text(tip).clicked() {
+                        self.move_box(id, dir);
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(x)
+    }
+
+    /// The same editor as a narrow panel beside the boxes.
+    pub(super) fn details_ui(&mut self, ui: &mut egui::Ui, pal: Palette, panel: Rect, path: &[u32]) {
+        self.ch.side = true;
+        let id = self.selected_node_id;
+        let Some(kind) = self.kind_of(id) else { return };
+        let short = ui.ctx().content_rect().height() <= 720.0;
+        let pad = if short { 14.0 } else { 20.0 };
+        let inner = Rect::from_min_max(panel.min + egui::vec2(22.0, pad), panel.max - egui::vec2(20.0, 0.0));
+        let head = Rect::from_min_size(inner.min, egui::vec2(inner.width(), 30.0));
+        let Some(x) = self.head_buttons(ui, pal, head, id, kind, path) else { return };
+        let p = ui.painter().clone();
+        let (name, what) = stage_words(kind);
+        let fs = fit_font_size(measure_mono_text_w(ui, name, 17.0), x - head.left() - 8.0, 17.0, 11.0);
+        p.text(head.left_center(), egui::Align2::LEFT_CENTER, name, mono(fs), pal.ink);
+        let mut y = head.bottom() + 6.0;
+        if !short {
+            let g = p.layout(what.into(), mono(12.0), pal.dim(), inner.width());
+            let h = g.size().y;
+            p.galley(Pos2::new(inner.left(), y), g, pal.dim());
+            y += h + 10.0;
+        }
+        let graph_h = if short { 150.0 } else { 230.0 };
+        // In a very low window the graph scrolls away with the settings.
+        let low = inner.bottom() - y < graph_h + 130.0;
+        if !low {
+            self.stage_graph_ui(ui, pal, snap_rect(Rect::from_min_size(Pos2::new(inner.left(), y), egui::vec2(inner.width(), graph_h))), kind, path);
+            y += graph_h + 14.0;
+        }
+        let rest = Rect::from_min_max(Pos2::new(inner.left(), y), inner.max);
+        ui.scope_builder(egui::UiBuilder::new().id_salt(("details", id)).max_rect(rest), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                if low {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), graph_h), egui::Sense::hover());
+                    self.stage_graph_ui(ui, pal, snap_rect(r), kind, path);
+                }
+                self.stage_controls_ui(ui, pal, kind);
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("details_size"), ui.min_rect().size()));
+                ui.add_space(12.0);
+            });
+        });
+    }
+
     fn stage_graph_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, kind: BlueprintKind, path: &[u32]) {
         let g = r.shrink(2.0);
         ui.painter().rect_filled(r, 0.0, pal.recessed);
         let pos = path.iter().position(|&n| n == self.selected_node_id);
         if pos.is_none() && !matches!(kind, BlueprintKind::Studio | BlueprintKind::Input) {
-            ui.painter().text(g.center(), egui::Align2::CENTER_CENTER, "No sound passes through this box. Wire it up in Boxes.", mono(13.0), pal.dim());
+            if self.ch.side {
+                let p = ui.painter_at(g);
+                for (dy, t) in [(-10.0, "No sound passes through here."), (10.0, "Wire up its IN and OUT.")] {
+                    p.text(g.center() + egui::vec2(0.0, dy), egui::Align2::CENTER_CENTER, t, mono(12.0), pal.dim());
+                }
+            } else {
+                ui.painter().text(g.center(), egui::Align2::CENTER_CENTER, "No sound passes through this box. Wire it up in Boxes.", mono(13.0), pal.dim());
+            }
         } else if g.width() > 80.0 && g.height() > 40.0 {
             match kind {
                 BlueprintKind::Denoise | BlueprintKind::Eq | BlueprintKind::DynEq | BlueprintKind::Hpf => self.analyser_ui(ui, pal, g, kind),
@@ -597,8 +701,9 @@ impl VoiceApp {
         let square = matches!(
             kind,
             BlueprintKind::Gate | BlueprintKind::Comp | BlueprintKind::Limiter | BlueprintKind::Leveler | BlueprintKind::DeEss | BlueprintKind::Warmth | BlueprintKind::Space
-        ) && g.width() > h + 180.0;
-        let q = Rect::from_min_size(g.min, egui::vec2(if square { h } else { 0.0 }, h));
+        ) && (self.ch.side || g.width() > h + 180.0);
+        let qw = if !square { 0.0 } else if self.ch.side { (g.width() * 0.38).round() } else { h };
+        let q = Rect::from_min_size(g.min, egui::vec2(qw, h));
         let x0 = if square { q.right() + 14.0 } else { g.left() };
         let x1 = g.right() - 40.0;
         let y_of = |db: f32| g.top() + (1.0 - meter_pos(db)) * h;
@@ -665,6 +770,7 @@ impl VoiceApp {
                     let what = match kind {
                         BlueprintKind::Plosive => "Low end",
                         BlueprintKind::Breath => "Breath",
+                        _ if self.ch.side => "Gain",
                         _ => "Gain change",
                     };
                     format!("{what} {}", if gain.abs() < 0.05 { "0.0 dB".into() } else { db1(gain) })
@@ -753,7 +859,8 @@ impl VoiceApp {
     fn stage_controls_ui(&mut self, ui: &mut egui::Ui, pal: Palette, kind: BlueprintKind) {
         let on = self.stage_on(kind);
         let mut one = Rack { two: false, half: None };
-        let mut two = Rack { two: true, half: None };
+        let side = self.ch.side;
+        let mut two = Rack { two: !side, half: None };
         match kind {
             BlueprintKind::Input => self.mic_controls(ui, pal),
             BlueprintKind::Output => self.output_controls(ui, pal),
@@ -819,8 +926,7 @@ impl VoiceApp {
                 slider(ui, pal, "harsh_cut", r, "MAX CUT", &mut f.deq_hi_cut_db, 0.0..=18.0, 6.0, on, plain);
             }
             BlueprintKind::Warmth => {
-                let r = one.full(ui, 32.0);
-                if let (Some(t), _) = segments(ui, pal, "tone", r.min, r.width(), 32.0, self.s.fx2.warm_tone.min(1), &[(0, "Tube"), (1, "Tape")], on) {
+                if let Some(t) = modes(ui, pal, side, "tone", Some(0.0), self.s.fx2.warm_tone.min(1), &[(0, "Tube"), (1, "Tape")], on) {
                     self.s.fx2.warm_tone = t;
                 }
                 knob(ui, &mut one, pal, "DRIVE", &mut self.s.fx2.warm_drive, 0.0..=1.0, 0.35, on, pct);
@@ -838,13 +944,11 @@ impl VoiceApp {
                 knob(ui, &mut two, pal, "REPEATS", &mut f.sp_echo_fb, 0.0..=0.9, 0.35, on, pct);
             }
             BlueprintKind::Tune => {
-                let r = one.full(ui, 32.0);
-                if let (Some(v), _) = segments(ui, pal, "scale", r.min, r.width(), 32.0, self.s.fx2.pt_scale.min(2), &[(0, "Chromatic"), (1, "Major"), (2, "Minor")], on) {
+                if let Some(v) = modes(ui, pal, side, "scale", Some(0.0), self.s.fx2.pt_scale.min(2), &[(0, "Chromatic"), (1, "Major"), (2, "Minor")], on) {
                     self.s.fx2.pt_scale = v;
                 }
                 let keys: Vec<(u32, &str)> = fxui::NOTE_NAMES.iter().enumerate().map(|(i, n)| (i as u32, *n)).collect();
-                let r = one.full(ui, 32.0);
-                if let (Some(v), _) = segments(ui, pal, "key", r.min, r.width() + 8.0, 32.0, self.s.fx2.pt_key, &keys, on && self.s.fx2.pt_scale != 0) {
+                if let Some(v) = modes(ui, pal, side, "key", Some(8.0), self.s.fx2.pt_key, &keys, on && self.s.fx2.pt_scale != 0) {
                     self.s.fx2.pt_key = v;
                 }
                 knob(ui, &mut one, pal, "RETUNE SPEED", &mut self.s.fx2.pt_speed_ms, 0.0..=300.0, 40.0, on, ms);
@@ -853,11 +957,7 @@ impl VoiceApp {
             BlueprintKind::VoiceFx => {
                 let cur = if self.s.fx_on { VoicePreset::from_u32(self.s.fx_preset) } else { VoicePreset::Off };
                 let items = VoicePreset::ALL.map(|v| (v, v.label()));
-                // Two lines of names; measured first so the sliders start below them.
-                let top = ui.cursor().min;
-                let (pick, used) = segments(ui, pal, "voice", top, ui.available_width(), 32.0, cur, &items, true);
-                ui.allocate_rect(used, egui::Sense::hover());
-                if let Some(v) = pick {
+                if let Some(v) = modes(ui, pal, side, "voice", None, cur, &items, true) {
                     self.s.apply_voice_preset(v);
                 }
                 let s = &mut self.s;
@@ -899,9 +999,7 @@ impl VoiceApp {
             items.extend([(NsMode::NvidiaRtx, "RTX"), (NsMode::NvidiaRtxDereverb, "RTX+echo"), (NsMode::NvidiaDereverb, "De-echo")]);
         }
         let m = NsMode::from_u32(self.s.ns_mode);
-        let (pick, used) = segments(ui, pal, "noise", ui.cursor().min, ui.available_width(), 32.0, m, &items, !recording);
-        ui.allocate_rect(used, egui::Sense::hover());
-        if let Some(new) = pick {
+        if let Some(new) = modes(ui, pal, self.ch.side, "noise", None, m, &items, !recording) {
             if new.is_nvidia() && !m.is_nvidia() && self.s.nv_profile_consent == Some(true) {
                 // The driver reads the GPU power profile at startup, so this helps from the
                 // next start (nvprofile.rs). Only with the user's OK.
@@ -950,7 +1048,8 @@ impl VoiceApp {
         let n = self.s.eq_bands.len();
         let sel = self.selected_eq_band.min(n - 1);
         self.selected_eq_band = sel;
-        let mut rk = Rack { two: true, half: None };
+        let side = self.ch.side;
+        let mut rk = Rack { two: !side, half: None };
         ui.spacing_mut().item_spacing.y = 10.0;
 
         let r = rk.full(ui, 28.0);
@@ -986,11 +1085,16 @@ impl VoiceApp {
             (EqShape::Notch, "Notch"),
         ];
         let shape = self.s.eq_bands[sel].shape;
-        let r = rk.full(ui, 28.0);
-        // Short names, so all six stay on one line.
-        let short = shapes.map(|(s, l)| (s, l.replace("shelf", "sh").replace("Low", "Lo").replace("High", "Hi")));
-        let items: Vec<(EqShape, &str)> = if r.width() >= 398.0 { short.iter().map(|(s, l)| (*s, l.as_str())).collect() } else { shapes.map(|(s, _)| (s, s.short_label())).to_vec() };
-        if let (Some(v), _) = segments(ui, pal, "shape", r.min, r.width() + 60.0, 28.0, shape, &items, true) {
+        let pick = if side {
+            modes(ui, pal, true, "shape", None, shape, &shapes, true)
+        } else {
+            let r = rk.full(ui, 28.0);
+            // Short names, so all six stay on one line.
+            let short = shapes.map(|(s, l)| (s, l.replace("shelf", "sh").replace("Low", "Lo").replace("High", "Hi")));
+            let items: Vec<(EqShape, &str)> = if r.width() >= 398.0 { short.iter().map(|(s, l)| (*s, l.as_str())).collect() } else { shapes.map(|(s, _)| (s, s.short_label())).to_vec() };
+            segments(ui, pal, "shape", r.min, r.width() + 60.0, 28.0, shape, &items, true).0
+        };
+        if let Some(v) = pick {
             self.s.eq_bands[sel].shape = v;
         }
 
@@ -1054,9 +1158,7 @@ impl VoiceApp {
         if cfg!(windows) {
             items.insert(0, (InputMode::Asio, "ASIO"));
         }
-        let (pick, used) = segments(ui, pal, "conn", ui.cursor().min, ui.available_width(), 32.0, self.s.input_mode, &items, true);
-        ui.allocate_rect(used, egui::Sense::hover());
-        if let Some(m) = pick {
+        if let Some(m) = modes(ui, pal, self.ch.side, "conn", None, self.s.input_mode, &items, true) {
             self.s.input_mode = m;
             self.input_notice = None;
         }
@@ -1095,9 +1197,8 @@ impl VoiceApp {
                 self.flexasio_ui(ui, pal);
             } else {
                 note(ui, "Buffer size", pal.dim());
-                let r = rk.full(ui, 32.0);
                 let sizes = [(0, "Auto"), (32, "32"), (64, "64"), (128, "128"), (256, "256")];
-                if let (Some(b), _) = segments(ui, pal, "buffer", r.min, r.width(), 32.0, self.s.asio_buffer, &sizes, true) {
+                if let Some(b) = modes(ui, pal, self.ch.side, "buffer", Some(0.0), self.s.asio_buffer, &sizes, true) {
                     self.s.asio_buffer = b;
                 }
                 #[cfg(windows)]
@@ -1118,10 +1219,17 @@ impl VoiceApp {
         self.picker(ui, pal, Menu::HearOn, "HEAR MYSELF ON", &hear);
         let mut rk = Rack { two: false, half: None };
         knob(ui, &mut rk, pal, "OUTPUT VOLUME", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, true, db1);
-        let r = rk.full(ui, 32.0);
-        let t = ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "I HEAR", mono(12.0), pal.dim());
-        let at = Pos2::new(t.right() + 12.0, r.top());
-        if let (Some(v), _) = segments(ui, pal, "hears", at, r.right() - at.x, 32.0, self.s.monitor_processed, &[(true, "With effects"), (false, "Mic, no delay")], true) {
+        let hears = [(true, "With effects"), (false, "Mic, no delay")];
+        let pick = if self.ch.side {
+            note(ui, "I HEAR", pal.dim());
+            modes(ui, pal, true, "hears", None, self.s.monitor_processed, &hears, true)
+        } else {
+            let r = rk.full(ui, 32.0);
+            let t = ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "I HEAR", mono(12.0), pal.dim());
+            let at = Pos2::new(t.right() + 12.0, r.top());
+            segments(ui, pal, "hears", at, r.right() - at.x, 32.0, self.s.monitor_processed, &hears, true).0
+        };
+        if let Some(v) = pick {
             self.s.monitor_processed = v;
         }
         let outputs = self.outputs.clone();

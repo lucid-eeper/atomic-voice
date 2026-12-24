@@ -171,7 +171,7 @@ impl VoiceApp {
         // AV_MENU=<name>: open this drop-down of the CHAIN page or the bottom bar.
         self.menu = match std::env::var("AV_MENU").as_deref() {
             Ok("preset") => Some((shell::Menu::Preset, Rect::from_min_size(Pos2::new(24.0, 61.0), egui::vec2(190.0, 36.0)))),
-            Ok("tools") => Some((shell::Menu::BoxTools, Rect::from_min_size(Pos2::new(380.0, 61.0), egui::vec2(34.0, 36.0)))),
+            Ok("tools") => Some((shell::Menu::BoxTools, Rect::from_min_size(Pos2::new(900.0, 124.0), egui::vec2(30.0, 32.0)))),
             Ok("mic") => Some((shell::Menu::Mic, Rect::from_min_size(Pos2::new(80.0, 590.0), egui::vec2(300.0, 30.0)))),
             Ok("hear") => Some((shell::Menu::HearOn, Rect::from_min_size(Pos2::new(770.0, 600.0), egui::vec2(140.0, 36.0)))),
             _ => None,
@@ -183,6 +183,10 @@ impl VoiceApp {
             Ok("boxes") => self.s.chain_view = ChainView::Boxes,
             Ok("voice") => self.s.chain_view = ChainView::Voice,
             _ => {}
+        }
+        // AV_DETAILS=0: Boxes without the panel on the right.
+        if std::env::var("AV_DETAILS").as_deref() == Ok("0") {
+            self.s.chain_details = false;
         }
         if std::env::var("AV_PICTURES").as_deref() == Ok("dots") {
             self.s.voice_pictures = VoicePictures::Dots;

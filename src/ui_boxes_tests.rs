@@ -3,7 +3,8 @@
 
 use super::shell::{Menu, TOP_H};
 use super::*;
-use crate::chain::BOX_W;
+use super::boxes::{pin_area, pin_in, pin_out};
+use crate::chain::{box_h, BOX_W, GRID};
 use egui::{Event, Key, Modifiers, PointerButton};
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -107,13 +108,24 @@ impl Rig {
     /// Where a box is on screen.
     fn rect_of(&self, id: u32) -> Rect {
         let n = self.app.s.node(id).unwrap();
-        let (f, z) = (self.app.ch.fit, self.app.graph_zoom);
-        let (x, y) = f.pos(n.x, n.y);
-        Rect::from_min_size(self.canvas() + self.app.graph_pan + egui::vec2(x, y) * z, egui::vec2(BOX_W, f.height(n.kind)) * f.z * z)
+        let (s, z) = (self.app.s.chain_space, self.app.graph_zoom);
+        Rect::from_min_size(self.canvas() + self.app.graph_pan + egui::vec2(n.x * s.0, n.y * s.1) * z, egui::vec2(BOX_W, box_h(n.kind)) * z)
     }
 
     fn rect(&self, kind: BlueprintKind) -> Rect {
         self.rect_of(self.id(kind))
+    }
+
+    fn inp(&self, kind: BlueprintKind) -> Pos2 {
+        pin_in(self.rect(kind), self.app.graph_zoom)
+    }
+
+    fn out(&self, kind: BlueprintKind) -> Pos2 {
+        pin_out(self.rect(kind), self.app.graph_zoom)
+    }
+
+    fn mid_wire(&self, a: BlueprintKind, b: BlueprintKind) -> Pos2 {
+        self.out(a) + (self.inp(b) - self.out(a)) * 0.5
     }
 
     /// A spot on a box away from its switch and its pins.
@@ -194,8 +206,9 @@ fn snap_puts_boxes_on_the_grid_unless_shift_is_held() {
         let at = r.grab(Gate);
         r.drag_with(mods, PointerButton::Primary, at, at + egui::vec2(37.0, 53.0));
         let n = r.app.s.node(r.id(Gate)).unwrap();
-        let on = |v: f32| (v * 50.0 - (v * 50.0).round()).abs() < 1e-3;
-        assert_eq!(on(n.x) && on(n.y), snapped, "{} {}", n.x, n.y);
+        let on = |v: f32| (v / GRID - (v / GRID).round()).abs() < 1e-3;
+        let s = r.app.s.chain_space;
+        assert_eq!(on(n.x * s.0) && on(n.y * s.1), snapped, "{} {}", n.x, n.y);
     }
 }
 
@@ -232,52 +245,52 @@ fn boxes_are_picked_by_frame_and_by_click_and_move_together() {
 fn wires_are_drawn_from_either_end_and_replace_the_old_one() {
     // Dragged from an output to another box's pin.
     let mut r = Rig::new(ChainView::Boxes);
-    r.drag(r.rect(Denoise).right_center(), r.rect(Equal).left_center());
+    r.drag(r.out(Denoise), r.inp(Equal));
     assert!(r.wired(Denoise, Equal) && !r.wired(Gate, Equal), "a box has one wire in");
     r.key(CTRL, Key::Z);
     assert!(r.wired(Gate, Equal) && !r.wired(Denoise, Equal));
 
     // Dropped anywhere on the box.
-    r.drag(r.rect(Denoise).right_center(), r.rect(Equal).center() + egui::vec2(20.0, 20.0));
+    r.drag(r.out(Denoise), r.rect(Equal).center() + egui::vec2(20.0, 20.0));
     assert!(r.wired(Denoise, Equal));
     r.key(CTRL, Key::Z);
 
     // Dragged backwards, from an input to an output.
-    r.drag(r.rect(Comp).left_center(), r.rect(Gate).right_center());
+    r.drag(r.inp(Comp), r.out(Gate));
     assert!(r.wired(Gate, Comp) && !r.wired(DeEss, Comp));
     r.key(CTRL, Key::Z);
 
     // Click one pin, then the other.
-    r.click(r.rect(Input).right_center());
+    r.click(r.out(Input));
     assert!(r.app.active_wire.is_some());
-    r.click(r.rect(Gate).left_center());
+    r.click(r.inp(Gate));
     assert!(r.app.active_wire.is_none() && r.wired(Input, Gate));
     r.key(CTRL, Key::Z);
 
     // Escape and a click beside the boxes both drop the wire in the hand.
-    r.click(r.rect(Input).right_center());
+    r.click(r.out(Input));
     r.key(NONE, Key::Escape);
     assert!(r.app.active_wire.is_none());
 
     // A loop is refused.
     let before = r.graph();
-    r.drag(r.rect(Comp).right_center(), r.rect(Gate).left_center());
+    r.drag(r.out(Comp), r.inp(Gate));
     assert_eq!(r.graph(), before);
 }
 
 #[test]
 fn wires_can_be_cut_three_ways() {
     let mut r = Rig::new(ChainView::Boxes);
-    let mid = r.rect(Denoise).right_center() + (r.rect(Gate).left_center() - r.rect(Denoise).right_center()) * 0.5;
+    let mid = r.mid_wire(Denoise, Gate);
     r.click(mid);
     assert!(r.wired(Denoise, Gate), "a plain click cuts nothing");
     r.click_with(ALT, PointerButton::Primary, mid);
     assert!(!r.wired(Denoise, Gate) && r.chain().is_empty());
     r.key(CTRL, Key::Z);
-    r.click_with(NONE, PointerButton::Secondary, r.rect(Gate).left_center());
+    r.click_with(NONE, PointerButton::Secondary, r.inp(Gate));
     assert!(!r.wired(Denoise, Gate));
     r.key(CTRL, Key::Z);
-    r.click_with(ALT, PointerButton::Primary, r.rect(Limiter).right_center());
+    r.click_with(ALT, PointerButton::Primary, r.out(Limiter));
     assert!(!r.wired(Limiter, Output) && !r.wired(Limiter, Studio), "every wire out of the box");
     r.key(CTRL, Key::Z);
     // The menu on the wire.
@@ -290,7 +303,7 @@ fn wires_can_be_cut_three_ways() {
 #[test]
 fn a_right_click_adds_an_effect_there_or_into_the_wire() {
     let mut r = Rig::new(ChainView::Boxes);
-    let mid = r.rect(Denoise).right_center() + (r.rect(Gate).left_center() - r.rect(Denoise).right_center()) * 0.5;
+    let mid = r.mid_wire(Denoise, Gate);
     r.click_with(NONE, PointerButton::Secondary, mid);
     let m = r.menu_rect(Menu::AddEffect);
     // Below "cut this wire" and the line under it: the first effect.
@@ -300,14 +313,11 @@ fn a_right_click_adds_an_effect_there_or_into_the_wire() {
     r.key(CTRL, Key::Z);
     assert!(r.wired(Denoise, Gate));
 
-    let free = r.rect(Comp).center_bottom() + egui::vec2(140.0, 20.0);
+    let free = r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0);
     r.click_with(NONE, PointerButton::Secondary, free);
     let m = r.menu_rect(Menu::AddEffect);
-    let fit = r.app.ch.fit;
     r.click(m.min + egui::vec2(100.0, 21.0));
-    let n = r.app.s.node(r.id(Leveler)).unwrap();
-    let (x, y) = fit.pos(n.x, n.y);
-    let c = r.canvas() + egui::vec2(x, y) + egui::vec2(BOX_W, fit.h) * fit.z * 0.5;
+    let c = r.rect(Leveler).center();
     assert!((c - free).length() < 3.0, "{c:?} {free:?}");
     assert!(!r.chain().contains(&Leveler), "not wired by itself");
 }
@@ -319,12 +329,13 @@ fn zoom_follows_the_pointer_and_the_canvas_can_be_moved() {
     let wheel = |y: f32| Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, y), source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move, modifiers: NONE };
     let part = |r: &Rig| (at - r.rect(Gate).min) / r.rect(Gate).size();
     let before = part(&r);
+    let start = r.app.graph_zoom;
     r.step(NONE, vec![Event::PointerMoved(at)]);
     r.step(NONE, vec![wheel(2.0)]);
     for _ in 0..30 {
         r.step(NONE, vec![]);
     }
-    assert!(r.app.graph_zoom > 1.05, "{}", r.app.graph_zoom);
+    assert!(r.app.graph_zoom > start * 1.05, "{}", r.app.graph_zoom);
     assert!((part(&r) - before).length() < 0.02, "the same spot stays under the pointer");
     for _ in 0..40 {
         r.step(NONE, vec![wheel(-5.0)]);
@@ -338,13 +349,16 @@ fn zoom_follows_the_pointer_and_the_canvas_can_be_moved() {
     r.rest();
 
     let saved = r.graph();
-    let p = Pos2::new(700.0, 285.0);
+    let p = Pos2::new(700.0, 740.0);
+    let home = r.app.graph_pan;
     r.drag_with(NONE, PointerButton::Middle, p, p + egui::vec2(80.0, -40.0));
-    assert!((r.app.graph_pan - egui::vec2(80.0, -40.0)).length() < 12.0, "{:?}", r.app.graph_pan);
+    assert!((r.app.graph_pan - home - egui::vec2(80.0, -40.0)).length() < 12.0, "{:?}", r.app.graph_pan);
     r.app.fit_view();
+    r.rest();
+    assert_eq!(r.app.graph_pan, home);
     r.step(NONE, vec![Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: NONE }]);
     r.drag(p, p + egui::vec2(50.0, 30.0));
-    assert!(r.app.graph_pan.length() > 30.0 && r.app.marquee_start.is_none(), "{:?}", r.app.graph_pan);
+    assert!((r.app.graph_pan - home).length() > 30.0 && r.app.marquee_start.is_none(), "{:?}", r.app.graph_pan);
     assert_eq!(r.graph(), saved, "looking around changes nothing");
 }
 
@@ -477,7 +491,7 @@ fn typing_a_name_never_edits_the_chain() {
 #[test]
 fn escape_closes_a_list_before_it_leaves_full_screen() {
     let mut r = Rig::new(ChainView::Boxes);
-    r.click_with(NONE, PointerButton::Secondary, r.rect(Comp).center_bottom() + egui::vec2(140.0, 20.0));
+    r.click_with(NONE, PointerButton::Secondary, r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0));
     assert!(r.app.menu.is_some());
     // The window reports full screen; without one the app starts each frame from "no".
     let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)), time: Some(r.time + 0.1), ..Default::default() };
@@ -536,8 +550,8 @@ fn a_saved_layout_is_left_alone() {
     let mut st = Mem::default();
     eframe::set_value(&mut st, "k", &s);
     // As the older version wrote it.
-    let old = st.get_string("k").unwrap().replacen("voice_pictures:Studio,", "", 1).replacen("chain_view:Voice,", "", 1).replacen("chain_editor_h:0.0,", "", 1);
-    assert!(!old.contains("chain_view"));
+    let old = st.get_string("k").unwrap().replacen("voice_pictures:Studio,", "", 1).replacen("chain_view:Voice,", "", 1).replacen("chain_editor_h:0.0,", "", 1).replacen("chain_details:true,", "", 1).replacen("chain_grid:true,", "", 1).replacen("chain_space:(0.0,0.0),", "", 1);
+    assert!(!old.contains("chain_"));
     st.set_string("k", old);
     let loaded: Settings = eframe::get_value(&st, "k").unwrap();
     let mut r = Rig::with(loaded);
@@ -565,4 +579,104 @@ fn back_to_the_starting_chain_can_be_undone() {
     assert!(r.app.s.is_tidy() && r.graph() != mine);
     r.key(CTRL, Key::Z);
     assert_eq!(r.graph(), mine);
+}
+
+#[test]
+fn pins_can_be_grabbed_at_every_zoom() {
+    for z in [0.45, 0.7, 1.0, 1.85] {
+        let mut r = Rig::new(ChainView::Boxes);
+        r.app.s.chain_details = false;
+        r.app.ch.fitted = false;
+        r.app.graph_zoom = z;
+        // Denoise and Gate side by side in the middle.
+        let n = *r.app.s.node(r.id(Denoise)).as_ref().unwrap();
+        let s = r.app.s.chain_space;
+        r.app.graph_pan = egui::vec2(300.0, 200.0) - egui::vec2(n.x * s.0, n.y * s.1) * z;
+        r.rest();
+        let a = pin_area(r.out(Denoise), z);
+        assert!(a.width() >= 18.0 && a.width() >= 17.0 * z);
+        // From the edge of one pin to the edge of the other.
+        r.click(r.out(Denoise) + egui::vec2(-7.0, 7.0));
+        assert!(r.app.active_wire.is_some(), "zoom {z}");
+        r.key(NONE, Key::Escape);
+        r.click_with(ALT, PointerButton::Primary, r.inp(Gate) + egui::vec2(7.0, -7.0));
+        assert!(!r.wired(Denoise, Gate), "zoom {z}");
+        r.drag(r.out(Denoise), r.inp(Gate));
+        assert!(r.wired(Denoise, Gate), "zoom {z}");
+        let was = r.app.s.gate_on;
+        r.click(r.rect(Gate).right_top() + egui::vec2(-26.0, 14.0) * z);
+        assert_eq!(r.app.s.gate_on, !was, "the switch, zoom {z}");
+    }
+}
+
+#[test]
+fn the_canvas_buttons_do_what_they_say() {
+    // Named by where they are, from the right: DETAILS, arrow, TIDY UP, GRID, + % -.
+    let mut r = Rig::new(ChainView::Boxes);
+    let at = |r: &Rig, id: &str| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", id)))).unwrap().center();
+    let fitted = r.app.graph_zoom;
+    let seen = r.graph();
+    r.click(at(&r, "zoom_in"));
+    assert!((r.app.graph_zoom / fitted - 1.12).abs() < 1e-3);
+    r.click(at(&r, "zoom_out"));
+    r.click(at(&r, "zoom_out"));
+    assert!(r.app.graph_zoom < fitted);
+    r.click(at(&r, "zoom_all"));
+    assert_eq!(r.app.graph_zoom, fitted);
+    r.click(at(&r, "grid"));
+    assert!(!r.app.s.chain_grid && !r.app.snap_grid, "showing and snapping are two things");
+    r.click(at(&r, "details"));
+    assert!(!r.app.s.chain_details && r.app.graph_zoom > fitted, "more room, so the view fits again");
+    r.click(at(&r, "details"));
+    assert_eq!(r.graph(), seen);
+    let g = r.grab(Gate);
+    r.drag(g, g + egui::vec2(50.0, 60.0));
+    assert!(!r.app.s.is_tidy());
+    r.click(at(&r, "tidy"));
+    assert!(r.app.s.is_tidy());
+}
+
+#[test]
+fn a_new_window_size_never_stretches_the_boxes() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let place = |r: &Rig| [Gate, Comp, Output].map(|k| (r.rect(k).min - r.rect(Input).min) / r.app.graph_zoom);
+    let before = place(&r);
+    r.size = egui::vec2(1080.0, 660.0);
+    r.rest();
+    for (a, b) in before.iter().zip(place(&r)) {
+        assert!((*a - b).length() < 0.1);
+    }
+    // Once you have zoomed, the size of the window changes nothing at all.
+    let at = r.grab(Gate);
+    r.step(NONE, vec![Event::PointerMoved(at)]);
+    r.step(NONE, vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 2.0), source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move, modifiers: NONE }]);
+    for _ in 0..90 {
+        r.step(NONE, vec![]);
+    }
+    let view = (r.app.graph_zoom, r.app.graph_pan);
+    r.size = egui::vec2(1440.0, 900.0);
+    r.rest();
+    assert_eq!((r.app.graph_zoom, r.app.graph_pan), view);
+}
+
+/// Every effect's settings stay inside the panel, in every window.
+#[test]
+fn every_editor_fits_the_details_panel() {
+    use BlueprintKind::*;
+    for kind in [Input, Denoise, Gate, Eq, DeEss, Comp, Limiter, Output, Leveler, Plosive, Breath, DeClick, DynEq, Warmth, Space, Tune, VoiceFx, Studio] {
+        let mut s = Settings { chain_view: ChainView::Boxes, ..Settings::default() };
+        let id = match s.graph_nodes.iter().find(|n| n.kind == kind) {
+            Some(n) => n.id,
+            None => s.insert_effect(kind),
+        };
+        let mut r = Rig::with(s);
+        r.app.select_box(id);
+        for size in [egui::vec2(1440.0, 900.0), egui::vec2(1080.0, 660.0), egui::vec2(720.0, 440.0)] {
+            r.size = size;
+            r.rest();
+            let w = r.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("details_size"))).unwrap();
+            assert!(w.x <= if size.x > 1160.0 { 330.0 } else { 274.0 } + 0.6, "{kind:?} at {size:?} is {w:?}");
+            assert!(w.y > 20.0);
+        }
+    }
 }

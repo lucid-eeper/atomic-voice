@@ -42,9 +42,15 @@ pub(super) struct ChainUi {
     pub eq_grab: (f32, f32),
     /// Where the add menu puts a new box: place in the layout, and the wire to put it in.
     pub add_at: Option<(f32, f32, Option<BlueprintWire>)>,
-    pub fit: crate::chain::BoxFit,
-    /// Canvas size and number of boxes the fit was made for.
-    pub fit_for: (f32, f32, usize),
+    /// The canvas still shows every box, so it keeps doing that when its size changes.
+    pub fitted: bool,
+    /// Canvas size and number of boxes last seen.
+    pub view_for: (f32, f32, usize),
+    /// Canvas buttons that moved into the arrow menu for lack of room.
+    pub grid_folded: bool,
+    pub tidy_folded: bool,
+    /// The settings are drawn in the narrow panel beside the boxes.
+    pub side: bool,
 }
 
 impl Default for ChainUi {
@@ -65,8 +71,11 @@ impl Default for ChainUi {
             last_noise: NsMode::Fast as u32,
             eq_grab: (0.0, 0.0),
             add_at: None,
-            fit: crate::chain::BoxFit { ux: 1.0, uy: 1.0, z: 1.0, off: (0.0, 0.0), h: 112.0 },
-            fit_for: (0.0, 0.0, 0),
+            fitted: true,
+            view_for: (0.0, 0.0, 0),
+            grid_folded: false,
+            tidy_folded: false,
+            side: false,
         }
     }
 }
@@ -400,6 +409,22 @@ impl VoiceApp {
         let page = ui.max_rect();
         let tools = Rect::from_min_size(page.min, egui::vec2(page.width(), TOOLS_H));
         self.chain_tools_ui(ui, pal, tools);
+        if self.s.chain_view == ChainView::Boxes {
+            let mut canvas = Rect::from_min_max(tools.left_bottom(), page.max);
+            let path = self.s.trace_path().unwrap_or_default();
+            if self.s.chain_details {
+                let w = if page.width() > 1160.0 { 372.0 } else { 316.0 };
+                canvas.max.x -= w;
+                let panel = Rect::from_min_max(canvas.right_top(), page.max);
+                ui.painter().rect_filled(panel, 0.0, pal.surface);
+                ui.painter().rect_filled(Rect::from_min_size(panel.min, egui::vec2(2.0, panel.height())), 0.0, pal.border);
+                self.details_ui(ui, pal, panel, &path);
+            }
+            ui.painter().rect_filled(canvas, 0.0, pal.recessed);
+            self.boxes_ui(ui, pal, canvas, &path);
+            self.canvas_tools_ui(ui, pal, canvas);
+            return;
+        }
         let free = page.bottom() - tools.bottom();
         let auto = (ui.ctx().content_rect().height() * 0.38).clamp(if free < 430.0 { 244.0 } else { 268.0 }, 360.0);
         let want = if self.s.chain_editor_h > 1.0 { self.s.chain_editor_h } else { auto };
@@ -410,10 +435,9 @@ impl VoiceApp {
         ui.painter().rect_filled(editor, 0.0, pal.surface);
 
         let path = self.s.trace_path();
-        match (self.s.chain_view, &path) {
-            (ChainView::Boxes, _) => self.boxes_ui(ui, pal, top, path.as_deref().unwrap_or(&[])),
-            (ChainView::Voice, Some(path)) => self.voice_view_ui(ui, pal, top, path),
-            (ChainView::Voice, None) => {
+        match &path {
+            Some(path) => self.voice_view_ui(ui, pal, top, path),
+            None => {
                 let c = top.center();
                 ui.painter().text(c - egui::vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, "The microphone is not wired to the output, so nobody hears you.", mono(13.0), pal.ink);
                 let w = btn_w(ui, "OPEN BOXES", 13.0, false);
@@ -484,7 +508,7 @@ impl VoiceApp {
         }
         let mut x = pr.right() + 8.0;
         let w = btn_w(ui, "SAVE AS NEW", 13.0, false);
-        if x + w + 72.0 < right && (wide || !boxes) {
+        if x + w + 72.0 < right {
             let b = place(x, w);
             if btn(ui, pal, "save_new", b, None, "SAVE AS NEW", 13.0, Look::Quiet, true).clicked() {
                 self.open_menu(Menu::Preset, pr);
@@ -500,26 +524,6 @@ impl VoiceApp {
                 if ic == Ic::Undo { self.undo_graph() } else { self.redo_graph() }
             }
             x += 34.0;
-        }
-        if boxes {
-            x += 4.0;
-            let w = btn_w(ui, "TIDY UP", 13.0, false);
-            if x + w < right {
-                let b = place(x, w);
-                if btn(ui, pal, "tidy", b, None, "TIDY UP", 13.0, Look::Quiet, true).on_hover_text("Line the boxes up in two rows, in the order your voice passes them").clicked() {
-                    self.push_undo();
-                    self.s.tidy_boxes();
-                    self.fit_view();
-                }
-                x = b.right() + 2.0;
-            }
-            if x + 34.0 < right {
-                let b = place(x, 34.0);
-                if icon_btn(ui, pal, "more", b, Ic::Down, 18.0, false, true).on_hover_text("Zoom, grid, copy and reset").clicked() {
-                    self.open_menu(Menu::BoxTools, b);
-                }
-                x = b.right();
-            }
         }
 
         // Boxes nobody hears are easy to miss in the Voice view.
@@ -819,19 +823,15 @@ impl VoiceApp {
     }
 
     pub(super) fn box_tools_menu_ui(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
-        let zoom = self.graph_zoom;
-        if menu_row(ui, pal, "Zoom in", "Or scroll over the boxes.", false) {
-            self.graph_zoom = (zoom * 1.12).min(1.85);
-        }
-        if menu_row(ui, pal, "Zoom out", "", false) {
-            self.graph_zoom = (zoom / 1.12).max(0.45);
-        }
         let mut done = false;
-        if menu_row(ui, pal, "Show all boxes", "", false) {
-            self.fit_view();
+        if self.ch.tidy_folded && menu_row(ui, pal, "Tidy up", "Line the boxes up in two rows.", false) {
+            self.tidy_up();
             done = true;
         }
-        if menu_row(ui, pal, "Snap to grid", "Hold Shift while dragging to place freely.", self.snap_grid) {
+        if self.ch.grid_folded && menu_row(ui, pal, "Show the grid", "Only the lines you see.", self.s.chain_grid) {
+            self.s.chain_grid = !self.s.chain_grid;
+        }
+        if menu_row(ui, pal, "Snap to the grid", "Boxes land on the grid lines when you let go. Hold Shift to place freely.", self.snap_grid) {
             self.snap_grid = !self.snap_grid;
         }
         menu_rule(ui, pal);
@@ -849,17 +849,24 @@ impl VoiceApp {
             let (n, w) = Settings::default_graph();
             self.s.graph_nodes = n;
             self.s.graph_wires = w;
+            self.s.chain_space = crate::chain::SPACE;
             self.fit_view();
             done = true;
         }
         done
     }
 
+    pub(super) fn tidy_up(&mut self) {
+        self.push_undo();
+        self.s.tidy_boxes();
+        self.s.chain_space = crate::chain::SPACE;
+        self.fit_view();
+    }
+
     /// Shows every box again, at the size that fits.
     pub(super) fn fit_view(&mut self) {
-        self.graph_zoom = 1.0;
-        self.graph_pan = egui::Vec2::ZERO;
-        self.ch.fit_for = (0.0, 0.0, 0);
+        self.ch.fitted = true;
+        self.ch.view_for = (0.0, 0.0, 0);
     }
 
     pub(super) fn preset_menu_ui(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {

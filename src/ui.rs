@@ -260,8 +260,8 @@ pub struct VoiceApp {
     selected_nodes: Vec<u32>,
     marquee_start: Option<Pos2>,
     clipboard_graph: Option<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
-    undo_stack: Vec<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
-    redo_stack: Vec<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    undo_stack: Vec<GraphStep>,
+    redo_stack: Vec<GraphStep>,
     drag_undo_pushed: bool,
     active_wire: Option<ActiveWire>,
     wire_click_mode: bool,
@@ -795,8 +795,11 @@ impl VoiceApp {
         for (i, name) in self.s.monitor_backups.iter().enumerate() {
             ui.horizontal(|ui| {
                 let present = self.outputs.contains(name);
+                let text = format!("{}. {}{}", i + 2, name, if present { "" } else { "  (unplugged)" });
+                let room = ui.available_width() - if i > 0 { 126.0 } else { 78.0 };
+                let text = shell::cut_text(ui.painter(), &text, 10.5, room);
                 ui.label(
-                    RichText::new(format!("{}. {}{}", i + 2, name, if present { "" } else { "  (unplugged)" }))
+                    RichText::new(text)
                         .monospace()
                         .size(10.5)
                         .color(if present { pal.ink } else { pal.muted }),
@@ -3237,7 +3240,7 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: 
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
-            .width(220.0)
+            .width(220.0f32.min(ui.available_width()))
             .show_ui(ui, |ui| {
                 if allow_none {
                     ui.selectable_value(value, String::new(), "None");
@@ -4297,17 +4300,18 @@ impl VoiceApp {
             self.undo_stack.remove(0);
         }
         self.undo_stack
-            .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+            .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone(), self.s.chain_space));
         self.redo_stack.clear();
     }
 
     fn undo_graph(&mut self) {
-        if let Some((nodes, wires)) = self.undo_stack.pop() {
+        if let Some((nodes, wires, space)) = self.undo_stack.pop() {
             self.redo_stack
-                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone(), self.s.chain_space));
             let kind = self.s.node(self.selected_node_id).map(|n| n.kind);
             self.s.graph_nodes = nodes;
             self.s.graph_wires = wires;
+            self.s.chain_space = space;
             self.selected_nodes
                 .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
             self.ensure_valid_graph();
@@ -4325,12 +4329,13 @@ impl VoiceApp {
     }
 
     fn redo_graph(&mut self) {
-        if let Some((nodes, wires)) = self.redo_stack.pop() {
+        if let Some((nodes, wires, space)) = self.redo_stack.pop() {
             self.undo_stack
-                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone()));
+                .push((self.s.graph_nodes.clone(), self.s.graph_wires.clone(), self.s.chain_space));
             let kind = self.s.node(self.selected_node_id).map(|n| n.kind);
             self.s.graph_nodes = nodes;
             self.s.graph_wires = wires;
+            self.s.chain_space = space;
             self.selected_nodes
                 .retain(|id| self.s.graph_nodes.iter().any(|n| n.id == *id));
             self.ensure_valid_graph();
@@ -4515,7 +4520,8 @@ impl VoiceApp {
     fn ai_voice_panel_ui(&mut self, ui: &mut egui::Ui, pal: Palette, avail_w: f32) {
         let status = self.rvc.status();
         let installed = crate::rvc::is_runtime_installed();
-        ui.horizontal(|ui| {
+        let narrow = avail_w < 420.0;
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
             ui.add_space(6.0);
             ink_toggle(ui, pal, "ACTIVE", &mut self.s.ai_on);
@@ -4534,7 +4540,8 @@ impl VoiceApp {
                 crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
             };
             ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let side = if narrow { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true) } else { egui::Layout::right_to_left(egui::Align::Center) };
+            ui.with_layout(side, |ui| {
                 let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
                 if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
                     let _ = crate::rvc::launch_setup_script();
@@ -4548,7 +4555,7 @@ impl VoiceApp {
             });
         });
         ui.add_space(5.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("MODEL").monospace().size(11.0).color(pal.muted));
             let sel_label = if self.s.ai_model.is_empty() {
                 if self.rvc_models.is_empty() {
@@ -4561,7 +4568,7 @@ impl VoiceApp {
             };
             let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
             egui::ComboBox::from_id_salt("ai_rvc_model_combo")
-                .width(260.0)
+                .width(if narrow { avail_w - 70.0 } else { 260.0 })
                 .selected_text(RichText::new(sel_label).monospace().size(11.5))
                 .show_ui(ui, |ui| {
                     for m in &self.rvc_models {
@@ -4590,8 +4597,8 @@ impl VoiceApp {
             }
         });
         ui.add_space(5.0);
-        let w4 = ((avail_w - 22.0) / 4.0).max(95.0);
-        ui.horizontal(|ui| {
+        let w4 = if narrow { avail_w } else { ((avail_w - 22.0) / 4.0).max(95.0) };
+        ui.horizontal_wrapped(|ui| {
             ink_scrub_bar(ui, pal, "PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, " st", self.s.ai_on, w4);
             ink_scrub_bar_fmt(ui, pal, "INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.50, self.s.ai_on, w4, |v| {
                 format!("{:.0}%", v * 100.0)
@@ -5639,6 +5646,9 @@ impl VoiceApp {
     }
 }
 
+/// Boxes, wires and spacing before a change.
+type GraphStep = (Vec<BlueprintNode>, Vec<BlueprintWire>, (f32, f32));
+
 fn dist_point_to_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -6013,7 +6023,8 @@ impl VoiceApp {
             let shown = if cfg.input.is_empty() { "Windows default mic".to_string() } else { cfg.input.clone() };
             egui::ComboBox::from_id_salt("p_flex_in")
                 .selected_text(shown)
-                .width(260.0)
+                .width(260.0f32.min(ui.available_width() - 12.0))
+                .truncate()
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut cfg.input, String::new(), "Windows default mic");
                     for o in &self.inputs {
@@ -6021,7 +6032,7 @@ impl VoiceApp {
                     }
                 });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new("AUDIO SYSTEM").monospace().size(10.5)));
             let opts: Vec<(usize, &str)> = BACKENDS.iter().enumerate().map(|(i, (_, l))| (i, *l)).collect();
             ink_segmented(ui, pal, &mut cfg.backend, &opts, true);
@@ -6042,7 +6053,7 @@ impl VoiceApp {
             )
             .wrap(),
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
             if ink_button(ui, pal, "EDIT FILE", false, true, 24.0)
                 && (fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok()) {

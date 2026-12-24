@@ -189,6 +189,8 @@ pub(super) fn btn_w(ui: &egui::Ui, label: &str, size: f32, with_icon: bool) -> f
 pub(super) fn btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Option<Ic>, label: &str, size: f32, look: Look, enabled: bool) -> egui::Response {
     let rect = snap_rect(rect);
     let resp = ui.interact(rect, ui.scope_id().with(("btn", id)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", id)), rect));
     let hot = enabled && resp.hovered();
     let (fill, line, fg) = match look {
         Look::Main => (pal.accent, if hot { pal.ink } else { pal.accent }, pal.on_accent()),
