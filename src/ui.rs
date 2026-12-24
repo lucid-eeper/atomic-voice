@@ -4524,7 +4524,7 @@ impl VoiceApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
             ui.add_space(6.0);
-            ink_toggle(ui, pal, "ACTIVE", &mut self.s.ai_on);
+            ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.ai_on, 84.0, 22.0);
             ui.add_space(6.0);
             let (st_txt, st_col) = match &status {
                 crate::rvc::RvcStatus::NotInstalled => ("SETUP NEEDED".to_string(), pal.amber),
@@ -4540,8 +4540,7 @@ impl VoiceApp {
                 crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
             };
             ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
-            let side = if narrow { egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true) } else { egui::Layout::right_to_left(egui::Align::Center) };
-            ui.with_layout(side, |ui| {
+            let mut buttons = |ui: &mut egui::Ui| {
                 let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
                 if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
                     let _ = crate::rvc::launch_setup_script();
@@ -4552,7 +4551,13 @@ impl VoiceApp {
                 if ink_button(ui, pal, "OPEN VOICES", false, true, 22.0) {
                     crate::rvc::open_voices_folder();
                 }
-            });
+            };
+            if narrow {
+                ui.end_row();
+                buttons(ui);
+            } else {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons);
+            }
         });
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
@@ -4566,6 +4571,7 @@ impl VoiceApp {
             } else {
                 self.s.ai_model.clone()
             };
+            let sel_label = if narrow { shell::cut_text(ui.painter(), &sel_label, 11.5, avail_w - 110.0) } else { sel_label };
             let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
             egui::ComboBox::from_id_salt("ai_rvc_model_combo")
                 .width(if narrow { avail_w - 70.0 } else { 260.0 })

@@ -163,6 +163,8 @@ fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &
     let step = (area.width() - 2.0) / per as f32;
     let (mut pick, mut lit) = (None, None);
     let fade = if on { 1.0 } else { 0.5 };
+    let widest = items.iter().map(|(_, l)| measure_mono_text_w(ui, l, 12.5)).fold(0.0, f32::max);
+    let fs = fit_font_size(widest, step - 8.0, 12.5, 8.5);
     for (i, (v, label)) in items.iter().enumerate() {
         let at = area.min + egui::vec2((i % per) as f32 * step, (i / per) as f32 * (H - 2.0));
         let r = snap_rect(Rect::from_min_size(at, egui::vec2(step + 2.0, H)));
@@ -172,7 +174,6 @@ fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &
         let p = ui.painter();
         p.rect_filled(r, 0.0, if cur { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
         p.rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.border, fade)), egui::StrokeKind::Inside);
-        let fs = fit_font_size(measure_mono_text_w(ui, label, 12.5), r.width() - 10.0, 12.5, 8.5);
         p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(fs), if cur { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
         if cur {
             lit = Some(r);
@@ -913,6 +914,16 @@ impl VoiceApp {
             BlueprintKind::DeClick => {
                 knob(ui, &mut one, pal, "SENSITIVITY", &mut self.s.fx2.clk_sens, 0.0..=1.0, 0.5, on, pct);
                 note(ui, "Each mark at the top of the graph is a click that was smoothed over.", pal.dim());
+            }
+            // In one column the two halves need their full names.
+            BlueprintKind::DynEq if side => {
+                let f = &mut self.s.fx2;
+                knob(ui, &mut one, pal, "MUD", &mut f.deq_lo_freq, 100.0..=800.0, 250.0, on, hz_text);
+                knob(ui, &mut one, pal, "MUD THRESHOLD", &mut f.deq_lo_thr_db, -60.0..=0.0, -30.0, on, db0);
+                knob(ui, &mut one, pal, "MUD MAX CUT", &mut f.deq_lo_cut_db, 0.0..=18.0, 6.0, on, plain);
+                knob(ui, &mut one, pal, "HARSH", &mut f.deq_hi_freq, 1500.0..=9000.0, 3500.0, on, hz_text);
+                knob(ui, &mut one, pal, "HARSH THRESHOLD", &mut f.deq_hi_thr_db, -60.0..=0.0, -32.0, on, db0);
+                knob(ui, &mut one, pal, "HARSH MAX CUT", &mut f.deq_hi_cut_db, 0.0..=18.0, 6.0, on, plain);
             }
             BlueprintKind::DynEq => {
                 let f = &mut self.s.fx2;

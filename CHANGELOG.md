@@ -2,7 +2,7 @@
 
 ## Unreleased
 - New CHAIN page. You see your real voice travel through every effect, with its level after each one. Orange is your voice, teal is noise and what an effect takes away. Click an effect to change it below, with a live picture you can drag: frequencies with a dB scale for noise removal and EQ, levels over time for the compressor, gate, de-esser, limiter and leveler.
-- CHAIN: switch between Voice and Boxes. Boxes keeps your layout and all the wiring. Drag an effect in Voice, or use the arrows, to change the order.
+- CHAIN: switch between Voice and Boxes. Boxes is a blueprint space: a grid that moves and zooms with the boxes, IN and OUT pins, arrows on the wires, and the settings of the box you click in a panel on the right that you can hide. Your layout and all the wiring stay as they are. Drag an effect in Voice, or use the arrows, to change the order.
 - New top bar, and a bar at the bottom of every page with mute, in and out levels, start and stop, the delay, and HEAR MYSELF with its volume.
 - Pasted or duplicated boxes land in a free spot next to the originals, not on top of them. A cut box goes back where it was. In Voice, pasting puts the effect into the chain.
 - Settings > Appearance > Voice pictures: Studio, or Dots for the print look.

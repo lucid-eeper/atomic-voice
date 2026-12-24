@@ -245,6 +245,10 @@ impl VoiceApp {
 
         let stats = self.live_stats();
         let ink = WaveInk::new(pal, self.s.muted);
+        // First, so where two wires leave one pin neither cuts into the other.
+        for (_, poly) in &wires {
+            p.add(egui::Shape::line(poly.clone(), Stroke::new(9.0 * z, pal.recessed)));
+        }
         for (w, poly) in &wires {
             let feeds_studio = self.kind_of(w.to) == Some(BlueprintKind::Studio);
             let live = active_path.contains(&w.from) && (active_path.contains(&w.to) || feeds_studio);
@@ -253,7 +257,6 @@ impl VoiceApp {
             let near = picked(w.from) || picked(w.to);
             let col = if hot || (live && near) { pal.accent } else if live { pal.ink } else { pal.faint() };
             let core = Stroke::new((if hot { 4.0 } else { 3.0 } * z).max(1.5), col);
-            p.add(egui::Shape::line(poly.clone(), Stroke::new(9.0 * z, pal.recessed)));
             if live {
                 p.add(egui::Shape::line(poly.clone(), core));
             } else {

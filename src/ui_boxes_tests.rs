@@ -663,7 +663,7 @@ fn a_new_window_size_never_stretches_the_boxes() {
 #[test]
 fn every_editor_fits_the_details_panel() {
     use BlueprintKind::*;
-    for kind in [Input, Denoise, Gate, Eq, DeEss, Comp, Limiter, Output, Leveler, Plosive, Breath, DeClick, DynEq, Warmth, Space, Tune, VoiceFx, Studio] {
+    for kind in [Input, Denoise, Gate, Eq, DeEss, Comp, Limiter, Output, Leveler, Plosive, Breath, DeClick, DynEq, Warmth, Space, Tune, VoiceFx, Studio, #[cfg(feature = "ai-voice")] AiVoice] {
         let mut s = Settings { chain_view: ChainView::Boxes, ..Settings::default() };
         let id = match s.graph_nodes.iter().find(|n| n.kind == kind) {
             Some(n) => n.id,
