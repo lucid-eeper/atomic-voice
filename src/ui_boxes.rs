@@ -76,6 +76,10 @@ impl VoiceApp {
         let space_held = ui.input(|i| i.key_down(egui::Key::Space));
         let mid_down = ui.input(|i| i.pointer.middle_down());
 
+        // A box dragged out of the canvas never reports the end of its drag.
+        if !pointer_released && !ui.input(|i| i.pointer.any_down()) {
+            self.drag_undo_pushed = false;
+        }
         // Fit again when the space or the number of boxes changes, never while a box moves.
         let want = (canvas_rect.width(), canvas_rect.height(), self.s.graph_nodes.len());
         let (w0, h0, n0) = self.ch.fit_for;
@@ -364,8 +368,12 @@ impl VoiceApp {
                     self.selected_nodes = vec![n.id];
                 }
             }
-            if resp.double_clicked() && sw {
-                flip = Some(n.kind);
+            if resp.double_clicked() {
+                if sw {
+                    flip = Some(n.kind);
+                } else if n.kind == BlueprintKind::Output {
+                    self.s.muted = !self.s.muted;
+                }
             }
             let _ = resp.on_hover_text(what);
             if sw {

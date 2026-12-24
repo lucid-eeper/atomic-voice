@@ -10,7 +10,7 @@ use crate::engine::{Engine, EngineConfig, EngineInfo, InputMode, Stats};
 use crate::params::{default_eq_bands, EqBandCfg, EqShape, NsMode, Params, VoicePreset, MAX_EQ_BANDS};
 use crate::reader::{self, ReaderDoc, VoiceFollower};
 use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
-use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, Settings, Theme, VisualPanel};
+use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, ChainView, Settings, Theme, VisualPanel};
 use crate::speech::{SpeechRecognizer, SttState};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
@@ -41,6 +41,9 @@ mod chainui;
 mod editor;
 #[path = "ui_boxes.rs"]
 mod boxes;
+#[cfg(test)]
+#[path = "ui_boxes_tests.rs"]
+mod boxes_tests;
 
 const SETTINGS_KEY: &str = "voice-settings";
 
@@ -470,7 +473,58 @@ impl VoiceApp {
         if !first_run {
             crate::applog::set_enabled(s.log_enabled);
         }
+        let quitting = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let tray = crate::tray::SystemTray::start(cc.egui_ctx.clone(), params.clone(), quitting.clone());
+        let mut app = Self::build(
+            s,
+            first_run,
+            params,
+            quitting,
+            #[cfg(windows)]
+            tray,
+        );
+        match crate::updater::take_pending_result() {
+            Some(Ok(msg)) => crate::applog::event("update", msg),
+            Some(Err(detail)) => {
+                crate::applog::event("update", format!("the last update did not finish: {detail}"));
+                app.updater.set_error(format!(
+                    "The last update did not finish installing, so you are still on v{}. Click TRY AGAIN. If it keeps failing, download the installer from voice.lucideeper.com.",
+                    crate::updater::CURRENT_VERSION
+                ));
+            }
+            None => {}
+        }
+        if app.s.auto_check_updates && !matches!(app.updater.state(), crate::updater::UpdateState::Error(_)) {
+            app.updater.check_now();
+        }
+        #[cfg(feature = "ai-voice")]
+        if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
+            if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
+                app.rvc.load_model(entry);
+            }
+        }
+        app.drop_ai_voice_nodes();
+        app.s.refresh_old_default_layout();
+        app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
+        if app.s.ws_audiobook {
+            app.sync_takes_with_doc();
+            app.restore_pdf_view();
+        }
+        app.apply_speech_engine();
+        app.apply_mute_key();
+        opt_out_of_power_throttling();
+        crate::audio_watch::start();
+        app.refresh_devices();
+        app.apply_test_env();
+        if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
+            app.start();
+        }
+        app
+    }
 
+    /// The app around its settings, before it looks for devices or starts anything.
+    fn build(s: Settings, first_run: bool, params: Arc<Params>, quitting: Arc<AtomicBool>, #[cfg(windows)] tray: crate::tray::SystemTray) -> Self {
         let speech = SpeechRecognizer::start();
         let reader_doc = if s.ws_audiobook {
             ReaderDoc::from_text(s.reader_title.clone(), s.reader_text.clone())
@@ -483,10 +537,7 @@ impl VoiceApp {
             reader_follower.jump_to(&reader_doc, s.reader_word_idx);
         }
 
-        let quitting = Arc::new(AtomicBool::new(false));
-        #[cfg(windows)]
-        let tray = crate::tray::SystemTray::start(cc.egui_ctx.clone(), params.clone(), quitting.clone());
-        let mut app = VoiceApp {
+        VoiceApp {
             s,
             params,
             state: EngineState::Stopped,
@@ -636,44 +687,7 @@ impl VoiceApp {
             dev_epoch_seen: 0,
             applied_zoom: 0.0,
             logw: ui_log::LogWatch::default(),
-        };
-        match crate::updater::take_pending_result() {
-            Some(Ok(msg)) => crate::applog::event("update", msg),
-            Some(Err(detail)) => {
-                crate::applog::event("update", format!("the last update did not finish: {detail}"));
-                app.updater.set_error(format!(
-                    "The last update did not finish installing, so you are still on v{}. Click TRY AGAIN. If it keeps failing, download the installer from voice.lucideeper.com.",
-                    crate::updater::CURRENT_VERSION
-                ));
-            }
-            None => {}
         }
-        if app.s.auto_check_updates && !matches!(app.updater.state(), crate::updater::UpdateState::Error(_)) {
-            app.updater.check_now();
-        }
-        #[cfg(feature = "ai-voice")]
-        if app.s.ai_on && !app.s.ai_model.is_empty() && crate::rvc::is_runtime_installed() {
-            if let Some(entry) = app.rvc_models.iter().find(|m| m.name == app.s.ai_model) {
-                app.rvc.load_model(entry);
-            }
-        }
-        app.drop_ai_voice_nodes();
-        app.s.refresh_old_default_layout();
-        app.chapter_rec_counts = vec![0; app.reader_doc.chapters.len()];
-        if app.s.ws_audiobook {
-            app.sync_takes_with_doc();
-            app.restore_pdf_view();
-        }
-        app.apply_speech_engine();
-        app.apply_mute_key();
-        opt_out_of_power_throttling();
-        crate::audio_watch::start();
-        app.refresh_devices();
-        app.apply_test_env();
-        if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
-            app.start();
-        }
-        app
     }
 
     /// Apply the saved window size/position once at startup: ignore sizes below the minimum,
@@ -3776,6 +3790,8 @@ impl VoiceApp {
                 } else if self.active_wire.is_some() {
                     self.active_wire = None;
                     self.wire_click_mode = false;
+                } else if self.menu.is_some() {
+                    // The open list closes itself.
                 } else if self.is_fullscreen {
                     self.is_fullscreen = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -3811,7 +3827,8 @@ impl VoiceApp {
                 if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
                     self.redo_graph();
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::A)) {
+                // The Voice view shows one selected effect; more would be selected unseen.
+                if self.s.chain_view == ChainView::Boxes && ctx.input(|i| i.key_pressed(egui::Key::A)) {
                     self.selected_nodes = self.s.graph_nodes.iter().map(|n| n.id).collect();
                 }
                 if fresh_press(&ctx, egui::Key::D) {
@@ -3828,7 +3845,7 @@ impl VoiceApp {
                     }
                 }
                 if clip.cut {
-                    self.delete_selected_nodes(mods.shift);
+                    self.delete_selected_nodes(mods.shift || self.s.chain_view == ChainView::Voice);
                 }
                 if clip.paste {
                     self.paste_clipboard_nodes();
@@ -4331,11 +4348,18 @@ impl VoiceApp {
         self.selected_eq_band = i.min(self.s.eq_bands.len() - 1);
     }
 
-    fn copy_selected_nodes(&mut self) {
-        let mut ids = self.selected_nodes.clone();
-        if ids.is_empty() {
-            ids.push(self.selected_node_id);
+    /// The boxes a copy, cut or delete works on. The Voice view only shows the one that is
+    /// open in the editor, so it is the only one there.
+    fn picked_boxes(&self) -> Vec<u32> {
+        if self.selected_nodes.is_empty() || self.s.chain_view == ChainView::Voice {
+            vec![self.selected_node_id]
+        } else {
+            self.selected_nodes.clone()
         }
+    }
+
+    fn copy_selected_nodes(&mut self) {
+        let ids = self.picked_boxes();
         let copied_nodes: Vec<BlueprintNode> = self
             .s
             .graph_nodes
@@ -4364,7 +4388,21 @@ impl VoiceApp {
         if nodes.is_empty() {
             return;
         }
+        if self.s.chain_view == ChainView::Voice {
+            // A loose box would not show here, so the effects go into the chain instead.
+            let kinds: Vec<BlueprintKind> = nodes.iter().map(|n| n.kind).filter(|k| *k != BlueprintKind::Studio).collect();
+            if kinds.is_empty() || self.s.trace_path().is_none() {
+                return;
+            }
+            self.push_undo();
+            for k in kinds {
+                let id = self.s.insert_effect(k);
+                self.select_box(id);
+            }
+            return;
+        }
         self.push_undo();
+        let (dx, dy) = self.s.paste_offset(&nodes);
         let mut next_id = self.s.graph_nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         let mut id_map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
         let mut new_sel = Vec::with_capacity(nodes.len());
@@ -4376,8 +4414,8 @@ impl VoiceApp {
             self.s.graph_nodes.push(BlueprintNode {
                 id: new_id,
                 kind: n.kind,
-                x: (n.x + 0.04).clamp(-0.5, 2.0),
-                y: (n.y + 0.05).clamp(-0.5, 2.0),
+                x: (n.x + dx).clamp(-0.5, 2.0),
+                y: (n.y + dy).clamp(-0.5, 2.0),
             });
         }
         for w in &wires {
@@ -4392,10 +4430,7 @@ impl VoiceApp {
     }
 
     fn delete_selected_nodes(&mut self, heal_chain: bool) {
-        let mut ids = self.selected_nodes.clone();
-        if ids.is_empty() {
-            ids.push(self.selected_node_id);
-        }
+        let ids = self.picked_boxes();
         let any_deletable = self.s.graph_nodes.iter().any(|n| {
             ids.contains(&n.id) && !matches!(n.kind, BlueprintKind::Input | BlueprintKind::Output)
         });

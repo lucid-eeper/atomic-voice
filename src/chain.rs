@@ -119,6 +119,30 @@ impl Settings {
         if best.0 == f32::MAX { (want.0, 1.4) } else { best.1 }
     }
 
+    /// How far pasted boxes move so that they cover no other box: the shortest way that keeps
+    /// the group together. Nothing when their old place is free, as after a cut.
+    pub fn paste_offset(&self, group: &[BlueprintNode]) -> (f32, f32) {
+        let edge = |f: fn(&BlueprintNode) -> f32| self.graph_nodes.iter().chain(group).map(f).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let ((x0, x1), (y0, _)) = (edge(|n| n.x), edge(|n| n.y));
+        let mut best = (f32::MAX, (0.04, 0.05));
+        for r in -20..=20 {
+            for c in -100..=100 {
+                let (dx, dy) = (c as f32 * 0.025, r as f32 * 0.1);
+                let d = dx * dx + dy * dy;
+                if d < best.0
+                    && group.iter().all(|g| {
+                        let (x, y) = (g.x + dx, g.y + dy);
+                        let inside = x >= x0 - 1e-3 && x <= x1 + 1e-3 && y >= y0 - 1e-3 && y <= 2.0;
+                        inside && self.graph_nodes.iter().all(|n| (n.x - x).abs() >= 0.19 || (n.y - y).abs() >= 0.37)
+                    })
+                {
+                    best = (d, (dx, dy));
+                }
+            }
+        }
+        best.1
+    }
+
     /// Two even rows in chain order, with everything outside the chain below them.
     pub fn tidy_boxes(&mut self) {
         let path = self.trace_path().unwrap_or_default();

@@ -79,6 +79,12 @@ pub const MOD_SHIFT: u32 = 0x4;
 pub const MOD_WIN: u32 = 0x8;
 
 impl SystemTray {
+    /// Without an icon or a thread.
+    #[cfg(test)]
+    pub fn idle() -> Self {
+        SystemTray { cmd_rx: unbounded().1, tray_hwnd: Default::default(), thread: None, mute_cfg: Default::default() }
+    }
+
     pub fn start(ctx: egui::Context, params: Arc<Params>, quitting: Arc<AtomicBool>) -> Self {
         let (cmd_tx, cmd_rx) = unbounded();
         let tray_hwnd = Arc::new(AtomicIsize::new(0));
