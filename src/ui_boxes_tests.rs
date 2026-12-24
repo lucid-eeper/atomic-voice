@@ -13,21 +13,21 @@ const ALT: Modifiers = Modifiers::ALT;
 const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
 const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..CTRL };
 
-struct Rig {
-    app: VoiceApp,
-    ctx: egui::Context,
-    frame: eframe::Frame,
-    time: f64,
-    size: egui::Vec2,
+pub(super) struct Rig {
+    pub(super) app: VoiceApp,
+    pub(super) ctx: egui::Context,
+    pub(super) frame: eframe::Frame,
+    pub(super) time: f64,
+    pub(super) size: egui::Vec2,
 }
 
 impl Rig {
-    fn new(view: ChainView) -> Rig {
+    pub(super) fn new(view: ChainView) -> Rig {
         let s = Settings { chain_view: view, ..Settings::default() };
         Rig::with(s)
     }
 
-    fn with(s: Settings) -> Rig {
+    pub(super) fn with(s: Settings) -> Rig {
         let app = VoiceApp::build(
             s,
             false,
@@ -41,7 +41,7 @@ impl Rig {
         r
     }
 
-    fn step(&mut self, mods: Modifiers, mut events: Vec<Event>) {
+    pub(super) fn step(&mut self, mods: Modifiers, mut events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(mods));
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
@@ -51,7 +51,7 @@ impl Rig {
     }
 
     /// Long enough that the next click is not a double click.
-    fn rest(&mut self) {
+    pub(super) fn rest(&mut self) {
         for _ in 0..3 {
             self.step(NONE, vec![]);
         }
@@ -59,7 +59,7 @@ impl Rig {
         self.step(NONE, vec![]);
     }
 
-    fn click_with(&mut self, mods: Modifiers, button: PointerButton, pos: Pos2) {
+    pub(super) fn click_with(&mut self, mods: Modifiers, button: PointerButton, pos: Pos2) {
         self.step(mods, vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.step(mods, vec![Event::PointerButton { pos, button, pressed, modifiers: mods }]);
@@ -67,11 +67,11 @@ impl Rig {
         self.rest();
     }
 
-    fn click(&mut self, pos: Pos2) {
+    pub(super) fn click(&mut self, pos: Pos2) {
         self.click_with(NONE, PointerButton::Primary, pos);
     }
 
-    fn drag_with(&mut self, mods: Modifiers, button: PointerButton, from: Pos2, to: Pos2) {
+    pub(super) fn drag_with(&mut self, mods: Modifiers, button: PointerButton, from: Pos2, to: Pos2) {
         self.step(mods, vec![Event::PointerMoved(from)]);
         self.step(mods, vec![Event::PointerButton { pos: from, button, pressed: true, modifiers: mods }]);
         for k in 1..=8 {
@@ -81,18 +81,18 @@ impl Rig {
         self.rest();
     }
 
-    fn drag(&mut self, from: Pos2, to: Pos2) {
+    pub(super) fn drag(&mut self, from: Pos2, to: Pos2) {
         self.drag_with(NONE, PointerButton::Primary, from, to);
     }
 
-    fn key(&mut self, mods: Modifiers, key: Key) {
+    pub(super) fn key(&mut self, mods: Modifiers, key: Key) {
         for pressed in [true, false] {
             self.step(mods, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods }]);
         }
         self.rest();
     }
 
-    fn event(&mut self, e: Event) {
+    pub(super) fn event(&mut self, e: Event) {
         self.step(CTRL, vec![e]);
         self.rest();
     }

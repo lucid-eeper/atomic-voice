@@ -16,7 +16,7 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
 
 /// Tag used for whole-file plays from the session list: the take's index, offset so it never
 /// collides with a sentence id.
-const FILE_TAG_BASE: usize = usize::MAX / 2;
+pub(super) const FILE_TAG_BASE: usize = usize::MAX / 2;
 
 impl VoiceApp {
     /// Load the take index for the current script and mark its recorded sentences.
@@ -154,18 +154,22 @@ impl VoiceApp {
         if std::env::var_os("AV_TEST_PROFILE").is_none() {
             return;
         }
-        let wav = PathBuf::from(wav);
+        let wavs: Vec<PathBuf> = std::env::split_paths(&wav).collect();
+        let Some(wav) = wavs.first().cloned() else { return };
         self.take_book.add_take("Take 01".into(), wav.clone(), &[(0, 0.0, 1.0), (1, 1.0, 2.0), (2, 2.0, 3.0)]);
         self.take_book.add_take("Take 02".into(), wav.clone(), &[(1, 0.5, 1.8)]);
-        for n in ["Take 01", "Take 02"] {
+        for i in 0..wavs.len().max(2) {
+            let file = wavs.get(i).unwrap_or(&wav).clone();
+            let seconds = hound::WavReader::open(&file).map_or(4.0, |r| r.duration() as f32 / r.spec().sample_rate as f32);
             self.session_takes.push(TakeReport {
-                name: n.into(),
+                name: format!("Take {:02}", i + 1),
                 raw_path: None,
-                processed_path: Some(wav.clone()),
-                loudness: Loudness { seconds: 4.0, lufs: -20.5, rms_db: -21.0, peak_db: -4.0, noise_floor_db: -62.0 },
+                processed_path: Some(file),
+                loudness: Loudness { seconds, lufs: -20.5, rms_db: -21.0, peak_db: -4.0, noise_floor_db: -62.0 },
                 dropped_samples: 0,
             });
         }
+        self.selected_take = Some(self.session_takes.len() - 1);
         self.sync_takes_with_doc();
         if let Some(w) = self.reader_doc.sentence_start(1) {
             self.reader_follower.jump_to(&self.reader_doc, w);

@@ -79,6 +79,9 @@ pub(super) enum Ic {
     Restore,
     Close,
     ExitFull,
+    Play,
+    Stop,
+    Bars,
 }
 
 /// Line icons on a 24-unit grid, like the ones in the approved picture.
@@ -130,6 +133,17 @@ pub(super) fn icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) 
             line(&[(20.0, 12.0), (20.0, 15.0)]);
             for x in [3.5, 16.5] {
                 p.rect_stroke(Rect::from_min_max(at(x, 14.0), at(x + 4.0, 20.5)), 1.8 * k, st, egui::StrokeKind::Middle);
+            }
+        }
+        Ic::Play => {
+            p.add(egui::Shape::convex_polygon(vec![at(7.5, 5.0), at(18.5, 12.0), at(7.5, 19.0)], col, Stroke::NONE));
+        }
+        Ic::Stop => {
+            p.rect_filled(Rect::from_center_size(c, egui::Vec2::splat(12.0 * k)), 0.0, col);
+        }
+        Ic::Bars => {
+            for (x, y) in [(5.0, 15.0), (9.7, 8.0), (14.3, 11.0), (19.0, 17.0)] {
+                line(&[(x, y), (x, 20.0)]);
             }
         }
         Ic::Plus => {
@@ -202,6 +216,7 @@ pub(super) fn btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Option<
     let fade = if enabled { 1.0 } else { 0.4 };
     let p = ui.painter();
     p.rect_filled(rect, 0.0, alpha(fill, fade));
+    let line = if resp.has_focus() { pal.ink } else { line };
     p.rect_stroke(rect, 0.0, Stroke::new(2.0, alpha(line, fade)), egui::StrokeKind::Inside);
     let fg = alpha(fg, fade);
     let dy = if enabled && resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
@@ -322,6 +337,38 @@ pub(super) enum Menu {
     SendTo,
     HearOn,
     BoxTools,
+}
+
+/// What the middle of the bottom bar is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Centre {
+    /// Audio on or off, and what that means.
+    Audio,
+    Booth,
+}
+
+/// Labels beside the record button, short ones when there is little room.
+pub(super) struct CentreLabels {
+    left: (&'static str, f32),
+    right: (&'static str, f32),
+    width: f32,
+}
+
+const REC_W: f32 = 72.0;
+
+impl Centre {
+    fn labels(self, ui: &egui::Ui, room: f32) -> CentreLabels {
+        let sets: &[(&'static str, &'static str)] = match self {
+            Centre::Audio => &[("", "")],
+            Centre::Booth => &[("START OVER", "PLAY TAKE"), ("START OVER", "PLAY")],
+        };
+        let make = |(l, r): (&'static str, &'static str)| {
+            let (a, b) = (btn_w(ui, l, 13.0, false), btn_w(ui, r, 13.0, false));
+            CentreLabels { left: (l, a), right: (r, b), width: a + b + REC_W + 24.0 }
+        };
+        let fits = sets.iter().map(|s| make(*s)).find(|c| c.width <= room);
+        fits.unwrap_or_else(|| make(sets[sets.len() - 1]))
+    }
 }
 
 /// What the bottom bar says about the audio.
@@ -619,8 +666,14 @@ impl VoiceApp {
         let words = [(&status.head, 13.0), (&status.line, 12.0)].map(|(t, s)| measure_mono_text_w(ui, t, s)).into_iter().fold(0.0, f32::max);
         let left_min = mute.right() + 14.0;
         let dev_min = if tiny { 150.0 } else if narrow { 190.0 } else { 240.0 };
+        let centre = self.centre_of_page();
         let sw = words.max(181.0).min((hear.left() - 20.0 - left_min - dev_min - 20.0 - bw - 12.0).max(60.0));
-        let cw = bw + 12.0 + sw;
+        let room = hear.left() - 20.0 - left_min - dev_min - 20.0;
+        let labels = centre.labels(ui, room);
+        let cw = match centre {
+            Centre::Audio => bw + 12.0 + sw,
+            _ => labels.width,
+        };
         let cx = (bar.center().x - cw * 0.5).min(hear.left() - 20.0 - cw).max(left_min + dev_min + 20.0).round();
         let dev_w = (cx - 20.0 - left_min).min(300.0);
 
@@ -652,6 +705,11 @@ impl VoiceApp {
             self.open_menu(Menu::Mic, anchor);
         }
 
+        if centre != Centre::Audio {
+            self.centre_ui(ui, pal, Pos2::new(cx, cy), centre, labels);
+            return;
+        }
+
         // Centre: audio on or off, and what that means
         let r = Rect::from_center_size(Pos2::new(cx + bw * 0.5, cy), egui::vec2(bw, 46.0));
         let look = if shown_on { Look::Outline } else { Look::Main };
@@ -671,6 +729,62 @@ impl VoiceApp {
         }
         if !status.tip.is_empty() {
             let _ = resp.on_hover_text(status.tip);
+        }
+    }
+
+    fn centre_of_page(&self) -> Centre {
+        match self.page {
+            AppPage::Booth => Centre::Booth,
+            _ => Centre::Audio,
+        }
+    }
+
+    /// Record, and what goes with it, on the recording pages.
+    fn centre_ui(&mut self, ui: &mut egui::Ui, pal: Palette, at: Pos2, centre: Centre, l: CentreLabels) {
+        let place = |x: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, at.y - h * 0.5), egui::vec2(w, h));
+        let left = place(at.x, l.left.1, 36.0);
+        let rec = place(left.right() + 12.0, REC_W, 52.0);
+        let right = place(rec.right() + 12.0, l.right.1, 36.0);
+        let recording = self.rec_now().is_some();
+        let waiting = self.tk.want;
+        let ready = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) || self.devices_ready();
+        let tip = if recording {
+            "Stop and keep the take (Space)"
+        } else if waiting {
+            "Recording starts when the audio is on. Click to cancel"
+        } else if !ready {
+            "Pick a microphone and a virtual mic first"
+        } else if self.is_live() {
+            "Record a take (Space)"
+        } else {
+            "Turn the audio on and record (Space)"
+        };
+        if super::booth::record_btn(ui, pal, rec, recording || waiting, ready || recording).on_hover_text(tip).clicked() {
+            self.record_press();
+        }
+        match centre {
+            Centre::Audio => {}
+            Centre::Booth => {
+                if btn(ui, pal, "start_over", left, None, l.left.0, 13.0, Look::Outline, recording)
+                    .on_hover_text("Ends this take and starts a new one right away. The ended take stays in the list")
+                    .clicked()
+                {
+                    self.start_over();
+                }
+                let playing = self.playing_take().is_some();
+                let take = self.selected_take.filter(|i| *i < self.session_takes.len());
+                let label = if playing { "STOP" } else { l.right.0 };
+                if btn(ui, pal, "play_take", right, None, label, 13.0, Look::Outline, playing || (take.is_some() && !recording))
+                    .on_hover_text(if take.is_none() { "Record a take first" } else { "Hear the selected take in your headphones" })
+                    .clicked()
+                {
+                    match take {
+                        _ if playing => self.stop_playback(),
+                        Some(i) => self.play_take(i, 0.0),
+                        None => {}
+                    }
+                }
+            }
         }
     }
 
@@ -749,6 +863,16 @@ impl VoiceApp {
             let _ = menu_row(ui, pal, "No microphone found", "Plug one in, then look again.", false);
         }
         menu_rule(ui, pal);
+        // The recording pages have no button for it in the bottom bar.
+        let on = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
+        if on && self.rec_now().is_none() && menu_row(ui, pal, "Stop audio", "Your apps hear silence until you go live again.", false) {
+            self.stop();
+            done = true;
+        }
+        if !on && self.devices_ready() && menu_row(ui, pal, "Go live", "Turns the mic on for your apps.", false) {
+            self.start();
+            done = true;
+        }
         if menu_row(ui, pal, "Look for devices again", "", false) {
             self.refresh_devices();
         }

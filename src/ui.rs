@@ -41,11 +41,18 @@ mod chainui;
 mod editor;
 #[path = "ui_boxes.rs"]
 mod boxes;
+#[path = "ui_booth.rs"]
+mod booth;
 #[cfg(test)]
 #[path = "ui_boxes_tests.rs"]
 mod boxes_tests;
+#[cfg(test)]
+#[path = "ui_pages_tests.rs"]
+mod pages_tests;
 
 const SETTINGS_KEY: &str = "voice-settings";
+const BOOK_FONT: &str = "Literata";
+const BOOK_BOLD: &str = "Literata Bold";
 
 const BAYER4: [[f32; 4]; 4] = [
     [0.0, 8.0, 2.0, 10.0],
@@ -395,6 +402,9 @@ pub struct VoiceApp {
     pdf_svc: crate::pdf::PdfService,
     pdfv: pdfui::PdfView,
     ed: edit_ui::EditState,
+    tk: booth::TakesUi,
+    /// The book fonts can be used (they arrive one frame after they are asked for).
+    book_fonts: Option<bool>,
     addons: crate::addons::AddonManager,
 
     // Real-time AI Voice Conversion (RVC on RTX GPU). Only in builds with the ai-voice feature.
@@ -666,6 +676,8 @@ impl VoiceApp {
             pdf_svc: crate::pdf::PdfService::default(),
             pdfv: pdfui::PdfView::default(),
             ed: edit_ui::EditState::default(),
+            tk: booth::TakesUi::default(),
+            book_fonts: None,
             addons: crate::addons::AddonManager::default(),
             #[cfg(feature = "ai-voice")]
             rvc: crate::rvc::RvcBridge::start(),
@@ -2144,6 +2156,7 @@ impl VoiceApp {
         self.last_start = std::time::Instant::now();
         self.rv.loud.clear();
         self.rv.wave.clear();
+        self.wave_restarted();
         self.last_cb_count = 0;
         self.last_cb_advance = std::time::Instant::now();
         let cfg = EngineConfig {
@@ -2196,6 +2209,7 @@ impl VoiceApp {
     }
 
     fn record_take_result(&mut self, res: Result<TakeReport, String>) {
+        self.take_ended(&res);
         if let Ok(ref rep) = res {
             self.attach_take_marks(rep);
             self.session_takes.push(rep.clone());
@@ -2233,8 +2247,9 @@ impl VoiceApp {
                 self.mark_rec.clear();
                 // Integrated loudness and range then describe this take.
                 self.rv.loud.reset();
-                if let Err(e) = r.start(spec) {
-                    self.last_take = Some(Err(format!("{e:#}")));
+                match r.start(spec) {
+                    Ok(name) => self.take_started(name),
+                    Err(e) => self.last_take = Some(Err(format!("{e:#}"))),
                 }
             }
         }
@@ -2318,6 +2333,7 @@ impl VoiceApp {
 
     fn stop(&mut self) {
         self.auto_reconnect = false;
+        self.tk.want = false;
         let take_res = if let EngineState::Running { rec, .. } = &self.state {
             if rec.is_recording() {
                 Some(rec.stop().map_err(|e| format!("{e:#}")))
@@ -2399,6 +2415,20 @@ impl VoiceApp {
                         self.start();
                     }
                 }
+            }
+        }
+
+        // The record button was pressed while the audio was off.
+        if self.tk.want {
+            match &self.state {
+                EngineState::Running { rec, .. } => {
+                    self.tk.want = false;
+                    if !rec.is_recording() {
+                        self.toggle_recording();
+                    }
+                }
+                EngineState::Failed(_) | EngineState::Stopped => self.tk.want = false,
+                EngineState::Starting { .. } => {}
             }
         }
 
@@ -2541,6 +2571,37 @@ impl VoiceApp {
                 st.text_styles.insert(egui::TextStyle::Body, egui::FontId::monospace(11.0));
             });
             self.applied_theme = Some((self.s.theme, sys_dark));
+        }
+    }
+
+    /// Adds the book fonts to the app's own on the first frame.
+    fn sync_book_fonts(&mut self, ctx: &egui::Context) {
+        if self.book_fonts == Some(true) {
+            return;
+        }
+        if self.book_fonts.is_none() {
+            let mut f = egui::FontDefinitions::default();
+            let rest = f.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+            for (name, data) in [
+                (BOOK_FONT, &include_bytes!("../assets/fonts/Literata-Regular.ttf")[..]),
+                (BOOK_BOLD, &include_bytes!("../assets/fonts/Literata-Bold.ttf")[..]),
+            ] {
+                f.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(data)));
+                // Signs the book font lacks come from the app's other fonts.
+                let list = std::iter::once(name.to_string()).chain(rest.iter().cloned()).collect();
+                f.families.insert(egui::FontFamily::Name(name.into()), list);
+            }
+            ctx.set_fonts(f);
+        }
+        self.book_fonts = Some(ctx.fonts(|f| f.definitions().families.contains_key(&egui::FontFamily::Name(BOOK_FONT.into()))));
+        ctx.request_repaint();
+    }
+
+    /// Literata, for scripts and lyrics.
+    fn book_font(&self, size: f32, bold: bool) -> egui::FontId {
+        match self.book_fonts {
+            Some(true) => egui::FontId::new(size, egui::FontFamily::Name(if bold { BOOK_BOLD } else { BOOK_FONT }.into())),
+            _ => egui::FontId::proportional(size),
         }
     }
 
@@ -3714,6 +3775,7 @@ impl VoiceApp {
         let t_frame = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         self.sync_app_size(&ctx);
+        self.sync_book_fonts(&ctx);
         let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
         self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
@@ -3861,7 +3923,7 @@ impl VoiceApp {
                         self.stop_playback();
                     } else {
                         self.punch_roll_until = None;
-                        self.toggle_recording();
+                        self.record_press();
                     }
                 }
             if self.page == AppPage::Edit && !mods.alt {
@@ -3911,6 +3973,7 @@ impl VoiceApp {
         self.apply_theme(&ctx);
         self.log_window(&ctx);
         self.tick_playback(&ctx);
+        self.tick_takes(&ctx);
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
         self.tick_self_screenshot(&ctx);
@@ -4153,8 +4216,8 @@ impl VoiceApp {
         }
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
-        // The Chain page draws right up to the window's edges; the others keep a margin.
-        let margin = if self.page == AppPage::Chain { Margin::ZERO } else { Margin::symmetric(14, 10) };
+        // The new pages draw right up to the window's edges; the others keep a margin.
+        let margin = if matches!(self.page, AppPage::Chain | AppPage::Booth) { Margin::ZERO } else { Margin::symmetric(14, 10) };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(margin))
             .show(ui, |ui| match self.page {
@@ -5442,212 +5505,6 @@ impl VoiceApp {
                 self.reader_follower.set_page(&self.reader_doc, (cur_page + 1).min(total_pages - 1));
                 self.scroll_to_active_word = true;
             }
-        });
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Page 3: 03 // BOOTH (Dedicated Singing & Vocal Recording Workspace)
-// ---------------------------------------------------------------------------
-
-impl VoiceApp {
-    /// A line of guidance in the middle of the Booth waveform while it has nothing to show.
-    fn booth_wave_hint(&self, p: &egui::Painter, r: Rect, pal: Palette, running: bool) {
-        let msg = if !running {
-            "PRESS START TO SEE YOUR VOICE HERE"
-        } else if self.s.muted {
-            "MIC MUTED · UNMUTE TO SEE YOUR VOICE"
-        } else if self.out_is_silent {
-            "SING OR SPEAK · YOUR WAVEFORM SHOWS HERE"
-        } else {
-            return;
-        };
-        if self.is_real(VisualPanel::Wave) {
-            self.booth_wave_hint_real(p, r, pal, msg);
-            return;
-        }
-        let g = p.layout_no_wrap(msg.to_string(), egui::FontId::monospace(12.0), pal.muted);
-        let br = Rect::from_center_size(r.center(), g.size() + egui::vec2(24.0, 14.0));
-        p.rect_filled(br, 0.0, pal.bg);
-        p.rect_stroke(br, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        p.galley(br.center() - g.size() / 2.0, g, pal.muted);
-    }
-
-    fn booth_page_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let total_w = ui.available_width();
-        let total_h = ui.available_height();
-        let gap = 12.0;
-        let min_left = 360.0;
-        let min_right = 260.0;
-        let usable = (total_w - gap).max(min_left + min_right);
-        let left_w = (usable * 0.62).clamp(min_left, (usable - min_right).max(min_left));
-        let right_w = (usable - left_w).max(min_right);
-
-        let rec = match &self.state {
-            EngineState::Running { rec, .. } => Some(rec.clone()),
-            _ => None,
-        };
-        let running = matches!(self.state, EngineState::Running { .. }) || self.rv.demo.is_some();
-        let recording = rec.as_ref().is_some_and(|r| r.is_recording());
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-
-            // Left 62%: Header + Lyrics Pad (optional) + Live Bayer Waveform + Frequency Activity Strip
-            ui.allocate_ui_with_layout(
-                egui::vec2(left_w, total_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(left_w);
-                    ui.set_min_width(left_w);
-                    ui.set_max_width(left_w);
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    ink_frame(pal, pal.recessed).show(ui, |ui| {
-                        ui.set_width((left_w - 18.0).max(200.0));
-                        ui.set_min_height(total_h - 18.0);
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                            ui.label(RichText::new(format!("VOCAL BOOTH // CH {}", self.s.input_channel)).monospace().strong().size(12.0).color(pal.ink));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ink_toggle_w(ui, pal, "LYRICS PAD", &mut self.s.booth_show_lyrics, 96.0, 24.0);
-                                if ink_button(ui, pal, "APPLY SINGING SETUP (NATURAL PRESET, DENOISE OFF)", false, !recording, 24.0) {
-                                    self.s.load_preset("natural");
-                                    self.s.ns_mode = NsMode::Off as u32;
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-
-                        let inner_h = (total_h - 58.0).max(240.0);
-                        // The analyser under the waveform: Realistic is resizable, Blueprint is a fixed strip.
-                        let real_freq = self.is_real(crate::settings::VisualPanel::Freq);
-                        let freq_h = if real_freq { self.s.booth_freq_h.clamp(48.0, (inner_h * 0.6).max(60.0)) } else { 32.0 };
-                        let strip_h = freq_h + if real_freq { 12.0 } else { 0.0 };
-                        if self.s.booth_show_lyrics {
-                            let pad_h = (inner_h * 0.54).max(120.0);
-                            let wave_h = (inner_h - pad_h - strip_h - 14.0).max(80.0);
-                            ink_frame(pal, pal.surface).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                egui::ScrollArea::vertical().max_height(pad_h - 12.0).show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut self.s.booth_lyrics)
-                                            .desired_width(f32::INFINITY)
-                                            .desired_rows(8)
-                                            .font(egui::FontId::proportional(16.0))
-                                            .hint_text("Paste or write vocal lyrics / cue notes here...")
-                                            .frame(egui::Frame::NONE),
-                                    );
-                                });
-                            });
-                            ui.add_space(6.0);
-                            let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), wave_h), egui::Sense::hover());
-                            self.live_wave(ui, w_rect, pal, running, "booth_wave");
-                            self.booth_wave_hint(ui.painter(), w_rect, pal, running);
-                        } else {
-                            let wave_h = (inner_h - strip_h - 8.0).max(140.0);
-                            let (w_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), wave_h), egui::Sense::hover());
-                            self.live_wave(ui, w_rect, pal, running, "booth_wave");
-                            self.booth_wave_hint(ui.painter(), w_rect, pal, running);
-                        }
-                        if real_freq {
-                            ui.add_space(1.0);
-                            let max_f = (inner_h * 0.6).max(60.0);
-                            graph_resize_grip(ui, pal, &mut self.s.booth_freq_h, 48.0, max_f, 96.0, true);
-                            ui.add_space(1.0);
-                        } else {
-                            ui.add_space(6.0);
-                        }
-                        self.freq_strip(ui, pal, "booth_freq", freq_h);
-                    });
-                },
-            );
-
-            ui.add_space(4.0);
-
-            // Right 38%: Dedicated Vocal Transport + Meters + Monitor Trim + Session Takes
-            ui.allocate_ui_with_layout(
-                egui::vec2(right_w, total_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(right_w);
-                    ui.set_min_width(right_w);
-                    ui.set_max_width(right_w);
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    let inner_w = (right_w - 20.0).max(180.0);
-
-                    // Bento 1: Vocal Transport + 4-Cell Meters
-                    ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(inner_w);
-                        ui.set_max_width(inner_w);
-                        let w = inner_w;
-                        section_title(ui, pal, "VOCAL TRANSPORT");
-                        ui.add_space(6.0);
-
-                        self.transport_ui(ui, pal, w, "RECORD TAKE", false);
-
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                            if !recording {
-                                ink_toggle_w(ui, pal, "RAW", &mut self.s.rec_raw, 52.0, 22.0);
-                                ink_toggle_w(ui, pal, "PROCESSED", &mut self.s.rec_processed, 92.0, 22.0);
-                                ink_segmented_h(ui, pal, &mut self.s.rec_format, &[(RecFormat::Int24, "24-BIT"), (RecFormat::Float32, "32-BIT FLOAT")], true, 22.0);
-                            }
-                            if ink_button_w(ui, pal, "FOLDER", false, true, 58.0, 22.0) {
-                                let d = self.rec_dir();
-                                let _ = std::fs::create_dir_all(&d);
-                                open_folder(&d);
-                            }
-                        });
-
-                        ui.add_space(6.0);
-                        if self.is_real(VisualPanel::Meters) {
-                            self.real_meters_ui(ui, pal, w, running, "booth_meters");
-                        } else {
-                        let cell_w = ((w - 12.0) / 4.0).max(38.0).floor();
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let cells = [
-                                ("IN", if !running || self.shown_in_db <= -65.0 { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_in_db) }, pal.ok),
-                                ("OUT", if !running || self.out_is_silent { "-∞".to_string() } else { format!("{:+.0}dB", self.shown_out_db) }, pal.ink),
-                                ("GATE", if !self.s.gate_on { "OFF".to_string() } else if self.gate_open { "OPEN".to_string() } else { "SHUT".to_string() }, if self.gate_open { pal.ok } else { pal.amber }),
-                                ("COMP", format!("{:.1}", self.comp_gr_db), if self.comp_gr_db < -0.5 { pal.accent } else { pal.muted }),
-                            ];
-                            for (lbl, val, col) in cells {
-                                let (cr, _) = ui.allocate_exact_size(egui::vec2(cell_w, 22.0), egui::Sense::hover());
-                                let cr = snap_rect(cr);
-                                let cp = ui.painter();
-                                cp.rect_filled(cr, 0.0, pal.recessed);
-                                cp.rect_stroke(cr, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                                let lbl_r = Rect::from_min_max(Pos2::new(cr.left() + 2.0, cr.top()), Pos2::new(cr.center().x, cr.bottom()));
-                                let val_r = Rect::from_min_max(Pos2::new(cr.center().x - 2.0, cr.top()), Pos2::new(cr.right() - 2.0, cr.bottom()));
-                                paint_fitted_text(cp, lbl_r, egui::Align2::LEFT_CENTER, lbl, 9.0, 7.0, pal.muted);
-                                paint_fitted_text(cp, val_r, egui::Align2::RIGHT_CENTER, &val, 9.5, 7.0, col);
-                            }
-                        });
-                        }
-                    });
-
-                    ui.add_space(6.0);
-
-                    // Bento 2: Monitor Trim + Session Takes
-                    ink_frame(pal, pal.surface).show(ui, |ui| {
-                        ui.set_width(inner_w);
-                        ui.set_max_width(inner_w);
-                        ink_scrub_bar(ui, pal, "IN GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, " dB", true, inner_w);
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ink_toggle_w(ui, pal, "MONITOR", &mut self.s.monitor_on, 78.0, 24.0);
-                            let mw = (inner_w - 78.0 - 6.0).max(60.0);
-                            ink_scrub_bar(ui, pal, "VOL", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, " dB", self.s.monitor_on, mw);
-                        });
-                        ui.add_space(6.0);
-                        section_title(ui, pal, "SESSION TAKES");
-                        self.session_takes_list_ui(ui, pal, inner_w, (total_h - 270.0).max(110.0), false);
-                    });
-                },
-            );
         });
     }
 }

@@ -15,7 +15,7 @@ const GUTTER: f32 = 44.0;
 /// Columns never get narrower than this; a longer chain scrolls sideways.
 const MIN_COL: f32 = 104.0;
 /// dB lines behind the wave.
-const MARKS: [f32; 4] = [-6.0, -12.0, -24.0, -36.0];
+pub(super) const MARKS: [f32; 4] = [-6.0, -12.0, -24.0, -36.0];
 /// Square size of the Dots style.
 const CELL: f32 = 4.0;
 
@@ -151,6 +151,13 @@ impl WaveInk {
     }
 }
 
+impl WaveInk {
+    /// Sound that is heard but not kept, on the recording pages.
+    pub fn idle(pal: Palette) -> Self {
+        WaveInk { peak: alpha(if pal.dark { pal.slate() } else { pal.border }, 0.5), ..WaveInk::new(pal, true) }
+    }
+}
+
 /// 8 x 8 ordered dither, 0..1.
 pub(super) fn bayer(x: i64, y: i64) -> f32 {
     let (x, y) = ((x & 7) as u32, (y & 7) as u32);
@@ -162,7 +169,7 @@ pub(super) fn bayer(x: i64, y: i64) -> f32 {
 }
 
 /// Adds one time step of the wave at `x`, `w` wide, around `mid`.
-fn wave_step(m: &mut egui::Mesh, x: f32, w: f32, mid: f32, half: f32, s: &Slice, ink: &WaveInk) {
+pub(super) fn wave_step(m: &mut egui::Mesh, x: f32, w: f32, mid: f32, half: f32, s: &Slice, ink: &WaveInk) {
     let up = |v: f32| (wave_height(to_db(v)) * half).max(0.5);
     let mut bar = |hi: f32, lo: f32, col: Color32| m.add_colored_rect(Rect::from_min_max(Pos2::new(x, mid - hi), Pos2::new(x + w, mid + lo)), col);
     let (hi, lo) = (up(s.hi), up(-s.lo));
@@ -240,6 +247,41 @@ pub(super) fn paint_wave(p: &egui::Painter, h: &StageHistory, col: Column, x0: f
         while x < x1 {
             let row = head - 1 - ((x - newest) / scale) as i64;
             if let Some(s) = slice(h, col, row) {
+                wave_step(&mut m, x, (x1 - x).min(1.0), mid, half, &s, ink);
+            }
+            x += 1.0;
+        }
+    }
+    p.add(m);
+}
+
+/// Draws a track between `x0` and `x1` the way a recorder does: the newest sound at `newest`
+/// on the right, older to the left, one row per point.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_wave_back(p: &egui::Painter, h: &StageHistory, track: usize, x0: f32, x1: f32, newest: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool) {
+    let col = Column { track, before: track, lag: 0, clean: None };
+    let head = h.head() as i64;
+    let mut m = egui::Mesh::default();
+    if dots {
+        let per = CELL as i64;
+        let last = head / per;
+        let n0 = ((newest - x1) / CELL).round() as i64;
+        let n1 = ((newest - x0) / CELL).round() as i64;
+        for n in n0..n1 {
+            let end = (last - n) * per - 1;
+            let mut s: Option<Slice> = None;
+            for q in (end - per + 1..=end).filter_map(|r| slice(h, col, r)) {
+                let a = s.get_or_insert(q);
+                *a = Slice { lo: a.lo.min(q.lo), hi: a.hi.max(q.hi), rms: a.rms.max(q.rms), ..Slice::default() };
+            }
+            if let Some(s) = s {
+                wave_dots(&mut m, newest - (n + 1) as f32 * CELL, last - n, CELL, mid, half, &s, ink);
+            }
+        }
+    } else {
+        let mut x = x0;
+        while x < x1 {
+            if let Some(s) = slice(h, col, head - (newest - x) as i64) {
                 wave_step(&mut m, x, (x1 - x).min(1.0), mid, half, &s, ink);
             }
             x += 1.0;
