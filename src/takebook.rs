@@ -32,7 +32,13 @@ pub struct TakeBook {
     /// Sentence -> index into `marks` chosen as the keeper. Missing = the latest take.
     #[serde(default)]
     pub keepers: BTreeMap<usize, usize>,
+    /// How sentences were counted when this was saved, see `RULE`.
+    #[serde(default)]
+    pub rule: u8,
 }
+
+/// 0 = every full stop ended a sentence, 1 = "Mr." and `"Stop!" he said.` do not.
+const RULE: u8 = 1;
 
 /// Seconds the follower trails the voice; marks start this much earlier.
 pub const FOLLOW_LAG: f64 = 0.8;
@@ -51,7 +57,7 @@ pub fn hash_text(text: &str) -> u64 {
 
 impl TakeBook {
     pub fn new(doc_hash: u64) -> Self {
-        TakeBook { doc_hash, ..Default::default() }
+        TakeBook { doc_hash, rule: RULE, ..Default::default() }
     }
 
     fn path_in(dir: &Path, doc_hash: u64) -> PathBuf {
@@ -68,6 +74,36 @@ impl TakeBook {
             .unwrap_or_else(|| TakeBook::new(doc_hash));
         tb.prune_missing();
         tb
+    }
+
+    /// Books saved by an older version: give the marks the sentence numbers of today. `now[i]` =
+    /// the sentence that old sentence `i` is in. Two old ones in one, read one after the
+    /// other, become one mark. True if something changed.
+    pub fn renumber(&mut self, now: &[usize]) -> bool {
+        if self.rule >= RULE {
+            return false;
+        }
+        self.rule = RULE;
+        let mut marks: Vec<Mark> = Vec::new();
+        let mut moved = Vec::new();
+        let mut last_old = usize::MAX;
+        for m in std::mem::take(&mut self.marks) {
+            let old = m.sentence;
+            let sentence = now.get(old).copied().unwrap_or(old);
+            match marks.last_mut() {
+                Some(p) if p.file == m.file && p.sentence == sentence && old == last_old.wrapping_add(1) => p.end = p.end.max(m.end),
+                _ => marks.push(Mark { sentence, ..m }),
+            }
+            moved.push(marks.len() - 1);
+            last_old = old;
+        }
+        self.marks = marks;
+        for (s, k) in std::mem::take(&mut self.keepers) {
+            if let Some(&k) = moved.get(k) {
+                self.keepers.entry(now.get(s).copied().unwrap_or(s)).or_insert(k);
+            }
+        }
+        true
     }
 
     /// Write via temp file + rename.
@@ -215,6 +251,23 @@ impl MarkRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_of_older_books_follow_their_sentences() {
+        let doc = crate::reader::ReaderDoc::from_text("t", "Then Mr. Smith left. \"Stop!\" he said. The end.");
+        let now = doc.old_sentences();
+        assert_eq!(now, [0, 0, 1, 1, 2]);
+        let mut tb = TakeBook { doc_hash: 1, ..Default::default() };
+        tb.add_take("a".into(), "a.wav".into(), &[(0, 0.0, 1.0), (1, 1.0, 2.0), (2, 2.0, 3.0), (3, 3.0, 4.0), (4, 4.0, 5.0)]);
+        tb.add_take("b".into(), "b.wav".into(), &[(3, 0.0, 1.0)]);
+        tb.set_keeper(2, 2);
+        assert!(tb.renumber(&now));
+        let got: Vec<_> = tb.marks.iter().map(|m| (m.file, m.sentence, m.start, m.end)).collect();
+        assert_eq!(got, [(0, 0, 0.0, 2.0), (0, 1, 2.0, 4.0), (0, 2, 4.0, 5.0), (1, 1, 0.0, 1.0)]);
+        assert_eq!(tb.keeper(1), Some(1));
+        assert!(!tb.renumber(&now), "only once");
+        assert!(!TakeBook::new(1).renumber(&now));
+    }
 
     #[test]
     fn mark_recorder_splits_sentences_with_lag() {

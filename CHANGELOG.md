@@ -1,6 +1,13 @@
 # Atomic Voice — Changelog
 
 ## Unreleased
+- VOICE CHECK, in the preset menu: read a few lines, and the app works out the input gain, low cut, gate, EQ, de-esser, compressor and loudness for your voice, your mic and your room. Listen to yourself before and after, then choose. It is saved as the preset MY VOICE, and one click takes you back.
+- AUDIOBOOK: CHECK SCRIPT listens to a take and lists every word that was missed, added, read differently or said twice, and long pauses. Click a line to hear that place, or open it in EDIT. It runs on your PC with a speech model from Settings.
+- AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
+- The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
+- A take keeps its exact length when the disk is slow for a moment: what could not be saved becomes silence, so your voice stays in time with video.
+- Switching noise removal no longer interrupts your voice. The new one loads in the background and fades in.
+- Scripts: "Mr. Smith", initials and "Stop!" he said. stay in one sentence. Headings in Markdown files become chapters, and a sentence that begins with "Part of" is no longer taken for one. Your takes stay on their sentences.
 - New CHAIN page. You see your real voice travel through every effect, with its level after each one. Orange is your voice, teal is noise and what an effect takes away. Click an effect to change it below, with a live picture you can drag: frequencies with a dB scale for noise removal and EQ, levels over time for the compressor, gate, de-esser, limiter and leveler.
 - CHAIN: switch between Voice and Boxes. Boxes is a blueprint space: a grid that moves and zooms with the boxes, IN and OUT pins, arrows on the wires, and the settings of the box you click in a panel on the right that you can hide. Your layout and all the wiring stay as they are. Drag an effect in Voice, or use the arrows, to change the order.
 - New top bar, and a bar at the bottom of every page with mute, in and out levels, start and stop, the delay, and HEAR MYSELF with its volume.

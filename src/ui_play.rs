@@ -28,6 +28,22 @@ impl VoiceApp {
         let hash = hash_text(&self.reader_doc.raw_text);
         if self.take_book.doc_hash != hash || self.take_book.files.is_empty() {
             self.take_book = app_data_dir().map(|d| TakeBook::load(&d, hash)).unwrap_or_else(|| TakeBook::new(hash));
+            if let Some(d) = app_data_dir() {
+                let mut old = self.take_book.files.is_empty();
+                if old {
+                    // A Markdown book from before its headings kept their mark.
+                    let before = hash_text(&crate::reader::without_heading_marks(&self.reader_doc.raw_text));
+                    let mut tb = TakeBook::load(&d, before);
+                    old = before != hash && !tb.files.is_empty();
+                    if old {
+                        tb.doc_hash = hash;
+                        self.take_book = tb;
+                    }
+                }
+                if self.take_book.renumber(&self.reader_doc.old_sentences()) || old {
+                    let _ = self.take_book.save(&d);
+                }
+            }
         }
         let n_sent = self.reader_doc.tokens.last().map(|t| t.sentence_id + 1).unwrap_or(0);
         let ids: Vec<usize> = self.take_book.recorded_sentences().filter(|&s| s < n_sent).collect();

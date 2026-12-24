@@ -93,18 +93,51 @@ pub struct ReaderDoc {
     base_chapters: Vec<ChapterSpan>,
 }
 
+/// Text of a heading marked as in Markdown ("## The Harbour"); `None` for other lines.
+fn marked_heading(para: &str) -> Option<&str> {
+    let rest = para.trim_start_matches('#');
+    let level = para.len() - rest.len();
+    ((1..=6).contains(&level) && rest.starts_with(char::is_whitespace)).then(|| rest.trim()).filter(|r| !r.is_empty())
+}
+
+/// "3", "XII", "Twenty-One", "First" and the like.
+fn is_number_word(w: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred",
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    ];
+    let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+    !w.is_empty()
+        && (w.chars().all(|c| c.is_ascii_digit())
+            || w.chars().all(|c| "ivxlcdm".contains(c))
+            || w.split('-').all(|p| WORDS.contains(&p)))
+}
+
 fn is_chapter_heading(para: &str) -> bool {
     let t = para.trim();
     if t.is_empty() || t.len() > 80 {
         return false;
     }
-    let tl = t.to_ascii_lowercase();
-    tl.starts_with("chapter ")
-        || tl.starts_with("part ")
-        || tl.starts_with("prologue")
-        || tl.starts_with("epilogue")
-        || t.starts_with("# ")
-        || (t.starts_with('[') && t.ends_with(']'))
+    if marked_heading(t).is_some() || (t.starts_with('[') && t.ends_with(']')) {
+        return true;
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    // What follows starts a title, not the rest of a sentence.
+    let title = |w: Option<&&str>| w.is_none_or(|w| !w.starts_with(char::is_lowercase));
+    let first = words[0].trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+    match first.as_str() {
+        "chapter" | "part" | "book" if words.len() > 1 && is_number_word(words[1]) => {
+            let more = words[2..].iter().take_while(|w| is_number_word(w)).count();
+            title(words.get(2 + more))
+        }
+        // "Chapter the Last", but not "Part of him wanted to leave."
+        "chapter" => words.len() > 1 && words.len() <= 8 && !t.ends_with(['.', '!', '?', ',']),
+        "prologue" | "epilogue" | "introduction" | "foreword" | "preface" | "afterword" | "acknowledgements" | "acknowledgments" | "dedication" => {
+            words.len() == 1 || (words.len() <= 8 && words[1..].iter().all(|w| title(Some(w)) || w.len() <= 3))
+        }
+        _ => false,
+    }
 }
 
 impl ReaderDoc {
@@ -123,10 +156,10 @@ impl ReaderDoc {
 
         for para in paragraphs {
             if is_chapter_heading(para) {
-                let clean = para.trim_start_matches('#').trim().to_string();
-                heading_starts.push((clean, tokens.len()));
+                heading_starts.push((marked_heading(para).unwrap_or(para).to_string(), tokens.len()));
             }
-            let words: Vec<&str> = para.split_whitespace().collect();
+            // The # of a heading is not read aloud.
+            let words: Vec<&str> = marked_heading(para).unwrap_or(para).split_whitespace().collect();
             for (idx, w) in words.iter().enumerate() {
                 let para_end = idx + 1 == words.len();
                 tokens.push(WordToken {
@@ -137,7 +170,7 @@ impl ReaderDoc {
                     page_idx: 0,
                     skip: false,
                 });
-                if ends_sentence(w) || para_end {
+                if para_end || ends_sentence(w, words[idx + 1]) {
                     sentence_id += 1;
                 }
             }
@@ -150,7 +183,7 @@ impl ReaderDoc {
                 let count = i - start + 1;
                 let t = &tokens[i];
                 let should_break = (t.para_end && count >= 95)
-                    || (ends_sentence(&t.word) && count >= 135)
+                    || (tokens.get(i + 1).is_none_or(|n| n.sentence_id != t.sentence_id) && count >= 135)
                     || count >= 165
                     || i + 1 == tokens.len();
                 if should_break {
@@ -177,6 +210,10 @@ impl ReaderDoc {
                     sentence_total: 0,
                 });
             } else {
+                // A title page or opening before the first heading is a part of its own.
+                if heading_starts[0].1 > 0 {
+                    heading_starts.insert(0, ("Opening".into(), 0));
+                }
                 for (hi, (htitle, hstart)) in heading_starts.iter().enumerate() {
                     let start_word = *hstart;
                     let end_word = heading_starts
@@ -215,6 +252,19 @@ impl ReaderDoc {
             base_chapters: chapters.clone(),
             chapters,
         }
+    }
+
+    /// For each sentence as counted up to version 0.2.32, the sentence it is in now.
+    pub fn old_sentences(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut start = true;
+        for t in &self.tokens {
+            if start {
+                out.push(t.sentence_id);
+            }
+            start = t.para_end || ends_sentence_old(&t.word);
+        }
+        out
     }
 
     pub fn page_count(&self) -> usize {
@@ -315,9 +365,36 @@ impl ReaderDoc {
     }
 }
 
-fn ends_sentence(word: &str) -> bool {
+/// Up to version 0.2.32 every word with a full stop ended a sentence, "Mr." too. Only used to
+/// carry the takes of older books over (`ReaderDoc::old_sentences`).
+fn ends_sentence_old(word: &str) -> bool {
     let trimmed = word.trim_end_matches(['"', '\'', ')', ']', '”', '’']);
     trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…')
+}
+
+/// `word` is the last of its sentence and `next` starts a new one.
+fn ends_sentence(word: &str, next: &str) -> bool {
+    if !ends_sentence_old(word) {
+        return false;
+    }
+    let next = next.trim_start_matches(|c: char| !c.is_alphanumeric());
+    // "Stop!" he said. / at 9 a.m. on Monday / and then… nothing
+    if next.starts_with(char::is_lowercase) {
+        return false;
+    }
+    let w = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let Some(w) = w.strip_suffix('.') else { return true };
+    // Initials: J. R. Smith. But "It was I." is a sentence.
+    if w.chars().count() == 1 && w != "I" && w.chars().all(char::is_uppercase) {
+        return false;
+    }
+    match w.to_ascii_lowercase().as_str() {
+        "mr" | "mrs" | "ms" | "mx" | "dr" | "prof" | "st" | "rev" | "hon" | "gen" | "col" | "capt" | "lt" | "sgt" | "maj" | "cmdr" | "gov" | "sen"
+        | "rep" | "messrs" | "mme" | "mlle" | "mt" | "vs" | "e.g" | "i.e" | "cf" => false,
+        // No. 5, p. 12, Fig. 3, vol. 2
+        "no" | "nos" | "p" | "pp" | "fig" | "vol" | "ch" => !next.starts_with(|c: char| c.is_ascii_digit()),
+        _ => true,
+    }
 }
 
 pub fn normalize_word(w: &str) -> String {
@@ -833,12 +910,18 @@ fn normalize_prose(text: &str) -> String {
     out
 }
 
+/// The text as Markdown books were kept up to version 0.2.32, to find their takes.
+pub fn without_heading_marks(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').map(|l| if l.starts_with('#') { l.trim_start_matches('#').trim_start() } else { l }).collect();
+    lines.join("\n")
+}
+
 fn clean_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.replace("\r\n", "\n").lines() {
         let trimmed = line.trim();
-        let stripped = trimmed.trim_start_matches('#').trim_start();
-        let cleaned = stripped.replace("**", "").replace("__", "").replace('`', "");
+        // Headings keep their mark: it makes them chapters.
+        let cleaned = trimmed.replace("**", "").replace("__", "").replace('`', "");
         out.push_str(&cleaned);
         out.push('\n');
     }
@@ -1778,6 +1861,49 @@ mod tests {
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
     use std::io::Write;
+
+    fn sentences(text: &str) -> Vec<String> {
+        let d = ReaderDoc::from_text("t", text);
+        let mut out = vec![String::new(); d.sentence_count()];
+        d.tokens.iter().for_each(|t| out[t.sentence_id] += &format!("{} ", t.word));
+        out.iter().map(|s| s.trim().to_string()).collect()
+    }
+
+    #[test]
+    fn sentences_end_where_a_reader_would_stop() {
+        for whole in [
+            "Mr. Smith met Dr. Jones and Mrs. Lee.",
+            "J. R. Smith lived at 12 St. James Street.",
+            "\u{201c}Stop!\u{201d} he said.",
+            "We left at 9 a.m. on Monday.",
+            "And then\u{2026} nothing.",
+            "See No. 5 and p. 12 for more.",
+        ] {
+            assert_eq!(sentences(whole), [whole]);
+        }
+        assert_eq!(sentences("It was I. He knew. \"Who?\" \"Me.\" No. Then he left."), ["It was I.", "He knew.", "\"Who?\"", "\"Me.\"", "No.", "Then he left."]);
+    }
+
+    #[test]
+    fn chapters_are_headings_and_not_sentences() {
+        for h in ["Chapter One", "CHAPTER 12", "Chapter IV: The Harbour", "Chapter Twenty Two", "Chapter One. The Lighthouse Keeper.", "Part 2 \u{2013} Cobalt ink", "Part First", "Prologue", "Epilogue: Home", "# Later", "### The end of it", "[TRAILER]", "Chapter the Last", "Book Three"] {
+            assert!(is_chapter_heading(h), "{h}");
+        }
+        for s in ["Part of him wanted to leave.", "Part one of the plan was simple.", "Chapter after chapter went by.", "Chapter 3 was the hardest to write.", "Book a table for two.", "#hashtag", "Introduction of the new rule took a year.", ""] {
+            assert!(!is_chapter_heading(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn markdown_headings_become_chapters_and_are_not_read_with_their_mark() {
+        let text = clean_markdown("By **Me**\n\n# Rain\n\nIt rained.\n\n## Sun\n\nIt shone.\n");
+        let d = ReaderDoc::from_text("t", text.clone());
+        assert_eq!(d.chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Opening", "Rain", "Sun"]);
+        assert!(d.tokens.iter().all(|t| !t.word.contains('#')));
+        assert_eq!(d.chapters.iter().map(|c| c.sentence_total).sum::<usize>(), d.sentence_count());
+        // Takes of the same book from before are found again.
+        assert_eq!(without_heading_marks(&text), "By Me\n\nRain\n\nIt rained.\n\nSun\n\nIt shone.\n");
+    }
 
     /// Damaged or half-downloaded files must give an error or partial text, never a crash.
     #[test]

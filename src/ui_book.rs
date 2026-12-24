@@ -971,7 +971,7 @@ mod tests {
     #[test]
     fn headings_are_found_in_the_text() {
         let d = ReaderDoc::from_text("Book", "Chapter 1: Rain\n\nIt rained all day.\n\n# Later\n\nThe sun came out.");
-        assert_eq!(d.chapters.iter().map(|c| heading_len(&d, c)).collect::<Vec<_>>(), [3, 2]);
+        assert_eq!(d.chapters.iter().map(|c| heading_len(&d, c)).collect::<Vec<_>>(), [3, 1]);
         let d = ReaderDoc::from_text("Book", "It rained all day.\n\nThe sun came out.");
         assert_eq!(heading_len(&d, &d.chapters[0]), 0);
     }
