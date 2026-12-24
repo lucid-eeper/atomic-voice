@@ -500,6 +500,44 @@ mod tests {
 
     /// Same input through a model made here and one made on another thread: same output. This
     /// is what `Moved` relies on. The RTX part runs only where its SDK is installed.
+    /// The faster layers (`vendor/deep_filter/src/gru.rs`) clean the voice like the original
+    /// ones. In speech what differs is 65 to 90 dB below the voice. The models react far more
+    /// sharply to this buzz: one changed bit of input already makes 42 dB.
+    #[test]
+    fn fast_layers_sound_like_the_original() {
+        use df::gru::KEEP_ORIGINAL;
+        // A buzzing "voice" that comes and goes, with noise all the time.
+        let mut seed = 1u32;
+        let x: Vec<f32> = (0..480 * 200)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let t = i as f32 / 48_000.0;
+                let voice: f32 = (1..20).map(|h| (t * 140.0 * h as f32 * std::f32::consts::TAU).sin() / h as f32).sum();
+                0.1 * voice * (t * 9.0).sin().max(0.0) + 0.01 * (seed as f32 / u32::MAX as f32 - 0.5)
+            })
+            .collect();
+        for model in [DFN3_MODEL, DFN3_LL_MODEL] {
+            let run = |original: bool| {
+                KEEP_ORIGINAL.set(original);
+                let mut m = Dfn::load(model, 100.0, 0.0).unwrap();
+                KEEP_ORIGINAL.set(false);
+                let mut out = vec![0f32; x.len()];
+                for (i, o) in x.chunks_exact(FRAME).zip(out.chunks_exact_mut(FRAME)) {
+                    assert!(m.process(i, o, 100.0, 0.0).is_some());
+                }
+                out
+            };
+            let (a, b) = (run(true), run(false));
+            let power = |v: &mut dyn Iterator<Item = f32>| 10.0 * v.map(|x| x * x).sum::<f32>().max(1e-20).log10();
+            let under = power(&mut a.iter().copied()) - power(&mut a.iter().zip(&b).map(|(a, b)| a - b));
+            println!("difference {under:.1} dB under the voice");
+            assert!(under > 40.0, "{under}");
+            if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") {
+                assert!(a != b, "the fast layers were not used");
+            }
+        }
+    }
+
     #[test]
     fn models_can_be_loaded_on_another_thread() {
         let mut modes = vec![NsMode::Fast, NsMode::Best];

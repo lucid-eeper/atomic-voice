@@ -29,7 +29,7 @@ rtrb = "0.3"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nnnoiseless = { version = "0.5", default-features = false }
-deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", default-features = false, features = ["tract"] }
+deep_filter = { path = "vendor/deep_filter" }
 ndarray = "0.15"
 hound = "3"
 crossbeam-channel = "0.5"

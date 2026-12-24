@@ -9,7 +9,7 @@ Atomic Voice incorporates and links against the following open-source libraries 
 - **DeepFilterNet3** (`deep_filter` crate + `models/DeepFilterNet3_onnx.tar.gz`, `models/DeepFilterNet3_ll_onnx.tar.gz`)
   - Copyright (c) Hendrik Schröter
   - License: `MIT OR Apache-2.0`
-  - Source: <https://github.com/Rikorose/DeepFilterNet>
+  - Source: <https://github.com/Rikorose/DeepFilterNet>. A trimmed copy with faster GRU layers is in `vendor/deep_filter`.
 
 - **nnnoiseless** (Rust port of RNNoise)
   - Copyright (c) Joe Neeman (Rust port) / Jean-Marc Valin & Xiph.Org Foundation (RNNoise)

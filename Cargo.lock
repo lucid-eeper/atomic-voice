@@ -1142,10 +1142,8 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 [[package]]
 name = "deep_filter"
 version = "0.5.7-pre"
-source = "git+https://github.com/Rikorose/DeepFilterNet#7b14b895fe7fc42cab72b4a4c1e49c982bd6404b"
 dependencies = [
  "anyhow",
- "crossbeam-channel",
  "flate2",
  "itertools 0.12.1",
  "log",

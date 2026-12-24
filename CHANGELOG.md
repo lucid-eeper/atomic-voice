@@ -7,6 +7,7 @@
 - The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
 - A take keeps its exact length when the disk is slow for a moment: what could not be saved becomes silence, so your voice stays in time with video.
 - Switching noise removal no longer interrupts your voice. The new one loads in the background and fades in.
+- Noise removal "Fast" needs a little over half the processor time it did, and "Best" about a fifth less, with the same sound and delay.
 - Scripts: "Mr. Smith", initials and "Stop!" he said. stay in one sentence. Headings in Markdown files become chapters, and a sentence that begins with "Part of" is no longer taken for one. Your takes stay on their sentences.
 - New CHAIN page. You see your real voice travel through every effect, with its level after each one. Orange is your voice, teal is noise and what an effect takes away. Click an effect to change it below, with a live picture you can drag: frequencies with a dB scale for noise removal and EQ, levels over time for the compressor, gate, de-esser, limiter and leveler.
 - CHAIN: switch between Voice and Boxes. Boxes is a blueprint space: a grid that moves and zooms with the boxes, IN and OUT pins, arrows on the wires, and the settings of the box you click in a panel on the right that you can hide. Your layout and all the wiring stay as they are. Drag an effect in Voice, or use the arrows, to change the order.

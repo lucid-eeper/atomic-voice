@@ -2006,6 +2006,70 @@ mod tests {
         assert!(stats.stages.head() >= 470, "history was written");
     }
 
+    /// What the sound thread costs, and a fingerprint of what it plays (to prove a speed-up
+    /// changed nothing). `AV_WAV=<voice.wav> cargo test --release --lib sound_thread_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sound_thread_cost() {
+        let voice = crate::file::read_mono_48k(std::path::Path::new(&std::env::var("AV_WAV").expect("AV_WAV"))).unwrap();
+        let n = 48_000 * 60;
+        let x: Vec<f32> = voice.iter().copied().cycle().take(n).collect();
+        let full = [
+            StageKind::Hpf, StageKind::Denoise, StageKind::Gate, StageKind::Eq, StageKind::DeEss, StageKind::Comp, StageKind::Limiter,
+        ];
+        for (name, mode, shown) in [
+            ("no noise removal, hidden", NsMode::Off, false),
+            ("no noise removal, shown", NsMode::Off, true),
+            ("light, hidden", NsMode::Light, false),
+            ("light, shown", NsMode::Light, true),
+            ("fast, hidden", NsMode::Fast, false),
+        ] {
+            let mut best = f64::MAX;
+            let mut print = 0u64;
+            for _ in 0..3 {
+                let params = Arc::new(Params::default());
+                params.set_chain(&full);
+                params.ns_mode.store(mode as u32, Ordering::Relaxed);
+                params.ui_visible.store(shown, Ordering::Relaxed);
+                params.focus_stage.store(StageKind::Comp as u32, Ordering::Relaxed);
+                params.deesser_on.store(true, Ordering::Relaxed);
+                params.lowcut_on.store(true, Ordering::Relaxed);
+                params.lowcut_hz.set(80.0);
+                for (i, g) in [2.0, -3.0, 2.5, 3.0].into_iter().enumerate() {
+                    params.eq_gain[i].set(g);
+                }
+                let stats = Arc::new(Stats::default());
+                let (mut tx, rx) = rtrb::RingBuffer::new(n);
+                let (out_tx, mut out_rx) = rtrb::RingBuffer::new(n);
+                for &s in &x {
+                    tx.push(s).unwrap();
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let (_rec, _raw, proc) = crate::record::Recorder::new().unwrap();
+                let worker = {
+                    let (params, stats, stop) = (params.clone(), stats.clone(), stop.clone());
+                    thread::spawn(move || {
+                        let ns = Suppressor::new(mode == NsMode::Fast, mode, 100.0, 0.0, 1.0).unwrap();
+                        let t = Instant::now();
+                        // `stop` is only looked at between batches, so the whole minute is one batch.
+                        processing_thread(48_000.0, ns, rx, out_tx, None, proc, params, stats, stop, None, None);
+                        t.elapsed()
+                    })
+                };
+                while out_rx.slots() < n {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                stop.store(true, Ordering::Relaxed);
+                best = best.min(worker.join().unwrap().as_secs_f64());
+                print = 0xcbf2_9ce4_8422_2325;
+                while let Ok(s) = out_rx.pop() {
+                    print = (print ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            println!("{name:<26} {:6.2} % of a core   {print:016x}", best / 60.0 * 100.0);
+        }
+    }
+
     /// Level change (dB) of a sine at `hz` read at fractional position `t`.
     fn interp_gain_db(hz: f64, t: f64, f: impl Fn(&[f32], f64) -> f64) -> f64 {
         let w = std::f64::consts::TAU * hz / SAMPLE_RATE as f64;
