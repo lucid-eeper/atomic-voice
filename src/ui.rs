@@ -2701,7 +2701,10 @@ impl VoiceApp {
         let live_stats = match &self.state {
             EngineState::Running { stats, .. } => Some(stats.clone()),
             _ => self.rv.demo.as_mut().map(|d| {
+                // Timed on its own: it is most of a test copy's frame and never runs for real.
+                let t_demo = std::time::Instant::now();
                 d.tick(dt, &self.params);
+                prof::add("demo", t_demo.elapsed());
                 d.stats.clone()
             }),
         };
