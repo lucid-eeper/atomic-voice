@@ -327,3 +327,21 @@ fn idle_pages_do_not_redraw() {
         assert!(wait > std::time::Duration::from_secs(3600), "{} asks for another frame after {wait:?}: {:?}", page.tab_name(), r.ctx.repaint_causes());
     }
 }
+
+/// A tool covers its page and no other, so Settings can be reached to get a speech model.
+#[test]
+fn opening_another_page_closes_the_tool() {
+    let mut r = rig(AppPage::Chain);
+    r.app.open_voice_check();
+    r.rest();
+    assert!(r.app.tool.is_some(), "it stays on its own page");
+    r.app.page = AppPage::Workspaces;
+    r.rest();
+    assert!(r.app.tool.is_none());
+    r.app.open_voice_check();
+    r.rest();
+    assert!(r.app.tool.is_some(), "it opens again on another page");
+    r.step(NONE, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE }]);
+    r.rest();
+    assert!(r.app.tool.is_none());
+}

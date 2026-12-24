@@ -249,6 +249,8 @@ pub struct VoiceApp {
     menu: Option<(shell::Menu, Rect)>,
     /// Voice check or script check, open over the page.
     tool: Option<tools::Tool>,
+    /// The page the open tool belongs to.
+    tool_page: Option<AppPage>,
     /// Opened by the click still being handled, so that click must not close it.
     menu_fresh: bool,
     /// Put the cursor in the preset menu's name field when it opens.
@@ -648,6 +650,7 @@ impl VoiceApp {
             settings_back: AppPage::Chain,
             menu: None,
             tool: None,
+            tool_page: None,
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),

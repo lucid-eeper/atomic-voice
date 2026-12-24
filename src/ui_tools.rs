@@ -26,7 +26,7 @@ pub(super) enum VoiceStep {
     Listen { rx: Consumer<f32>, got: Vec<f32> },
     Work(Receiver<Result<Advice, String>>),
     /// The advice and the recording before and after it, to listen to.
-    Advice(Box<Advice>, [PathBuf; 2]),
+    Advice(Box<Advice>, Recordings),
     /// In use; the settings from before it, to go back to.
     Used(Box<Settings>),
     Failed(String),
@@ -43,6 +43,23 @@ pub(super) struct ScriptCheck {
     at: Option<usize>,
     /// Show what is probably the recognizer's mistake too.
     unsure: bool,
+}
+
+/// The two sound files of the voice check. They are the person's voice: gone when no longer needed.
+pub(super) struct Recordings([PathBuf; 2]);
+
+impl Drop for Recordings {
+    fn drop(&mut self) {
+        for f in &self.0 {
+            // The player may still have it open for a moment.
+            for _ in 0..20 {
+                match std::fs::remove_file(f) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+        }
+    }
 }
 
 const STOP: u32 = u32::MAX;
@@ -139,14 +156,23 @@ impl VoiceApp {
         if let EngineState::Running { stats, .. } = &self.state {
             *stats.listen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        if self.tool.take().is_some() {
+        if self.tool.is_some() {
+            // Before the tool goes: it deletes the files that may be playing.
             self.stop_playback();
+            self.tool = None;
         }
     }
 
     /// The open tool, over the page and under the bars.
     pub(super) fn tool_ui(&mut self, ctx: &egui::Context, pal: Palette, page: Rect) {
-        let Some(mut tool) = self.tool.take() else { return };
+        // Another page was opened, such as Settings to get a speech model.
+        if self.tool.is_some() && self.tool_page.replace(self.page).is_some_and(|p| p != self.page) {
+            self.close_tool();
+        }
+        let Some(mut tool) = self.tool.take() else {
+            self.tool_page = None;
+            return;
+        };
         ctx.request_repaint_after(Duration::from_millis(match &tool {
             Tool::Voice(VoiceStep::Listen { .. }) => 33,
             Tool::Voice(VoiceStep::Work(_)) | Tool::Script(ScriptCheck { rx: Some(_), .. }) => 100,
@@ -312,9 +338,9 @@ impl VoiceApp {
                     if hit {
                         self.stop_playback();
                         if !on {
-                            let secs = std::fs::metadata(&files[i]).map_or(0.0, |m| m.len() as f64 / 4.0 / RATE as f64);
+                            let secs = std::fs::metadata(&files.0[i]).map_or(0.0, |m| m.len() as f64 / 4.0 / RATE as f64);
                             // The silence at the start need not be heard.
-                            self.play_segments(vec![Segment::new(files[i].clone(), voicecheck::QUIET_SECS as f64 - 0.3, secs, FILE_TAG - i)], false, "VOICE CHECK".into());
+                            self.play_segments(vec![Segment::new(files.0[i].clone(), voicecheck::QUIET_SECS as f64 - 0.3, secs, FILE_TAG - i)], false, "VOICE CHECK".into());
                         }
                     }
                 }
@@ -357,8 +383,8 @@ impl VoiceApp {
 
     fn advice_step(mut a: Advice) -> VoiceStep {
         let dir = std::env::temp_dir();
-        let files = ["before", "after"].map(|n| dir.join(format!("atomic-voice-check-{}-{n}.wav", std::process::id())));
-        for (f, x) in files.iter().zip([std::mem::take(&mut a.before), std::mem::take(&mut a.after)]) {
+        let files = Recordings(["before", "after"].map(|n| dir.join(format!("atomic-voice-check-{}-{n}.wav", std::process::id()))));
+        for (f, x) in files.0.iter().zip([std::mem::take(&mut a.before), std::mem::take(&mut a.after)]) {
             if let Err(e) = save_wav(f, &x) {
                 return VoiceStep::Failed(format!("Could not save the recording to listen to: {e}"));
             }
@@ -476,5 +502,18 @@ mod tests {
         assert!(fell_silent(&x));
         // Someone who has not started yet.
         assert!(!fell_silent(&tone(9.0, 0.001).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn the_recordings_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("av_check_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("a.wav"), dir.join("b.wav")];
+        files.iter().for_each(|f| save_wav(f, &[0.1; 100]).unwrap());
+        drop(Recordings(files.clone()));
+        assert!(files.iter().all(|f| !f.exists()));
+        // Already gone: nothing to wait for.
+        drop(Recordings(files));
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
