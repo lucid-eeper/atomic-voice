@@ -198,7 +198,7 @@ impl SettingsSection {
             SettingsSection::Audio => "How the app starts and sends your processed mic to other apps.",
             SettingsSection::Mute => "Mute from any app with a shortcut, and see at a glance when your mic is muted.",
             SettingsSection::Workspaces => "Closing a tab frees its memory. Its settings and your book are kept.",
-            SettingsSection::Models => "Voice Follow in the AUDIOBOOK tab uses one of these to hear where you are in your script.",
+            SettingsSection::Models => "FOLLOW MY VOICE on the Audiobook page uses one of these to hear where you are in your book.",
             SettingsSection::Addons => "Optional parts that add features. Nothing here is needed for the mic chain.",
             SettingsSection::Troubleshooting => "A log on this PC that helps find problems. It is never uploaded.",
         }
@@ -1075,11 +1075,9 @@ impl VoiceApp {
         self.scroll_to_active_word = true;
         self.reader_status = Some((
             format!(
-                "Opened {}. {} words, {} {}.",
+                "Opened {}. {} words.",
                 self.reader_doc.title,
-                self.reader_doc.tokens.len(),
-                self.reader_doc.page_count(),
-                if self.reader_doc.page_count() == 1 { "page" } else { "pages" }
+                self.reader_doc.tokens.len()
             ),
             false,
         ));

@@ -569,7 +569,7 @@ impl VoiceApp {
         for (pg, desc) in [
             (AppPage::Chain, "Your live mic: noise removal, EQ, gate, compressor and the other effects."),
             (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
-            (AppPage::Audiobook, "Read a book aloud with chapters, Voice Follow, DROP-IN recording and ACX checks."),
+            (AppPage::Audiobook, "Read a book aloud with chapters, a page that follows your voice, DROP-IN recording and ACX checks."),
             (AppPage::Edit, "Open any audio file to cut, fade, change its level and save it as WAV or FLAC."),
         ] {
             let open = self.workspace_is_open(pg);
@@ -894,7 +894,7 @@ impl VoiceApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (pg, note) in [
                         (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
-                        (AppPage::Audiobook, "Read a book aloud with Voice Follow and ACX checks."),
+                        (AppPage::Audiobook, "Read a book aloud on a page that follows your voice, with ACX checks."),
                         (AppPage::Edit, "Cut, fade and save any audio file."),
                     ] {
                         if !self.workspace_is_open(pg) && menu_row(ui, pal, tab_label(pg), note, false) {
