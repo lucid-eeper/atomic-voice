@@ -1431,3 +1431,50 @@ mod tests {
         assert!(third.is_some());
     }
 }
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetPixel(hdc: isize, x: i32, y: i32) -> u32;
+    }
+    extern "system" {
+        fn GetDC(hwnd: isize) -> isize;
+        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    }
+
+    /// The marker's styles, drawn into memory (nothing appears on screen).
+    /// `AV_OUT=<dir> cargo test --lib marker_colours` saves them as pictures.
+    #[test]
+    fn marker_colours_swap_while_talking() {
+        for (icon, w, h) in [(false, 712, 136), (true, 176, 176)] {
+            for (talking, dim) in [(false, false), (true, false), (true, true)] {
+                let img = unsafe {
+                    let screen = GetDC(0);
+                    let mem = CreateCompatibleDC(screen);
+                    let bmp = CreateCompatibleBitmap(screen, w, h);
+                    let old = SelectObject(mem, bmp);
+                    paint_overlay(mem, Rect { left: 0, top: 0, right: w, bottom: h }, false, icon, dim, talking);
+                    let mut img = Vec::with_capacity((w * h * 3) as usize);
+                    for i in 0..w * h {
+                        img.extend_from_slice(&GetPixel(mem, i % w, i / w).to_le_bytes()[..3]);
+                    }
+                    SelectObject(mem, old);
+                    DeleteObject(bmp);
+                    DeleteDC(mem);
+                    ReleaseDC(0, screen);
+                    img
+                };
+                let paper = if talking { [255, 255, 255] } else { [230, 28, 0] };
+                assert_eq!(img[..3], paper);
+                let ink = img.chunks_exact(3).filter(|p| **p != paper).count() as f32 / (w * h) as f32;
+                assert!((0.03..0.5).contains(&ink), "{ink}");
+                if let Some(d) = std::env::var_os("AV_OUT") {
+                    std::fs::write(std::path::Path::new(&d).join(format!("marker-{icon}-{talking}-{dim}.ppm")), [format!("P6 {w} {h} 255\n").into_bytes(), img].concat()).unwrap();
+                }
+            }
+        }
+    }
+}
