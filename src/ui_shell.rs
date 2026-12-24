@@ -216,7 +216,6 @@ pub(super) fn btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Option<
     let fade = if enabled { 1.0 } else { 0.4 };
     let p = ui.painter();
     p.rect_filled(rect, 0.0, alpha(fill, fade));
-    let line = if resp.has_focus() { pal.ink } else { line };
     p.rect_stroke(rect, 0.0, Stroke::new(2.0, alpha(line, fade)), egui::StrokeKind::Inside);
     let fg = alpha(fg, fade);
     let dy = if enabled && resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
@@ -271,6 +270,8 @@ pub(super) fn segments<T: PartialEq + Copy>(ui: &egui::Ui, pal: Palette, id: &st
         pos.x += w - 2.0;
         area = area.union(r);
         let resp = ui.interact(r, ui.scope_id().with(("seg", id, i)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("seg_at", id, i)), r));
         let on = value == *item;
         let hot = enabled && resp.hovered() && !on;
         let fade = if enabled { 1.0 } else { 0.5 };
@@ -829,6 +830,20 @@ impl VoiceApp {
         let same = self.menu.is_some_and(|(open, _)| open == m);
         self.menu = (!same).then_some((m, anchor));
         self.menu_fresh = true;
+    }
+
+    /// Outlines the control that the keyboard is on, whatever kind it is, once Tab has been
+    /// used. A click takes the outline away again.
+    pub(super) fn focus_ring_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let (tab, press) = ctx.input(|i| (i.key_pressed(egui::Key::Tab), i.pointer.any_pressed()));
+        self.key_focus = (self.key_focus || tab) && !press;
+        if !self.key_focus {
+            return;
+        }
+        let Some(r) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { return };
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("focus_ring"));
+        let p = ctx.layer_painter(layer).with_clip_rect(r.interact_rect.expand(5.0));
+        p.rect_stroke(snap_rect(r.rect.expand(3.0)), 0.0, Stroke::new(2.0, pal.ink), egui::StrokeKind::Inside);
     }
 
     /// Draws the open drop-down, if any, on top of everything else.

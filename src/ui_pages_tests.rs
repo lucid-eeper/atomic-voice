@@ -259,3 +259,71 @@ fn editor_selects_moves_edges_changes_level_and_asks_before_dropping_edits() {
     assert_eq!(r.app.ed.src.as_ref().unwrap().original, two);
     assert_eq!(r.app.ed.tl.len(), 96_000);
 }
+
+#[test]
+fn settings_change_what_they_say_and_every_section_draws() {
+    let mut r = rig(AppPage::Workspaces);
+    for sec in SettingsSection::ALL {
+        press(&mut r, sec.name());
+        assert!(r.app.settings_section == sec, "{}", sec.name());
+    }
+    // A choice of pictures counts for every page, and the earlier version gets the closest one.
+    use crate::settings::{VisualPanel, VisualStyle, VoicePictures};
+    r.app.s.visual_overrides.set(VisualPanel::Wave, Some(VisualStyle::Realistic));
+    press(&mut r, SettingsSection::Appearance.name());
+    let dots = segment(&r, "pictures", 1);
+    r.click(dots);
+    assert!(r.app.s.voice_pictures == VoicePictures::Dots && r.app.dots());
+    assert_eq!(r.app.s.visual_style, VisualStyle::Blueprint);
+    assert_eq!(r.app.s.visual_overrides, Default::default());
+    let studio = segment(&r, "pictures", 0);
+    r.click(studio);
+    assert_eq!((r.app.s.voice_pictures, r.app.s.visual_style), (VoicePictures::Studio, VisualStyle::Realistic));
+}
+
+fn segment(r: &Rig, id: &str, i: usize) -> Pos2 {
+    r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", id, i)))).unwrap_or_else(|| panic!("no choice {id} {i}")).center()
+}
+
+#[test]
+fn setup_guide_goes_forward_back_and_can_be_skipped() {
+    let mut r = rig(AppPage::Chain);
+    r.app.setup_step = Some(0);
+    r.rest();
+    for step in 1..5 {
+        press(&mut r, "NEXT");
+        assert_eq!(r.app.setup_step, Some(step));
+    }
+    press(&mut r, "BACK");
+    assert_eq!(r.app.setup_step, Some(3));
+    press(&mut r, "NEXT");
+    press(&mut r, "FINISH");
+    assert_eq!(r.app.setup_step, None);
+}
+
+/// With audio off and nothing going on, no page may ask to be drawn again by itself.
+#[test]
+fn idle_pages_do_not_redraw() {
+    for page in [AppPage::Chain, AppPage::Booth, AppPage::Audiobook, AppPage::Edit, AppPage::Workspaces] {
+        let mut r = rig(page);
+        // Edit may be reopening the last session's file (another test's); that is not idle.
+        for _ in 0..500 {
+            if !r.app.ed.opening() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            r.rest();
+        }
+        // Frames without any input: every event is answered with one more frame.
+        let mut wait = std::time::Duration::ZERO;
+        for _ in 0..10 {
+            r.time += 1.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)), time: Some(r.time), ..Default::default() };
+            let (app, frame) = (&mut r.app, &mut r.frame);
+            let mut out = r.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+            out.textures_delta.clear();
+            wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(wait > std::time::Duration::from_secs(3600), "{} asks for another frame after {wait:?}: {:?}", page.tab_name(), r.ctx.repaint_causes());
+    }
+}

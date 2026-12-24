@@ -7,6 +7,7 @@
 use super::chainui::{paint_wave_back, WaveInk, MARKS};
 use super::shell::*;
 use super::*;
+use std::time::Instant;
 use crate::playback::{Segment, NO_TAG};
 use crate::stages::{db_text, meter_pos, wave_height, TRACK_OUT};
 use crate::takepic::TakePic;
@@ -46,9 +47,9 @@ pub(super) struct TakesUi {
     /// Start a take as soon as the audio runs.
     pub want: bool,
     /// Short message under the clock and when it goes away.
-    note: Option<(String, f32)>,
+    note: Option<(String, Instant)>,
     /// The good news shown on the Audiobook page, and when it goes away.
-    status: Option<(String, f32)>,
+    status: Option<(String, Instant)>,
 }
 
 /// The take being recorded.
@@ -194,7 +195,7 @@ impl VoiceApp {
     }
 
     pub(super) fn take_note(&mut self, text: &str) {
-        self.tk.note = Some((text.into(), self.anim_t + 5.0));
+        self.tk.note = Some((text.into(), Instant::now() + Duration::from_secs(5)));
     }
 
     /// The record button and SPACE: with the audio off, it is switched on first.
@@ -256,8 +257,8 @@ impl VoiceApp {
         // Good news about the book goes away by itself; problems stay.
         let busy = self.pdfv.open_rx.is_some();
         match self.reader_status.as_ref().filter(|(_, bad)| !bad && !busy) {
-            Some((t, _)) if self.tk.status.as_ref().is_none_or(|(s, _)| s != t) => self.tk.status = Some((t.clone(), self.anim_t + 6.0)),
-            Some(_) if self.tk.status.as_ref().is_some_and(|(_, until)| self.anim_t > *until) => {
+            Some((t, _)) if self.tk.status.as_ref().is_none_or(|(s, _)| s != t) => self.tk.status = Some((t.clone(), Instant::now() + Duration::from_secs(6))),
+            Some(_) if self.tk.status.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) => {
                 self.reader_status = None;
                 self.tk.status = None;
             }
@@ -265,7 +266,7 @@ impl VoiceApp {
             None => self.tk.status = None,
         }
         if let Some((_, until)) = &self.tk.note {
-            if self.anim_t > *until {
+            if Instant::now() >= *until {
                 self.tk.note = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(500));
