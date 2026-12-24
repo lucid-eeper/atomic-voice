@@ -3,8 +3,7 @@
 //! the Reader view), and the add-ons rows on the Settings page.
 
 use super::*;
-use crate::addons::{self, Addon};
-use crate::models::PackState;
+use crate::addons;
 use crate::ocr::{self, OcrEvent, OcrJob, OcrWord};
 use crate::pdf::{self, PdfLayout};
 use crate::readskip::{self, Block, BookRules, Kind};
@@ -638,90 +637,6 @@ impl VoiceApp {
         }
     }
 
-    /// Settings: optional add-ons (download / remove, licence).
-    pub(super) fn addons_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if addons::ALL.iter().any(|a| self.addons.busy(a.id)) {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        ui.label(
-            RichText::new("Optional parts downloaded from their makers' official releases and checked before use. Kept outside the app.")
-                .monospace()
-                .size(10.5)
-                .color(pal.muted),
-        );
-        ui.add_space(6.0);
-        let full_w = ui.available_width().min(1300.0);
-        let mut act: Option<(&'static Addon, &'static str)> = None;
-        for &a in addons::ALL {
-            let row_h = 40.0;
-            let (r, _) = ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
-            let r = snap_rect(r);
-            let p = ui.painter();
-            p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
-            let cy = r.center().y;
-            p.text(Pos2::new(r.left(), cy), egui::Align2::LEFT_CENTER, a.purpose, egui::FontId::monospace(11.0), pal.ink);
-            let name_r = Rect::from_min_max(Pos2::new(r.left() + 130.0, r.top()), Pos2::new(r.left() + 460.0, r.bottom()));
-            paint_fitted_text(p, name_r, egui::Align2::LEFT_CENTER, a.name, 11.0, 8.0, pal.ink);
-            p.text(Pos2::new(r.left() + 470.0, cy), egui::Align2::LEFT_CENTER, format!("{} MB", a.disk_mb), egui::FontId::monospace(11.0), pal.muted);
-            let lic_r = Rect::from_min_size(Pos2::new(r.left() + 560.0, r.top() + 8.0), egui::vec2(220.0, row_h - 16.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(lic_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                ui.hyperlink_to(RichText::new(a.licence).monospace().size(11.0).color(pal.muted), a.licence_url);
-            });
-            let act_r = Rect::from_min_max(Pos2::new((r.right() - 330.0).max(r.left() + 790.0), r.top() + 6.0), Pos2::new(r.right(), r.bottom() - 6.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(act_r).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                match self.addons.state(a.id) {
-                    PackState::Downloading(got) => {
-                        if ink_button_w(ui, pal, "CANCEL", false, true, 90.0, 28.0) {
-                            act = Some((a, "cancel"));
-                        }
-                        let frac = (got as f32 / a.bytes() as f32).clamp(0.0, 1.0);
-                        let (br, _) = ui.allocate_exact_size(egui::vec2(160.0, 28.0), egui::Sense::hover());
-                        let bp = ui.painter();
-                        bp.rect_filled(br, 0.0, pal.recessed);
-                        bp.rect_filled(Rect::from_min_size(br.min, egui::vec2(br.width() * frac, br.height())), 0.0, pal.amber);
-                        bp.rect_stroke(br, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                        paint_fitted_text(bp, br, egui::Align2::CENTER_CENTER, &format!("{:.0}%", frac * 100.0), 10.0, 8.0, pal.ink);
-                    }
-                    PackState::Verifying => {
-                        let _ = ink_button_w(ui, pal, "CHECKING...", false, false, 160.0, 28.0);
-                    }
-                    PackState::Unpacking => {
-                        let _ = ink_button_w(ui, pal, "UNPACKING...", false, false, 160.0, 28.0);
-                    }
-                    st => {
-                        if addons::is_installed(a) {
-                            if ink_button_w(ui, pal, "REMOVE", false, true, 90.0, 28.0) {
-                                act = Some((a, "remove"));
-                            }
-                            let _ = ink_button_w(ui, pal, "INSTALLED", true, false, 110.0, 28.0);
-                        } else {
-                            let lbl = format!("DOWNLOAD · {:.1} MB", a.bytes() as f32 / 1_000_000.0);
-                            if ink_button_w(ui, pal, &lbl, true, true, 190.0, 28.0) {
-                                act = Some((a, "download"));
-                            }
-                            if let PackState::Failed(e) = st {
-                                let _ = ui.label(RichText::new("FAILED").monospace().size(10.0).color(pal.accent)).on_hover_text(e);
-                            }
-                        }
-                    }
-                }
-            });
-            if let Some(n) = a.notice.filter(|_| addons::is_installed(a)) {
-                ui.label(RichText::new(n).monospace().size(10.0).color(pal.muted));
-            }
-        }
-        match act {
-            Some((a, "download")) => self.addons.download(a),
-            Some((a, "cancel")) => self.addons.cancel(a.id),
-            Some((a, "remove")) => {
-                if let Err(e) = self.addons.remove(a) {
-                    self.model_msg = Some((e, true));
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// A word box (page fractions, y from the top) placed on the page drawn at `page`.

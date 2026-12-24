@@ -408,7 +408,7 @@ impl VoiceApp {
             pal,
             row_w,
             "Troubleshooting log",
-            "Keeps a plain-text record on this PC of what the app does (versions, hardware, audio devices, settings, errors and dropouts) so problems can be found. It is never uploaded. It never holds your audio, what you say, your scripts, file names or your user name.",
+            "A plain-text record on this PC of what the app does, so problems can be found. It is never uploaded, and it never holds your audio, your words, file names or your user name.",
             |ui| {
                 ink_switch(ui, pal, &mut on);
             },
@@ -423,15 +423,15 @@ impl VoiceApp {
         }
         let (bytes, files) = applog::usage();
         let usage = if files == 0 {
-            "No log files yet.".to_string()
+            "There are none yet.".to_string()
         } else {
-            format!("{files} file(s), {:.0} KB. One file per day; the newest {} are kept.", bytes as f64 / 1024.0, applog::KEEP_FILES)
+            format!("{files} {}, {:.0} KB. One file a day, the newest {} are kept.", if files == 1 { "file" } else { "files" }, bytes as f64 / 1024.0, applog::KEEP_FILES)
         };
         let mut act = (false, false, false);
-        settings_row(ui, pal, row_w, "Log files", &format!("Open them to read them or send them to someone helping you. {usage}"), |ui| {
-            act.2 = ink_button_w(ui, pal, "DELETE ALL", false, files > 0, 100.0, 26.0);
-            act.1 = ink_button_w(ui, pal, "OPEN TODAY'S LOG", false, applog::current_file().is_some_and(|p| p.exists()), 150.0, 26.0);
-            act.0 = ink_button_w(ui, pal, "OPEN FOLDER", false, true, 110.0, 26.0);
+        settings_row(ui, pal, row_w, "Log files", &format!("Read them, or send them to someone helping you. {usage}"), |ui| {
+            act.2 = ink_button_w(ui, pal, "DELETE ALL", false, files > 0, 0.0, 32.0);
+            act.1 = ink_button_w(ui, pal, "TODAY'S LOG", false, applog::current_file().is_some_and(|p| p.exists()), 0.0, 32.0);
+            act.0 = ink_button_w(ui, pal, "OPEN FOLDER", false, true, 0.0, 32.0);
         });
         if act.0 {
             if let Some(d) = applog::log_dir() {
@@ -446,16 +446,17 @@ impl VoiceApp {
         }
         if act.2 {
             self.logw.msg = Some(match applog::delete_all() {
-                Ok(n) => format!("Deleted {n} log file(s)."),
+                Ok(n) => if n == 1 { "Deleted 1 log file.".to_string() } else { format!("Deleted {n} log files.") },
                 Err(e) => format!("Could not delete every log file: {}", applog::scrub(&e.to_string())),
             });
         }
         if let Some(m) = &self.logw.msg {
-            ui.label(RichText::new(m).monospace().size(10.5).color(pal.muted));
+            settings_ui::para(ui, m, 13.0, pal.dim());
+            ui.add_space(18.0);
         }
         let mut show = self.logw.show_details;
         settings_row(ui, pal, row_w, "What the log records", "The exact list, also written at the top of every log file.", |ui| {
-            if ink_button_w(ui, pal, if show { "HIDE LIST" } else { "SHOW LIST" }, show, true, 110.0, 26.0) {
+            if ink_button_w(ui, pal, if show { "HIDE LIST" } else { "SHOW LIST" }, show, true, 0.0, 32.0) {
                 show = !show;
             }
         });
@@ -471,28 +472,29 @@ pub(super) fn log_details_ui(ui: &mut egui::Ui, pal: Palette, w: f32) {
     egui::Frame::new()
         .fill(pal.recessed)
         .stroke(Stroke::new(1.0, pal.border))
-        .inner_margin(Margin::same(12))
+        .inner_margin(Margin::same(16))
         .show(ui, |ui| {
-            ui.set_width((w - 26.0).max(200.0));
+            ui.set_width((w - 34.0).max(200.0));
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new("RECORDED (each line in the log starts with its tag)").monospace().size(11.0).strong().color(pal.ink));
+            ui.label(RichText::new("Recorded. Each line in the log starts with its tag.").monospace().size(12.5).color(pal.ink));
             for (tag, what) in applog::COLLECTED {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("[{tag}]")).monospace().size(10.5).color(pal.ink));
-                    ui.add(egui::Label::new(RichText::new(*what).size(11.0).color(pal.muted)).wrap());
+                    ui.label(RichText::new(format!("[{tag}]")).monospace().size(12.5).color(pal.ink));
+                    ui.add(egui::Label::new(RichText::new(*what).monospace().size(12.5).color(pal.dim())).wrap());
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("NEVER RECORDED").monospace().size(11.0).strong().color(pal.ink));
+            ui.label(RichText::new("Never recorded").monospace().size(12.5).color(pal.ink));
             for what in applog::NEVER_COLLECTED {
-                ui.add(egui::Label::new(RichText::new(format!("• {what}")).size(11.0).color(pal.muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(format!("• {what}")).monospace().size(12.5).color(pal.dim())).wrap());
             }
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     RichText::new("The log stays in %LOCALAPPDATA%\\Atomic Voice\\logs on this PC. Atomic Voice never sends it anywhere; it leaves your PC only if you send it yourself.")
-                        .size(11.0)
-                        .color(pal.muted),
+                        .monospace()
+                        .size(12.5)
+                        .color(pal.dim()),
                 )
                 .wrap(),
             );

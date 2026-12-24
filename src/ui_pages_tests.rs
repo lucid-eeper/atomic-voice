@@ -259,3 +259,44 @@ fn editor_selects_moves_edges_changes_level_and_asks_before_dropping_edits() {
     assert_eq!(r.app.ed.src.as_ref().unwrap().original, two);
     assert_eq!(r.app.ed.tl.len(), 96_000);
 }
+
+#[test]
+fn settings_change_what_they_say_and_every_section_draws() {
+    let mut r = rig(AppPage::Workspaces);
+    for sec in SettingsSection::ALL {
+        press(&mut r, sec.name());
+        assert!(r.app.settings_section == sec, "{}", sec.name());
+    }
+    // A choice of pictures counts for every page, and the earlier version gets the closest one.
+    use crate::settings::{VisualPanel, VisualStyle, VoicePictures};
+    r.app.s.visual_overrides.set(VisualPanel::Wave, Some(VisualStyle::Realistic));
+    press(&mut r, SettingsSection::Appearance.name());
+    let dots = segment(&r, "pictures", 1);
+    r.click(dots);
+    assert!(r.app.s.voice_pictures == VoicePictures::Dots && r.app.dots());
+    assert_eq!(r.app.s.visual_style, VisualStyle::Blueprint);
+    assert_eq!(r.app.s.visual_overrides, Default::default());
+    let studio = segment(&r, "pictures", 0);
+    r.click(studio);
+    assert_eq!((r.app.s.voice_pictures, r.app.s.visual_style), (VoicePictures::Studio, VisualStyle::Realistic));
+}
+
+fn segment(r: &Rig, id: &str, i: usize) -> Pos2 {
+    r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", id, i)))).unwrap_or_else(|| panic!("no choice {id} {i}")).center()
+}
+
+#[test]
+fn setup_guide_goes_forward_back_and_can_be_skipped() {
+    let mut r = rig(AppPage::Chain);
+    r.app.setup_step = Some(0);
+    r.rest();
+    for step in 1..5 {
+        press(&mut r, "NEXT");
+        assert_eq!(r.app.setup_step, Some(step));
+    }
+    press(&mut r, "BACK");
+    assert_eq!(r.app.setup_step, Some(3));
+    press(&mut r, "NEXT");
+    press(&mut r, "FINISH");
+    assert_eq!(r.app.setup_step, None);
+}

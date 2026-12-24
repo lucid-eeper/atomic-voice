@@ -325,40 +325,6 @@ impl VoiceApp {
         }
     }
 
-    /// Settings row for the global visual style.
-    pub(super) fn voice_pictures_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
-        settings_row(ui, pal, row_w, "Voice pictures", "Studio shows true waveforms and scales. Dots is the lighter, decorative style. Used on the Chain page.", |ui| {
-            for (v, lbl) in [(VoicePictures::Dots, "DOTS"), (VoicePictures::Studio, "STUDIO")] {
-                if ink_button_w(ui, pal, lbl, self.s.voice_pictures == v, true, 96.0, 26.0) {
-                    self.s.voice_pictures = v;
-                }
-            }
-        });
-    }
-
-    pub(super) fn visual_style_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, row_w: f32) {
-        let any_override = self.s.visual_overrides != Default::default();
-        let mut reset = false;
-        settings_row(
-            ui,
-            pal,
-            row_w,
-            "Visual style",
-            "BLUEPRINT is the app's own print look. REALISTIC shows standard studio displays: peak and RMS waveform, peak meters with hold, EBU R128 loudness, a smooth analyser and transfer curves. Used on the Booth and Audiobook pages. Hover any meter or graph there and click its BP / REAL chip to change just that one.",
-            |ui| {
-                for (v, lbl) in [(VisualStyle::Blueprint, "BLUEPRINT"), (VisualStyle::Realistic, "REALISTIC")] {
-                    if ink_button_w(ui, pal, lbl, self.s.visual_style == v, true, 96.0, 26.0) {
-                        self.s.visual_style = v;
-                    }
-                }
-                reset = ink_button_w(ui, pal, "RESET PANELS", false, any_override, 110.0, 26.0);
-            },
-        );
-        if reset {
-            self.s.visual_overrides = Default::default();
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Dispatchers used by the pages
     // -----------------------------------------------------------------------

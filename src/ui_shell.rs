@@ -271,6 +271,8 @@ pub(super) fn segments<T: PartialEq + Copy>(ui: &egui::Ui, pal: Palette, id: &st
         pos.x += w - 2.0;
         area = area.union(r);
         let resp = ui.interact(r, ui.scope_id().with(("seg", id, i)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("seg_at", id, i)), r));
         let on = value == *item;
         let hot = enabled && resp.hovered() && !on;
         let fade = if enabled { 1.0 } else { 0.5 };
