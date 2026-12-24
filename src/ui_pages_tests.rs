@@ -306,13 +306,22 @@ fn setup_guide_goes_forward_back_and_can_be_skipped() {
 fn idle_pages_do_not_redraw() {
     for page in [AppPage::Chain, AppPage::Booth, AppPage::Audiobook, AppPage::Edit, AppPage::Workspaces] {
         let mut r = rig(page);
+        // Edit may be reopening the last session's file (another test's); that is not idle.
+        for _ in 0..500 {
+            if r.app.ed.open_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            r.rest();
+        }
         // Frames without any input: every event is answered with one more frame.
         let mut wait = std::time::Duration::ZERO;
         for _ in 0..10 {
             r.time += 1.0;
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)), time: Some(r.time), ..Default::default() };
             let (app, frame) = (&mut r.app, &mut r.frame);
-            let out = r.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+            let mut out = r.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+            out.textures_delta.clear();
             wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         }
         assert!(wait > std::time::Duration::from_secs(3600), "{} asks for another frame after {wait:?}: {:?}", page.tab_name(), r.ctx.repaint_causes());
