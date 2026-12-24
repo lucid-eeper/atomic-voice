@@ -373,7 +373,7 @@ fn phonetic_stem(s: &str) -> String {
     out
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
     if ab.is_empty() {

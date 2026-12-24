@@ -29,6 +29,7 @@ pub mod ocr;
 pub mod params;
 pub mod pdf;
 pub mod playback;
+pub mod proof;
 pub mod reader;
 pub mod readskip;
 pub mod record;

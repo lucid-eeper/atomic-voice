@@ -448,7 +448,7 @@ impl OcrJob {
 }
 
 /// OCR is background work: keep it from competing with the audio and the UI.
-fn lower_thread_priority() {
+pub(crate) fn lower_thread_priority() {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
