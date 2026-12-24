@@ -13,7 +13,7 @@ use crate::record::{self, Loudness, RecControl, RecFormat, TakeReport};
 use crate::settings::{BlueprintKind, BlueprintNode, BlueprintWire, ChainView, Settings, Theme};
 use crate::speech::{SpeechRecognizer, SttState};
 use crossbeam_channel::{bounded, Receiver, Sender};
-use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke};
+use eframe::egui::{self, Color32, Margin, Pos2, Rect, RichText, Stroke};
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -58,13 +58,6 @@ mod pages_tests;
 const SETTINGS_KEY: &str = "voice-settings";
 const BOOK_FONT: &str = "Literata";
 const BOOK_BOLD: &str = "Literata Bold";
-
-const BAYER4: [[f32; 4]; 4] = [
-    [0.0, 8.0, 2.0, 10.0],
-    [12.0, 4.0, 14.0, 6.0],
-    [3.0, 11.0, 1.0, 9.0],
-    [15.0, 7.0, 13.0, 5.0],
-];
 
 /// Identifies a computed reader-page word layout (script, page, font size, width).
 #[derive(Clone, Copy, PartialEq)]
@@ -804,28 +797,28 @@ impl VoiceApp {
     fn monitor_backups_ui(&mut self, ui: &mut egui::Ui, pal: Palette, outputs: &[String]) {
         ui.add_space(2.0);
         ui.label(
-            RichText::new("BACKUP MONITORS · USED IN THIS ORDER IF THE MONITOR ABOVE IS UNPLUGGED")
+            RichText::new("If those headphones are unplugged, use these, in this order:")
                 .monospace()
-                .size(9.5)
-                .color(pal.muted),
+                .size(12.5)
+                .color(pal.dim()),
         );
         let mut action: Option<(usize, bool)> = None; // (index, true = move up / false = remove)
         for (i, name) in self.s.monitor_backups.iter().enumerate() {
             ui.horizontal(|ui| {
                 let present = self.outputs.contains(name);
                 let text = format!("{}. {}{}", i + 2, name, if present { "" } else { "  (unplugged)" });
-                let room = ui.available_width() - if i > 0 { 126.0 } else { 78.0 };
-                let text = shell::cut_text(ui.painter(), &text, 10.5, room);
+                let room = ui.available_width() - if i > 0 { 142.0 } else { 90.0 };
+                let text = shell::cut_text(ui.painter(), &text, 12.5, room);
                 ui.label(
                     RichText::new(text)
                         .monospace()
-                        .size(10.5)
-                        .color(if present { pal.ink } else { pal.muted }),
+                        .size(12.5)
+                        .color(if present { pal.ink } else { pal.dim() }),
                 );
-                if i > 0 && ink_button_w(ui, pal, "UP", false, true, 40.0, 20.0) {
+                if i > 0 && ink_button_w(ui, pal, "UP", false, true, 44.0, 28.0) {
                     action = Some((i, true));
                 }
-                if ink_button_w(ui, pal, "REMOVE", false, true, 66.0, 20.0) {
+                if ink_button_w(ui, pal, "REMOVE", false, true, 78.0, 28.0) {
                     action = Some((i, false));
                 }
             });
@@ -843,19 +836,20 @@ impl VoiceApp {
             .cloned()
             .collect();
         let mut pick = String::new();
-        combo(ui, "p_mon_backup", "+ BACKUP", &mut pick, &addable, false);
+        combo(ui, "p_mon_backup", "Add", &mut pick, &addable, false);
         if !pick.is_empty() {
             self.s.monitor_backups.push(pick);
         }
         let active = self.active_monitor();
         let (txt, col) = if active.is_empty() {
-            ("NO MONITOR CONNECTED · your mic and virtual mic keep working".to_string(), pal.amber)
+            ("No headphones connected. Your mic and virtual mic keep working.".to_string(), pal.amber)
         } else if active != self.s.monitor_device {
-            (format!("USING BACKUP: {active}"), pal.amber)
+            (format!("Using the backup: {active}"), pal.amber)
         } else {
-            (format!("USING: {active}"), pal.ok)
+            (format!("Using {active}"), pal.ok)
         };
-        ui.label(RichText::new(txt).monospace().size(10.0).color(col));
+        ui.add_space(4.0);
+        ui.label(RichText::new(txt).monospace().size(12.5).color(col));
         ui.add_space(2.0);
     }
 
@@ -1369,82 +1363,6 @@ impl VoiceApp {
         }
     }
 
-    /// Transport for AUDIOBOOK and BOOTH: a small status line, then one big
-    /// main button (RECORD, STOP while recording, START AUDIO while the audio
-    /// is off) and the CLIP light. `drop_in` shows the DROP-IN countdown.
-    fn transport_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32, record_label: &str, drop_in: bool) {
-        let rec = match &self.state {
-            EngineState::Running { rec, .. } => Some(rec.clone()),
-            _ => None,
-        };
-        let recording = rec.as_ref().is_some_and(|r| r.is_recording());
-        let starting = matches!(self.state, EngineState::Starting { .. });
-        let drop_in_rem = if drop_in {
-            self.punch_roll_until
-                .map(|u| u.saturating_duration_since(std::time::Instant::now()).as_secs_f32())
-        } else {
-            None
-        };
-
-        let (status, col) = if let Some(rem) = drop_in_rem {
-            (format!("DROP-IN · RECORDING IN {:.1}s", rem), pal.amber)
-        } else if let Some(r) = &rec {
-            if recording {
-                let t = r.seconds();
-                (format!("RECORDING · {:02}:{:04.1}", (t / 60.0) as u32, t % 60.0), pal.accent)
-            } else if matches!(&self.state, EngineState::Running { stats, .. } if stats.input_recovering.load(Ordering::Relaxed)) {
-                ("MIC LOST · RECONNECTING…".to_string(), pal.amber)
-            } else if self.s.muted {
-                ("READY · MIC MUTED".to_string(), pal.amber)
-            } else if self.out_is_silent {
-                ("READY · NO SIGNAL".to_string(), pal.muted)
-            } else {
-                (format!("READY · OUT {:+.0} dB", self.shown_out_db), pal.ok)
-            }
-        } else if starting {
-            ("STARTING AUDIO…".to_string(), pal.muted)
-        } else {
-            ("STANDBY · AUDIO IS OFF".to_string(), pal.muted)
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (sq, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-            ui.painter().rect_filled(Rect::from_center_size(sq.center(), egui::vec2(8.0, 8.0)), 0.0, col);
-            ui.label(RichText::new(status).monospace().size(10.5).color(if col == pal.ok { pal.ink } else { col }));
-        });
-        ui.add_space(4.0);
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let big_w = (w - 54.0).max(80.0);
-            let (label, enabled) = if recording {
-                ("STOP", true)
-            } else if rec.is_some() {
-                (record_label, true)
-            } else {
-                ("START AUDIO", self.devices_ready() && !starting)
-            };
-            if transport_button(ui, pal, label, recording, rec.is_some(), enabled, big_w, 36.0) {
-                if rec.is_some() {
-                    self.toggle_recording();
-                } else {
-                    self.start();
-                }
-            }
-
-            let clipping = self.anim_t < self.clip_hold_until;
-            let (clip_r, clip_resp) = ui.allocate_exact_size(egui::vec2(48.0, 36.0), egui::Sense::click());
-            let clip_r = snap_rect(clip_r);
-            let cp = ui.painter();
-            cp.rect_filled(clip_r, 0.0, if clipping { pal.accent } else { pal.recessed });
-            cp.rect_stroke(clip_r, 0.0, Stroke::new(1.5, if clipping { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
-            paint_fitted_text(cp, clip_r, egui::Align2::CENTER_CENTER, "CLIP", 10.0, 7.5, if clipping { Color32::WHITE } else { pal.muted });
-            if clip_resp.clicked() {
-                self.clip_hold_until = -10.0;
-            }
-        });
-    }
-
     fn stop(&mut self) {
         self.auto_reconnect = false;
         self.tk.want = false;
@@ -1687,7 +1605,9 @@ impl VoiceApp {
             ctx.all_styles_mut(|st| {
                 st.visuals = v.clone();
                 st.spacing.tooltip_width = 340.0;
-                st.text_styles.insert(egui::TextStyle::Body, egui::FontId::monospace(11.0));
+                st.text_styles.insert(egui::TextStyle::Body, egui::FontId::monospace(12.5));
+                st.text_styles.insert(egui::TextStyle::Button, egui::FontId::monospace(12.5));
+                st.spacing.interact_size.y = 26.0;
             });
             self.applied_theme = Some((self.s.theme, sys_dark));
         }
@@ -1796,30 +1716,6 @@ fn paint_fitted_text(
         _ => rect.center(),
     };
     p.with_clip_rect(rect.shrink(1.0)).text(pos, align, text, egui::FontId::monospace(fs), color);
-}
-
-fn ink_frame(pal: Palette, fill: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.5, pal.border))
-        .corner_radius(CornerRadius::ZERO)
-        .inner_margin(Margin::same(8))
-}
-
-fn ink_scrub_bar_fmt(
-    ui: &mut egui::Ui,
-    pal: Palette,
-    label: &str,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-    default: f32,
-    enabled: bool,
-    width: f32,
-    fmt: impl Fn(f32) -> String,
-) {
-    let sense = if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() };
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(100.0).floor(), 26.0), sense);
-    scrub_bar(ui, pal, snap_rect(raw_rect), resp, label, value, range, default, enabled, false, fmt);
 }
 
 /// Handling and drawing of every slider bar. `big` is the 36-point bar of the CHAIN page.
@@ -2042,104 +1938,6 @@ fn scrub_bar(
     paint_fitted_text(p, val_rect, egui::Align2::RIGHT_CENTER, &val_str, 11.0, 8.0, text_col);
 }
 
-fn ink_scrub_bar(
-    ui: &mut egui::Ui,
-    pal: Palette,
-    label: &str,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-    default: f32,
-    unit: &str,
-    enabled: bool,
-    width: f32,
-) {
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(1e-6);
-    ink_scrub_bar_fmt(ui, pal, label, value, range, default, enabled, width, |v| {
-        if unit == ":1" {
-            format!("{v:.1}:1")
-        } else if unit == " dB" && min < 0.0 && max > 0.0 {
-            format!("{v:+.1}{unit}")
-        } else if span >= 40.0 {
-            format!("{v:.0}{unit}")
-        } else {
-            format!("{v:.1}{unit}")
-        }
-    });
-}
-
-fn draw_toggle_icon(p: &egui::Painter, c: Pos2, label: &str, on: bool, col: Color32) {
-    let st = Stroke::new(1.3, col);
-    match label {
-        "HEAR" | "MONITOR" => {
-            p.circle_stroke(c + egui::vec2(0.0, -1.0), 4.0, st);
-            p.rect_filled(Rect::from_center_size(c + egui::vec2(-4.0, 2.0), egui::vec2(2.4, 4.2)), 0.0, col);
-            p.rect_filled(Rect::from_center_size(c + egui::vec2(4.0, 2.0), egui::vec2(2.4, 4.2)), 0.0, col);
-        }
-        "MUTE" | "MUTED" => {
-            p.rect_stroke(Rect::from_center_size(c + egui::vec2(0.0, -1.5), egui::vec2(4.0, 6.0)), 1.5, st, egui::StrokeKind::Inside);
-            p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, 4.8)], st);
-            p.line_segment([c + egui::vec2(-3.0, 4.8), c + egui::vec2(3.0, 4.8)], st);
-            if on {
-                p.line_segment([c + egui::vec2(-4.5, -4.5), c + egui::vec2(4.5, 4.5)], Stroke::new(1.5, col));
-            }
-        }
-        "BYPASS" => {
-            p.line_segment([c + egui::vec2(-4.5, 0.0), c + egui::vec2(4.5, 0.0)], st);
-            p.line_segment([c + egui::vec2(1.5, -3.0), c + egui::vec2(4.5, 0.0)], st);
-            p.line_segment([c + egui::vec2(1.5, 3.0), c + egui::vec2(4.5, 0.0)], st);
-        }
-        "GRID" => {
-            for dx in [-2.5f32, 2.5] {
-                for dy in [-2.5f32, 2.5] {
-                    p.circle_filled(c + egui::vec2(dx, dy), 1.3, col);
-                }
-            }
-        }
-        "FOLLOW" => {
-            p.line_segment([c + egui::vec2(-3.5, -2.0), c + egui::vec2(-3.5, 2.0)], st);
-            p.line_segment([c + egui::vec2(0.0, -4.2), c + egui::vec2(0.0, 4.2)], st);
-            p.line_segment([c + egui::vec2(3.5, -2.5), c + egui::vec2(3.5, 2.5)], st);
-        }
-        _ => {
-            if on {
-                p.circle_filled(c, 3.6, col);
-            } else {
-                p.circle_stroke(c, 3.4, st);
-            }
-        }
-    }
-}
-
-fn ink_toggle_w(ui: &mut egui::Ui, pal: Palette, label: &str, value: &mut bool, width: f32, height: f32) -> bool {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), egui::Sense::click());
-    let rect = snap_rect(raw_rect);
-    let pressed = resp.is_pointer_button_down_on();
-    let p = ui.painter();
-    let fill = if *value { pal.accent } else { pal.recessed };
-    let border = if resp.hovered() || pressed { pal.accent } else { pal.border };
-    p.rect_filled(rect, 0.0, fill);
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, border), egui::StrokeKind::Inside);
-    let txt_col = if *value { Color32::WHITE } else { pal.muted };
-    let press_y = if pressed { 1.0 } else { 0.0 };
-    let icon_c = Pos2::new(rect.left() + 11.0, rect.center().y + press_y);
-    draw_toggle_icon(p, icon_c, label, *value, txt_col);
-    let text_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 19.0, rect.top() + press_y),
-        Pos2::new(rect.right() - 2.0, rect.bottom() + press_y),
-    );
-    // A node's on/off switch says what it is now, not the same word in both states.
-    let shown = if label == "ACTIVE" { if *value { "ON" } else { "OFF" } } else { label };
-    paint_fitted_text(p, text_rect, egui::Align2::CENTER_CENTER, shown, 10.0, 7.5, txt_col);
-    if resp.clicked() {
-        *value = !*value;
-        true
-    } else {
-        false
-    }
-}
-
 /// One heading style for every panel section, so sections read the same on every tab.
 fn ink_button_w(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabled: bool, width: f32, height: f32) -> bool {
     let w = width.max(measure_mono_text_w(ui, label, 12.5) + 26.0).round();
@@ -2162,102 +1960,8 @@ fn ink_segmented_h<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, value: 
     pick.is_some()
 }
 
-fn section_title(ui: &mut egui::Ui, pal: Palette, text: &str) {
-    ui.label(RichText::new(text).monospace().strong().size(11.5).color(pal.ink));
-}
-
-/// The big main button of the AUDIOBOOK and BOOTH transport. Always solid
-/// accent when it can be pressed; a dot before RECORD, a square before STOP.
-#[allow(clippy::too_many_arguments)]
-fn transport_button(
-    ui: &mut egui::Ui,
-    pal: Palette,
-    label: &str,
-    recording: bool,
-    armed: bool,
-    enabled: bool,
-    width: f32,
-    height: f32,
-) -> bool {
-    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(width.round(), height.round()), sense);
-    let rect = snap_rect(raw_rect);
-    let pressed = enabled && resp.is_pointer_button_down_on();
-    let p = ui.painter();
-    let fill = if !enabled {
-        pal.recessed
-    } else if resp.hovered() {
-        pal.accent.gamma_multiply(0.88)
-    } else {
-        pal.accent
-    };
-    p.rect_filled(rect, 0.0, fill);
-    p.rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.5, if enabled { pal.accent } else { pal.border.linear_multiply(0.5) }),
-        egui::StrokeKind::Inside,
-    );
-    let fg = if enabled { Color32::WHITE } else { pal.muted };
-    let press_y = if pressed { 1.0 } else { 0.0 };
-    let font = egui::FontId::monospace(13.0);
-    let text_w = measure_mono_text_w(ui, label, 13.0);
-    let icon_w = if armed { 16.0 } else { 0.0 };
-    let start_x = rect.center().x - (text_w + icon_w) * 0.5;
-    let cy = rect.center().y + press_y;
-    if armed {
-        let c = Pos2::new(start_x + 5.0, cy);
-        if recording {
-            p.rect_filled(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 0.0, fg);
-        } else {
-            p.circle_filled(c, 5.0, fg);
-        }
-    }
-    p.text(Pos2::new(start_x + icon_w, cy), egui::Align2::LEFT_CENTER, label, font, fg);
-    enabled && resp.clicked()
-}
-
 fn ink_button(ui: &mut egui::Ui, pal: Palette, label: &str, primary: bool, enabled: bool, height: f32) -> bool {
     ink_button_w(ui, pal, label, primary, enabled, 0.0, height)
-}
-
-/// A grip under (or above, with `invert`) a graph: drag to change `h`, double-click to reset it.
-fn graph_resize_grip(ui: &mut egui::Ui, pal: Palette, h: &mut f32, min: f32, max: f32, default: f32, invert: bool) {
-    let w = ui.available_width();
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(w, 10.0), egui::Sense::click_and_drag());
-    let rect = snap_rect(raw_rect);
-    let hot = resp.hovered() || resp.dragged();
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-    }
-    let col = if hot { pal.accent } else { pal.border };
-    let p = ui.painter();
-    let c = rect.center();
-    p.rect_filled(Rect::from_center_size(c, egui::vec2(44.0, 4.0)), 2.0, col);
-    if resp.dragged() {
-        let dy = resp.drag_delta().y;
-        *h = (*h + if invert { -dy } else { dy }).clamp(min, max);
-    }
-    if resp.double_clicked() {
-        *h = default;
-    }
-    let _ = resp.on_hover_text("Drag to resize · double-click to reset");
-}
-
-fn splitter_v(ui: &mut egui::Ui, pal: Palette, height: f32) -> f32 {
-    let (raw_rect, resp) = ui.allocate_exact_size(egui::vec2(6.0, height), egui::Sense::drag());
-    let rect = snap_rect(raw_rect);
-    let hot = resp.hovered() || resp.dragged();
-    if hot {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    let p = ui.painter();
-    let col = if hot { pal.accent } else { pal.border.linear_multiply(0.8) };
-    p.line_segment([Pos2::new(rect.center().x, rect.top()), Pos2::new(rect.center().x, rect.bottom())], Stroke::new(1.0, col));
-    for i in -2..=2 {
-        p.circle_filled(Pos2::new(rect.center().x, rect.center().y + i as f32 * 8.0), 1.4, col);
-    }
-    if resp.dragged() { resp.drag_delta().x } else { 0.0 }
 }
 
 fn ink_segmented<T: PartialEq + Copy>(
@@ -2270,79 +1974,14 @@ fn ink_segmented<T: PartialEq + Copy>(
     ink_segmented_h(ui, pal, value, items, enabled, 26.0)
 }
 
-fn draw_bayer_wave(
-    p: &egui::Painter,
-    rect: Rect,
-    pal: Palette,
-    history: &VecDeque<(f32, f32)>,
-    running: bool,
-    muted: bool,
-    amp: f32,
-    t: f32,
-) {
-    let rect = snap_rect(rect);
-    p.rect_filled(rect, 0.0, pal.recessed);
-
-    // ACX headroom reference lines (-3 dB ceiling and -20 dB RMS target)
-    let ceil_y = (rect.top() + rect.height() * 0.14).round();
-    let rms_y = (rect.center().y - rect.height() * 0.16).round();
-    p.line_segment(
-        [Pos2::new(rect.left() + 4.0, ceil_y), Pos2::new(rect.right() - 4.0, ceil_y)],
-        Stroke::new(1.0, pal.accent.linear_multiply(0.28)),
-    );
-    p.line_segment(
-        [Pos2::new(rect.left() + 4.0, rms_y), Pos2::new(rect.right() - 4.0, rms_y)],
-        Stroke::new(1.0, pal.ok.linear_multiply(0.25)),
-    );
-
-    let cell = 4.0;
-    let cols = (rect.width() / cell).floor() as usize;
-    let rows = (rect.height() / cell).floor() as usize;
-    if cols == 0 || rows == 0 {
-        return;
-    }
-    let h_len = history.len().max(1);
-    for cx in 0..cols {
-        let nx = cx as f32 / cols as f32;
-        let idx = ((nx * h_len as f32) as usize).min(h_len - 1);
-        let wave_val = if muted {
-            0.03
-        } else if running {
-            history[idx].1
-        } else {
-            (0.18 + 0.35 * ((nx * 9.0 - t * 1.8).sin() * 0.5 + 0.5)) * amp.max(0.15)
-        };
-        for ry in 0..rows {
-            let ny = ry as f32 / rows as f32;
-            let dist = (ny - 0.5).abs() * 2.0;
-            let intensity = wave_val - dist * 0.88;
-            let thr = (BAYER4[ry % 4][cx % 4] + 0.5) / 16.0;
-            if intensity > thr {
-                let col = if intensity > 0.56 {
-                    pal.accent
-                } else if intensity > 0.34 {
-                    pal.ok
-                } else {
-                    pal.ink
-                };
-                let r = Rect::from_min_size(
-                    Pos2::new(rect.left() + cx as f32 * cell, rect.top() + ry as f32 * cell),
-                    egui::vec2(cell - 0.5, cell - 0.5),
-                );
-                p.rect_filled(r, 0.0, col);
-            }
-        }
-    }
-}
-
 fn combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String], allow_none: bool) {
     ui.horizontal(|ui| {
         if !label.is_empty() {
             // Left-aligned in a fixed-width slot, so row labels line up with the text above them.
-            let lw = if label.chars().count() > 10 { 112.0 } else { 82.0 };
-            let (r, _) = ui.allocate_exact_size(egui::vec2(lw, 20.0), egui::Sense::hover());
+            let lw = if label.chars().count() > 10 { 124.0 } else { 90.0 };
+            let (r, _) = ui.allocate_exact_size(egui::vec2(lw, 26.0), egui::Sense::hover());
             let col = ui.visuals().text_color();
-            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::monospace(10.5), col);
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::monospace(12.5), col);
         }
         let shown = if value.is_empty() { "None".to_string() } else { value.clone() };
         egui::ComboBox::from_id_salt(id)
@@ -3621,33 +3260,33 @@ impl VoiceApp {
         let installed = crate::rvc::is_runtime_installed();
         let narrow = avail_w < 420.0;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("AI VOICE // NEURAL RVC (RTX GPU)").monospace().strong());
+            ui.label(RichText::new("AI voice on your RTX card").monospace());
             ui.add_space(6.0);
-            ink_toggle_w(ui, pal, "ACTIVE", &mut self.s.ai_on, 84.0, 22.0);
+            ink_switch(ui, pal, &mut self.s.ai_on);
             ui.add_space(6.0);
             let (st_txt, st_col) = match &status {
-                crate::rvc::RvcStatus::NotInstalled => ("SETUP NEEDED".to_string(), pal.amber),
-                crate::rvc::RvcStatus::Idle => ("IDLE".to_string(), pal.muted),
-                crate::rvc::RvcStatus::Loading(m) => (format!("LOADING {}...", m), pal.amber),
+                crate::rvc::RvcStatus::NotInstalled => ("Setup needed".to_string(), pal.amber),
+                crate::rvc::RvcStatus::Idle => ("Idle".to_string(), pal.dim()),
+                crate::rvc::RvcStatus::Loading(m) => (format!("Loading {}", m), pal.amber),
                 crate::rvc::RvcStatus::Ready { device, infer_ms, .. } => {
                     if *infer_ms > 0.1 {
-                        (format!("READY · {} · {:.0}ms", device, infer_ms), pal.ok)
+                        (format!("Ready on {}, {:.0} ms", device, infer_ms), pal.ok)
                     } else {
-                        (format!("READY · {}", device), pal.ok)
+                        (format!("Ready on {}", device), pal.ok)
                     }
                 }
-                crate::rvc::RvcStatus::Error(e) => (format!("ERR: {}", e), pal.accent),
+                crate::rvc::RvcStatus::Error(e) => (format!("Problem: {}", e), pal.accent),
             };
-            ui.label(RichText::new(st_txt).monospace().size(11.0).color(st_col));
+            ui.label(RichText::new(st_txt).monospace().size(12.5).color(st_col));
             let mut buttons = |ui: &mut egui::Ui| {
                 let setup_lbl = if installed { "RE-RUN SETUP" } else { "SETUP AI ENGINE" };
-                if ink_button(ui, pal, setup_lbl, !installed, true, 22.0) {
+                if ink_button(ui, pal, setup_lbl, !installed, true, 28.0) {
                     let _ = crate::rvc::launch_setup_script();
                 }
-                if ink_button(ui, pal, "REFRESH", false, true, 22.0) {
+                if ink_button(ui, pal, "REFRESH", false, true, 28.0) {
                     self.rvc_models = crate::rvc::scan_voice_models(&crate::rvc::voices_dir());
                 }
-                if ink_button(ui, pal, "OPEN VOICES", false, true, 22.0) {
+                if ink_button(ui, pal, "OPEN VOICES", false, true, 28.0) {
                     crate::rvc::open_voices_folder();
                 }
             };
@@ -3660,7 +3299,7 @@ impl VoiceApp {
         });
         ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("MODEL").monospace().size(11.0).color(pal.muted));
+            ui.label(RichText::new("Model").monospace().size(12.5).color(pal.dim()));
             let sel_label = if self.s.ai_model.is_empty() {
                 if self.rvc_models.is_empty() {
                     "No .pth / .onnx models in voices\\".to_string()
@@ -3674,7 +3313,7 @@ impl VoiceApp {
             let mut picked: Option<crate::rvc::VoiceModelEntry> = None;
             egui::ComboBox::from_id_salt("ai_rvc_model_combo")
                 .width(if narrow { avail_w - 70.0 } else { 260.0 })
-                .selected_text(RichText::new(sel_label).monospace().size(11.5))
+                .selected_text(RichText::new(sel_label).monospace().size(12.5))
                 .show_ui(ui, |ui| {
                     for m in &self.rvc_models {
                         let kind_tag = match m.kind {
@@ -3684,7 +3323,7 @@ impl VoiceApp {
                         let idx_tag = if m.index_path.is_some() { "+IDX" } else { "" };
                         let label = format!("{} [{}{}]", m.name, kind_tag, idx_tag);
                         let selected = self.s.ai_model == m.name;
-                        if ui.selectable_label(selected, RichText::new(label).monospace().size(11.5)).clicked() {
+                        if ui.selectable_label(selected, RichText::new(label).monospace().size(12.5)).clicked() {
                             picked = Some(m.clone());
                         }
                     }
@@ -3696,35 +3335,40 @@ impl VoiceApp {
             }
             ui.add_space(8.0);
             for (lbl, st) in [("-12", -12.0f32), ("0", 0.0), ("+12", 12.0)] {
-                if ink_button(ui, pal, lbl, (self.s.ai_pitch_st - st).abs() < 0.2, true, 22.0) {
+                if ink_button(ui, pal, lbl, (self.s.ai_pitch_st - st).abs() < 0.2, true, 28.0) {
                     self.s.ai_pitch_st = st;
                 }
             }
         });
         ui.add_space(5.0);
-        let w4 = if narrow { avail_w } else { ((avail_w - 22.0) / 4.0).max(95.0) };
+        let w4 = if narrow { avail_w } else { ((avail_w - 26.0) / 4.0).max(150.0) };
         ui.horizontal_wrapped(|ui| {
-            ink_scrub_bar(ui, pal, "PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, " st", self.s.ai_on, w4);
-            ink_scrub_bar_fmt(ui, pal, "INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.50, self.s.ai_on, w4, |v| {
-                format!("{:.0}%", v * 100.0)
-            });
-            ink_scrub_bar(ui, pal, "CHUNK", &mut self.s.ai_chunk_ms, 80.0..=240.0, 140.0, " ms", self.s.ai_on, w4);
-            ink_scrub_bar_fmt(ui, pal, "MIX", &mut self.s.ai_mix, 0.0..=1.0, 1.0, self.s.ai_on, w4, |v| {
-                format!("{:.0}%", v * 100.0)
-            });
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            let on = self.s.ai_on;
+            let pct = |v: f32| format!("{:.0}%", v * 100.0);
+            let mut bar = |id: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, default: f32, fmt: &dyn Fn(f32) -> String| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(w4, 36.0), egui::Sense::hover());
+                shell::slider(ui, pal, id, r, id, v, range, default, on, fmt);
+            };
+            bar("PITCH", &mut self.s.ai_pitch_st, -12.0..=12.0, 0.0, &|v| format!("{v:.1} st"));
+            bar("INDEX", &mut self.s.ai_index_rate, 0.0..=1.0, 0.5, &pct);
+            bar("CHUNK", &mut self.s.ai_chunk_ms, 80.0..=240.0, 140.0, &|v| format!("{v:.0} ms"));
+            bar("MIX", &mut self.s.ai_mix, 0.0..=1.0, 1.0, &pct);
         });
         ui.add_space(3.0);
         ui.label(
             RichText::new(format!(
-                "Drop RVC v2 .pth (+ .index) or .onnx models into {} and click REFRESH. (+12 male->female, -12 female->male)",
+                "Drop RVC v2 .pth (+ .index) or .onnx models into {} and press REFRESH. Pitch +12 turns a low voice into a high one, -12 the other way round.",
                 crate::rvc::voices_dir().display()
             ))
-            .size(11.0)
-            .color(pal.muted),
+            .monospace()
+            .size(12.5)
+            .color(pal.dim()),
         );
         ui.label(
             RichText::new("Only use voice models of your own voice, or voices you have permission to use. Don't use AI Voice to pass yourself off as a real person.")
-                .size(11.0)
+                .monospace()
+            .size(12.5)
                 .color(pal.amber),
         );
     }
@@ -3895,120 +3539,6 @@ fn open_licences_folder() {
     open_folder(&dir);
 }
 
-fn draw_freq_activity_strip(ui: &mut egui::Ui, pal: Palette, spec_db: &[f32; SPECTRUM_BINS]) -> Rect {
-    let w = ui.available_width().max(180.0);
-    let h = 32.0;
-    let (rect, _resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-    let p = ui.painter();
-
-    p.rect_filled(rect, 0.0, pal.recessed);
-
-    let bar_top = rect.top() + 2.0;
-    let bar_h = 16.0;
-    let bar_bottom = bar_top + bar_h;
-    let scale_y = bar_bottom + 2.0;
-
-    let mut best_i = 0usize;
-    let mut best_db = -120.0f32;
-    for (i, &db) in spec_db.iter().enumerate() {
-        if db > best_db {
-            best_db = db;
-            best_i = i;
-        }
-    }
-
-    let n = SPECTRUM_BINS as f32;
-    let bin_w = (rect.width() - 4.0) / n;
-    for (i, &db) in spec_db.iter().enumerate() {
-        let norm = ((db + 64.0) / 56.0).clamp(0.0, 1.0);
-        if norm > 0.01 {
-            let x0 = rect.left() + 2.0 + i as f32 * bin_w;
-            let x1 = (x0 + (bin_w - 1.5).max(1.5)).min(rect.right() - 2.0);
-            let y0 = bar_bottom - norm * bar_h;
-            let col = if i == best_i && best_db > -54.0 {
-                pal.accent
-            } else {
-                pal.ok.linear_multiply(0.85)
-            };
-            p.rect_filled(Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, bar_bottom)), 0.0, col);
-        }
-    }
-
-    p.line_segment(
-        [Pos2::new(rect.left() + 1.0, bar_bottom + 0.5), Pos2::new(rect.right() - 1.0, bar_bottom + 0.5)],
-        Stroke::new(1.0, pal.border.linear_multiply(0.6)),
-    );
-
-    let log_min = 20.0f32.log10();
-    let log_span = 20_000.0f32.log10() - log_min;
-    let ticks: &[(f32, Option<&str>, bool)] = &[
-        (20.0, Some("20"), false),
-        (30.0, Some("3"), false),
-        (40.0, Some("4"), false),
-        (50.0, Some("5"), false),
-        (60.0, Some("6"), false),
-        (70.0, Some("7"), false),
-        (80.0, Some("8"), false),
-        (90.0, None, false),
-        (100.0, Some("100"), true),
-        (200.0, Some("2"), false),
-        (300.0, Some("3"), false),
-        (400.0, Some("4"), false),
-        (500.0, Some("5"), false),
-        (600.0, Some("6"), false),
-        (700.0, Some("7"), false),
-        (800.0, Some("8"), false),
-        (900.0, None, false),
-        (1000.0, Some("1k"), true),
-        (2000.0, Some("2"), false),
-        (3000.0, Some("3"), false),
-        (4000.0, Some("4"), false),
-        (5000.0, Some("5"), false),
-        (6000.0, Some("6"), false),
-        (7000.0, Some("7"), false),
-        (8000.0, Some("8"), false),
-        (9000.0, None, false),
-        (10000.0, Some("10k"), true),
-        (20000.0, Some("20k"), false),
-    ];
-    let font = egui::FontId::monospace(8.5);
-    for &(hz, label_opt, is_major) in ticks {
-        let nx = ((hz.log10() - log_min) / log_span).clamp(0.0, 1.0);
-        let x = rect.left() + 8.0 + nx * (rect.width() - 16.0);
-        p.line_segment(
-            [Pos2::new(x, bar_bottom + 0.5), Pos2::new(x, bar_bottom + if is_major { 3.5 } else { 2.5 })],
-            Stroke::new(1.0, if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted }),
-        );
-        if let Some(label) = label_opt {
-            p.text(
-                Pos2::new(x, scale_y + 1.0),
-                egui::Align2::CENTER_TOP,
-                label,
-                font.clone(),
-                if is_major { pal.ink.linear_multiply(0.85) } else { pal.muted },
-            );
-        }
-    }
-
-    if best_db > -54.0 {
-        let peak_hz = 20.0 * (20_000.0 / 20.0f32).powf((best_i as f32 + 0.5) / n);
-        let peak_txt = if peak_hz >= 1000.0 {
-            format!("PEAK {:.1}k", peak_hz / 1000.0)
-        } else {
-            format!("PEAK {:.0}Hz", peak_hz)
-        };
-        let galley = p.layout_no_wrap(peak_txt, font, pal.accent);
-        let pad = egui::vec2(4.0, 1.0);
-        let tag_pos = Pos2::new(rect.right() - 4.0 - galley.size().x, rect.top() + 2.0);
-        let tag_rect = Rect::from_min_size(tag_pos - pad, galley.size() + pad * 2.0);
-        p.rect_filled(tag_rect, 0.0, pal.bg.linear_multiply(0.85));
-        p.galley(tag_pos, galley, pal.accent);
-    }
-
-    p.rect_stroke(rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
-    rect
-}
-
 fn parse_slider_input(text: &str, is_pct: bool) -> Option<f32> {
     let mut s = text.trim().to_ascii_lowercase();
     for suffix in ["db", "hz", "ms", "st", ":1", "%"] {
@@ -4064,14 +3594,14 @@ impl VoiceApp {
         let before = if missing { fx::FlexConfig { buffer: u32::MAX, ..cfg.clone() } } else { cfg.clone() };
         ui.add_space(4.0);
         ui.label(
-            RichText::new("FLEXASIO SETTINGS · free ASIO driver that works with any Windows mic")
+            RichText::new("FlexASIO is a free ASIO driver that works with any Windows mic.")
                 .monospace()
-                .size(11.0)
-                .color(pal.muted),
+                .size(12.5)
+                .color(pal.dim()),
         );
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new("MICROPHONE").monospace().size(10.5)));
+            ui.add_sized([96.0, 26.0], egui::Label::new(RichText::new("Microphone").monospace().size(12.5)));
             let shown = if cfg.input.is_empty() { "Windows default mic".to_string() } else { cfg.input.clone() };
             egui::ComboBox::from_id_salt("p_flex_in")
                 .selected_text(shown)
@@ -4085,29 +3615,29 @@ impl VoiceApp {
                 });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.add_sized([82.0, 18.0], egui::Label::new(RichText::new("AUDIO SYSTEM").monospace().size(10.5)));
+            ui.add_sized([96.0, 26.0], egui::Label::new(RichText::new("Audio system").monospace().size(12.5)));
             let opts: Vec<(usize, &str)> = BACKENDS.iter().enumerate().map(|(i, (_, l))| (i, *l)).collect();
             ink_segmented(ui, pal, &mut cfg.backend, &opts, true);
             ui.add_space(10.0);
-            ui.add_sized([52.0, 18.0], egui::Label::new(RichText::new("BUFFER").monospace().size(10.5)));
+            ui.add_sized([50.0, 26.0], egui::Label::new(RichText::new("Buffer").monospace().size(12.5)));
             ink_segmented(ui, pal, &mut cfg.buffer, &BUFFERS, true);
         });
         ui.add(
             egui::Label::new(
                 RichText::new(match cfg.backend {
                     0 => "WASAPI: normal Windows audio. Best choice for most mics. Smaller buffer = less delay; raise it if you hear crackles.",
-                    1 => "DIRECTSOUND: older Windows audio. Try it if WASAPI won't open your mic. More delay.",
+                    1 => "DirectSound: older Windows audio. Try it if WASAPI won't open your mic. More delay.",
                     _ => "MME: oldest Windows audio, works with almost anything. Most delay.",
                 })
                 .monospace()
-                .size(11.0)
-                .color(pal.muted),
+                .size(12.5)
+                .color(pal.dim()),
             )
             .wrap(),
         );
         ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
-            if ink_button(ui, pal, "EDIT FILE", false, true, 24.0)
+            if ink_button(ui, pal, "EDIT FILE", false, true, 32.0)
                 && (fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok()) {
                     if let Some(p) = fx::config_path() {
                         let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
@@ -4116,12 +3646,12 @@ impl VoiceApp {
             ui.label(
                 RichText::new("Saved to FlexASIO.toml in your user folder. Changes apply right away.")
                     .monospace()
-                    .size(10.5)
-                    .color(pal.muted),
+                    .size(12.5)
+                    .color(pal.dim()),
             );
         });
         if let Some(m) = &self.flex_msg {
-            ui.add(egui::Label::new(RichText::new(m).monospace().size(11.0).color(pal.amber)).wrap());
+            ui.add(egui::Label::new(RichText::new(m).monospace().size(12.5).color(pal.amber)).wrap());
         }
         if cfg != before {
             match fx::save(&cfg) {
