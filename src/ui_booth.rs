@@ -47,6 +47,8 @@ pub(super) struct TakesUi {
     pub want: bool,
     /// Short message under the clock and when it goes away.
     note: Option<(String, f32)>,
+    /// The good news shown on the Audiobook page, and when it goes away.
+    status: Option<(String, f32)>,
 }
 
 /// The take being recorded.
@@ -251,6 +253,17 @@ impl VoiceApp {
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(60)),
             }
         }
+        // Good news about the book goes away by itself; problems stay.
+        let busy = self.pdfv.open_rx.is_some();
+        match self.reader_status.as_ref().filter(|(_, bad)| !bad && !busy) {
+            Some((t, _)) if self.tk.status.as_ref().is_none_or(|(s, _)| s != t) => self.tk.status = Some((t.clone(), self.anim_t + 6.0)),
+            Some(_) if self.tk.status.as_ref().is_some_and(|(_, until)| self.anim_t > *until) => {
+                self.reader_status = None;
+                self.tk.status = None;
+            }
+            Some(_) => ctx.request_repaint_after(Duration::from_millis(500)),
+            None => self.tk.status = None,
+        }
         if let Some((_, until)) = &self.tk.note {
             if self.anim_t > *until {
                 self.tk.note = None;
@@ -406,7 +419,7 @@ impl VoiceApp {
     // -----------------------------------------------------------------------
 
     /// The big clock, the line under it, its colour, and whether a click starts the audio.
-    fn booth_words(&self, pal: Palette) -> (f32, String, Color32, bool) {
+    pub(super) fn booth_words(&self, pal: Palette) -> (f32, String, Color32, bool) {
         let dim = pal.dim();
         if let Some(r) = self.rec_now() {
             if r.failed {

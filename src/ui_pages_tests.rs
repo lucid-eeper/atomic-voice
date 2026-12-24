@@ -106,3 +106,86 @@ fn record_without_devices_does_nothing_bad() {
     press(&mut r, "start_over");
     assert!(r.app.session_takes.is_empty());
 }
+
+/// A book of three chapters, put in directly: opening one would write it to disk.
+fn open_test_book(r: &mut Rig) {
+    let para = "One two three four five six. Seven eight nine ten eleven twelve! ".repeat(12);
+    let text: Vec<String> = (1..=3).map(|c| format!("Chapter {c}: Number {c}\n\n{para}\n\n{para}")).collect();
+    r.app.reader_doc = ReaderDoc::from_text("Test book", text.join("\n\n"));
+    r.app.reader_doc_gen += 1;
+    r.app.chapter_rec_counts = vec![0; 3];
+    r.app.reader_follower.jump_to(&r.app.reader_doc, 0);
+    r.rest();
+}
+
+#[test]
+fn chapters_pages_and_words_move_the_reader() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    assert_eq!(r.app.reader_doc.chapters.len(), 3);
+    let second = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("chapter", 1usize)))).unwrap();
+    r.click(second.center());
+    assert_eq!(r.app.reader_follower.cursor, r.app.reader_doc.chapters[1].start_word);
+    let page = r.app.reader_follower.current_page;
+    r.key(NONE, Key::ArrowRight);
+    assert_eq!(r.app.reader_follower.current_page, page + 1);
+    press(&mut r, "page_back");
+    assert_eq!(r.app.reader_follower.current_page, page);
+    // A click on a line of the page goes to the word there.
+    let before = r.app.reader_follower.cursor;
+    r.click(Pos2::new(480.0, 420.0));
+    assert!(r.app.reader_follower.cursor != before);
+    let word = r.app.reader_follower.cursor;
+    press(&mut r, "retake");
+    assert!(r.app.reader_follower.cursor <= word);
+}
+
+#[test]
+fn the_page_looks_the_way_it_is_set() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    assert_eq!(r.app.s.reader_font_size, 22.0);
+    press(&mut r, "text_more");
+    assert_eq!(r.app.s.reader_font_size, 24.0);
+    for _ in 0..12 {
+        press(&mut r, "text_less");
+    }
+    assert_eq!(r.app.s.reader_font_size, 14.0);
+    press(&mut r, "WHITE PAGE");
+    assert!(r.app.s.reader_white_pages);
+    let on = r.app.s.reader_follow_voice;
+    press(&mut r, "follow");
+    assert_eq!(r.app.s.reader_follow_voice, !on);
+    press(&mut r, "hide_chapters");
+    assert!(!r.app.book_show_chapters);
+    press(&mut r, "show_chapters");
+    assert!(r.app.book_show_chapters);
+}
+
+#[test]
+fn editing_the_text_can_be_cancelled() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let text = r.app.reader_doc.raw_text.clone();
+    press(&mut r, "open_book");
+    assert!(r.app.menu.is_some_and(|(m, _)| m == super::shell::Menu::Book));
+    r.key(NONE, Key::Escape);
+    assert!(r.app.menu.is_none());
+    r.app.reader_edit_mode = true;
+    r.app.reader_edit_buf = "something else".into();
+    r.rest();
+    press(&mut r, "edit_cancel");
+    assert!(!r.app.reader_edit_mode && r.app.reader_doc.raw_text == text);
+}
+
+#[test]
+fn pages_draw_at_every_size_without_a_book_or_takes() {
+    for page in [AppPage::Audiobook, AppPage::Booth, AppPage::Edit, AppPage::Workspaces] {
+        for size in [egui::vec2(1920.0, 1200.0), egui::vec2(1080.0, 660.0), egui::vec2(880.0, 540.0), egui::vec2(590.0, 360.0)] {
+            let mut r = rig(page);
+            r.size = size;
+            r.rest();
+            open_test_book(&mut r);
+        }
+    }
+}

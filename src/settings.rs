@@ -486,7 +486,7 @@ impl Settings {
             reader_text: crate::reader::DEFAULT_SAMPLE_TEXT.to_string(),
             reader_word_idx: 0,
             reader_wpm: 155.0,
-            reader_font_size: 18.5,
+            reader_font_size: 22.0,
             reader_white_pages: false,
             reader_page_view: true,
             pdf_zoom: 1.0,

@@ -242,6 +242,8 @@ pub(super) fn btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Option<
 /// An icon without a frame, filled while the pointer is over it.
 pub(super) fn icon_btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Ic, size: f32, on: bool, enabled: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(("ibtn", id)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", id)), rect));
     let p = ui.painter();
     let hot = enabled && resp.hovered();
     let red = ic == Ic::Close && hot;
@@ -337,6 +339,7 @@ pub(super) enum Menu {
     SendTo,
     HearOn,
     BoxTools,
+    Book,
 }
 
 /// What the middle of the bottom bar is for.
@@ -345,6 +348,7 @@ pub(super) enum Centre {
     /// Audio on or off, and what that means.
     Audio,
     Booth,
+    Book,
 }
 
 /// Labels beside the record button, short ones when there is little room.
@@ -360,6 +364,7 @@ impl Centre {
     fn labels(self, ui: &egui::Ui, room: f32) -> CentreLabels {
         let sets: &[(&'static str, &'static str)] = match self {
             Centre::Audio => &[("", "")],
+            Centre::Book => &[("RETAKE SENTENCE", "PLAY SENTENCE"), ("RETAKE", "PLAY")],
             Centre::Booth => &[("START OVER", "PLAY TAKE"), ("START OVER", "PLAY")],
         };
         let make = |(l, r): (&'static str, &'static str)| {
@@ -735,6 +740,7 @@ impl VoiceApp {
     fn centre_of_page(&self) -> Centre {
         match self.page {
             AppPage::Booth => Centre::Booth,
+            AppPage::Audiobook => Centre::Book,
             _ => Centre::Audio,
         }
     }
@@ -764,6 +770,25 @@ impl VoiceApp {
         }
         match centre {
             Centre::Audio => {}
+            Centre::Book => {
+                let sid = self.reader_doc.tokens.get(self.reader_follower.cursor).map(|t| t.sentence_id);
+                if btn(ui, pal, "retake", left, None, l.left.0, 13.0, Look::Outline, sid.is_some())
+                    .on_hover_text("Back to the start of this sentence, to read it again (R). A take that is running keeps going")
+                    .clicked()
+                {
+                    self.reader_follower.retake_sentence(&self.reader_doc);
+                    self.scroll_to_active_word = true;
+                }
+                let playing = self.player.is_playing();
+                let has = sid.is_some_and(|s| self.take_book.keeper(s).is_some());
+                let label = if playing { "STOP" } else { l.right.0 };
+                if btn(ui, pal, "play_sentence", right, None, label, 13.0, Look::Outline, playing || (has && !recording))
+                    .on_hover_text(if has { "Hear this sentence in your headphones (Enter)" } else { "This sentence has no take yet" })
+                    .clicked()
+                {
+                    self.toggle_sentence_playback();
+                }
+            }
             Centre::Booth => {
                 if btn(ui, pal, "start_over", left, None, l.left.0, 13.0, Look::Outline, recording)
                     .on_hover_text("Ends this take and starts a new one right away. The ended take stays in the list")
@@ -831,6 +856,7 @@ impl VoiceApp {
                             Menu::BoxTools => self.box_tools_menu_ui(ui, pal),
                             Menu::Mic => self.mic_menu_ui(ui, pal),
                             Menu::SendTo => self.output_menu_ui(ui, pal, false),
+                            Menu::Book => self.book_menu_ui(ui, pal),
                             Menu::HearOn => self.output_menu_ui(ui, pal, true),
                         };
                     });

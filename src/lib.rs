@@ -43,6 +43,7 @@ pub mod chain;
 pub mod stages;
 pub mod takebook;
 pub mod takepic;
+pub mod sysfont;
 pub mod spectrum;
 pub mod test_build;
 pub mod speech;
