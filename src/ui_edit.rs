@@ -306,6 +306,11 @@ impl VoiceApp {
         self.ed.export_job = Some((edit::export(src, self.ed.tl.clone(), out, fmt), fmt, 0.0));
     }
 
+    #[cfg(test)]
+    pub(super) fn edit_opening(&self) -> bool {
+        self.ed.open_job.is_some()
+    }
+
     /// Each frame: finish opens and exports.
     pub(super) fn tick_edit(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.ed.file_rx {

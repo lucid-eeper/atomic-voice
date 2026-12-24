@@ -308,7 +308,7 @@ fn idle_pages_do_not_redraw() {
         let mut r = rig(page);
         // Edit may be reopening the last session's file (another test's); that is not idle.
         for _ in 0..500 {
-            if !r.app.ed.opening() {
+            if !r.app.edit_opening() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
