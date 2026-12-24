@@ -16,12 +16,12 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 const BG = 0x030304;
 const MONO = '"IBM Plex Mono", ui-monospace, monospace';
 const MODULES = [
-  { id: 'denoise', label: '#1 DENOISE', head: '#ff9a1f', ink: '#1a1206' },
-  { id: 'gate', label: '#2 GATE', head: '#3b414b', ink: '#e9e5dc' },
-  { id: 'eq', label: '#3 EQ // PRO', head: '#2ec4b6', ink: '#06201d' },
-  { id: 'deess', label: '#4 DE-ESS', head: '#3b414b', ink: '#e9e5dc' },
-  { id: 'comp', label: '#5 COMP', head: '#3b414b', ink: '#e9e5dc' },
-  { id: 'limit', label: '#6 LIMITER', head: '#3b414b', ink: '#e9e5dc' },
+  { id: 'denoise', label: 'NOISE REMOVAL', head: '#ff9a1f', ink: '#1a1206' },
+  { id: 'gate', label: 'GATE', head: '#3b414b', ink: '#e9e5dc' },
+  { id: 'eq', label: 'EQUALISER', head: '#2ec4b6', ink: '#06201d' },
+  { id: 'deess', label: 'DE-ESSER', head: '#3b414b', ink: '#e9e5dc' },
+  { id: 'comp', label: 'COMPRESSOR', head: '#3b414b', ink: '#e9e5dc' },
+  { id: 'limit', label: 'LIMITER', head: '#3b414b', ink: '#e9e5dc' },
 ];
 const STEP_X = 1.75;
 const X0 = -((MODULES.length - 1) * STEP_X) / 2;
@@ -56,7 +56,9 @@ function labelTex(m) {
     g.fillStyle = m.head; g.fillRect(0, 0, w, h);
     g.fillStyle = m.ink; g.font = `500 44px ${MONO}`; g.textBaseline = 'middle';
     g.fillText(m.label, 26, h / 2 + 2);
-    g.font = `500 40px ${MONO}`; g.fillText('×', w - 52, h / 2 + 2);
+    // The block's on switch, as in the app: an orange pill with a dark knob on the right.
+    g.fillStyle = '#ff4a12'; g.fillRect(w - 112, 24, 88, h - 48);
+    g.fillStyle = '#0b0c0e'; g.beginPath(); g.arc(w - 46, h / 2, 15, 0, Math.PI * 2); g.fill();
   });
 }
 
@@ -379,7 +381,7 @@ export function mount(opts) {
   // ---------- output node (the app's OUTPUT block) ----------
   const outNode = new THREE.Mesh(
     new THREE.BoxGeometry(1.5, 0.76, 0.06),
-    [metal, metal, metal, metal, new THREE.MeshStandardMaterial({ color: 0xa9a69f, map: nodeTex('#efe9dc', '#15161a', 'OUTPUT', 'CLEAN VOICE'), roughness: 0.7, envMapIntensity: 0.4 }), metal]
+    [metal, metal, metal, metal, new THREE.MeshStandardMaterial({ color: 0xa9a69f, map: nodeTex('#efe9dc', '#15161a', 'OUTPUT', 'To virtual mic'), roughness: 0.7, envMapIntensity: 0.4 }), metal]
   );
   outNode.position.set(OUT_X, 0, 0);
   scene.add(outNode);
