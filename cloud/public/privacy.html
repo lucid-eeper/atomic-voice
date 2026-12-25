@@ -10,7 +10,7 @@
   <link rel="canonical" href="https://voice.lucideeper.com/privacy.html" />
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=2026-12-26" />
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26b" />
 </head>
 <body>
   <main class="card">
@@ -78,6 +78,15 @@
     <p>Those servers are run by their owners under their own privacy policies. Atomic Voice does not control them.</p>
   </section>
 
+  <section class="card" aria-label="The web installer">
+    <h2>THE WEB INSTALLER</h2>
+    <ul class="features-list">
+      <li><strong>What it downloads:</strong> the version file and the full installer, from <code>voice.lucideeper.com</code> or the backup address <code>atomic-voice.quietpost-7k2.workers.dev</code> (both Cloudflare). It sends no personal data; as with any download, the server sees your IP address and basic request details.</li>
+      <li><strong>Checks:</strong> the version file must carry a valid signature, and the installer must match its SHA-256 hash and size. Anything else is deleted and nothing is installed.</li>
+      <li><strong>What it leaves:</strong> the installer is saved in your temporary folder (<code>%TEMP%\AtomicVoice-websetup</code>) and deleted after a successful install. A short log of the steps stays there, on your PC only.</li>
+    </ul>
+  </section>
+
   <section class="card" aria-label="This website">
     <h2>THIS WEBSITE</h2>
     <p>
@@ -85,8 +94,7 @@
       technical logs (such as IP address and request time) to run and protect the service.
     </p>
     <p>
-      The installer is not downloaded from this site. The download buttons open the releases page on
-      <code>github.com</code>, which GitHub runs under its own privacy policy.
+      The download buttons lead to <code>github.com</code>, which GitHub runs under its own privacy policy.
     </p>
     <p>
       Changes to this policy appear here with a new date. Questions:
