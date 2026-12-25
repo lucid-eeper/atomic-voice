@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ACX audio requirements explained, and how to meet them for free</title>
+  <meta name="description" content="The ACX numbers for loudness, peaks, noise floor and MP3 format in plain words, why files that pass a check still get rejected, and two free ways to get there." />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#0b0c0e" />
+  <link rel="canonical" href="https://voice.lucideeper.com/guides/acx-audio-requirements" />
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta property="og:title" content="ACX audio requirements explained, and how to meet them for free" />
+  <meta property="og:description" content="The ACX numbers for loudness, peaks, noise floor and MP3 format in plain words, why files that pass a check still get rejected, and two free ways to get there." />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://voice.lucideeper.com/guides/acx-audio-requirements" />
+  <meta property="og:site_name" content="Atomic Voice" />
+  <meta property="og:image" content="https://voice.lucideeper.com/og-image.png?v=2" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "ACX audio requirements, and how to meet them for free", "description": "The ACX numbers for loudness, peaks, noise floor and MP3 format in plain words, why files that pass a check still get rejected, and two free ways to get there.", "datePublished": "2026-12-26", "dateModified": "2026-12-26", "mainEntityOfPage": "https://voice.lucideeper.com/guides/acx-audio-requirements", "image": "https://voice.lucideeper.com/og-image.png", "author": {"@type": "Organization", "name": "Atomic Voice", "url": "https://voice.lucideeper.com/"}}</script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26b" />
+  <link rel="stylesheet" href="/guides.css?v=2026-12-26" />
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap nav-row">
+      <a class="brand" href="/" aria-label="Atomic Voice home">
+        <img src="/favicon.svg" alt="" width="22" height="22" />
+        <span>Atomic Voice</span>
+        <span class="beta" title="Atomic Voice is in beta: new features are still arriving and some may change.">BETA</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav-links">
+          <li><a href="/#features">Features</a></li>
+          <li><a href="/#setup">Setup</a></li>
+          <li class="nav-dl"><a href="/#download">Download</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="guide wrap">
+      <p class="guide-up"><a href="/guides">All guides</a></p>
+      <h1>ACX audio requirements, and how to meet them for free</h1>
+      <p class="guide-date">Updated 26 December 2026</p>
+<p>ACX checks every audiobook file against a short list of numbers. Here is what each one means, and what to do when a file misses it.</p>
+<h2>The numbers</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="ACX audio requirements"><table><caption>ACX audio requirements</caption><thead><tr><th scope="col">Requirement</th><th scope="col">ACX asks for</th><th scope="col">In plain words</th></tr></thead><tbody><tr><th scope="row">Loudness</th><td>-23 to -18 dB RMS</td><td>How loud the reading is on average</td></tr><tr><th scope="row">Peaks</th><td>No higher than -3 dB</td><td>The loudest moment</td></tr><tr><th scope="row">Noise floor</th><td>No higher than -60 dB RMS</td><td>How quiet the pauses are</td></tr><tr><th scope="row">Room tone</th><td>1 to 5 seconds at each end</td><td>A little quiet room sound before and after</td></tr><tr><th scope="row">Format</th><td>MP3, constant 192 kbps or higher, 44.1 kHz</td><td>What you upload</td></tr><tr><th scope="row">Length</th><td>120 minutes per file at most</td><td>Split longer chapters</td></tr><tr><th scope="row">Channels</th><td>All mono or all stereo</td><td>Do not mix the two</td></tr></tbody></table></div>
+<p>Source: <a href="https://help.acx.com/s/article/acx-audio-submission-requirements" target="_blank" rel="noopener noreferrer">ACX audio submission requirements</a>, checked in December 2026. Read the original before you upload, because ACX can change it. ACX also requires a human voice unless it has authorized otherwise.</p>
+<h2>Why a file that passes can still come back</h2>
+<ul>
+<li><strong>The noise floor is only just under -60 dB.</strong> One author on the <a href="https://forum.audacityteam.org/t/noise-floor-passes-in-audacity-fails-in-acx/94865" target="_blank" rel="noopener noreferrer">Audacity forum</a> had chapters at about -61 dB sent back, and got them accepted at around -65 dB. Leave some room.</li>
+<li><strong>Too much noise removal.</strong> A processed, hollow voice can fail the human check even when the numbers are fine. A quieter room beats a stronger filter.</li>
+<li><strong>Raising the volume raised the noise.</strong> Making a quiet reading louder lifts the pauses by the same amount. Record closer to the mic instead.</li>
+</ul>
+<h2>Free way 1: Audacity</h2>
+<p>Audacity has a well-tested <a href="https://support.audacityteam.org/audio-editing/audiobook-mastering" target="_blank" rel="noopener noreferrer">audiobook mastering guide</a>: a low roll-off, loudness normalization to -20 dB RMS, a limiter at -3.5 dB, then the ACX Check plug-in. It is a good choice if you already edit there, or if you use a Mac or Linux.</p>
+<h2>Free way 2: Atomic Voice</h2>
+<p>Atomic Voice is our free, open-source Windows app. It keeps the script, the recording and the ACX numbers on one screen.</p>
+<figure class="shot"><img src="/shots/audiobook.jpg" srcset="/shots/audiobook-800.jpg 800w, /shots/audiobook.jpg 1600w" sizes="(min-width: 900px) 780px, 92vw" width="1600" height="1000" loading="lazy" alt="The Audiobook tab: the script in the middle, and a take on the right that meets the ACX loudness, peak and noise floor limits" /></figure>
+<ol>
+<li>Open your book as a PDF, EPUB, Word or text file.</li>
+<li>Press <strong>Follow my voice</strong> and read. The page keeps your place, and each sentence gets its own take. This uses an English speech model that runs on your PC.</li>
+<li>Made a mistake? Retake that one sentence.</li>
+<li>Look at <strong>Ready for ACX</strong>. It shows loudness, peak and noise floor for the take.</li>
+<li>Run <strong>Check script</strong> to list words you missed, added or changed.</li>
+<li>Choose <strong>Save the book</strong>. Every chapter becomes its own MP3 with ACX loudness, peaks and room tone, plus a sample of up to five minutes.</li>
+</ol>
+<p>It does not write opening and closing credits for you, so add those lines to your text. It cannot promise that ACX will accept a book either. ACX makes that decision.</p>
+<h2>Common questions</h2>
+<h3>Do I need the virtual audio cable for this?</h3>
+<p>No. That is only for live calls and streams.</p>
+<h3>Is my book uploaded?</h3>
+<p>No. The script, the recordings and the speech model all stay on your PC.</p>
+      <aside class="guide-cta">
+        <h2>Try Atomic Voice</h2>
+        <p>Free and open source, for Windows 10 and 11. No account.</p>
+        <p class="guide-actions"><a class="btn btn-primary" href="/#download">Download for Windows</a> <a class="btn btn-ghost" href="/">See what it does</a></p>
+      </aside>
+      <nav class="guide-more" aria-label="More guides"><h2>More guides</h2><ul>
+<li><a href="/guides/krisp-alternative">A free Krisp alternative for Windows</a><span>What you get for free, what you give up, and how to switch.</span></li>
+<li><a href="/guides/nvidia-broadcast-alternative">Noise removal like NVIDIA Broadcast, without an RTX card</a><span>Free options for AMD, Intel and older GTX PCs.</span></li>
+<li><a href="/guides/discord-mic-noise">Remove background noise from your mic in Discord</a><span>Fix fan noise, key clicks, a robotic voice or a quiet mic.</span></li>
+<li><a href="/guides/obs-mic-settings">OBS mic settings that make you sound clear</a><span>A filter order with starting values, and how to share the sound with Discord.</span></li>
+      </ul></nav>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer-row">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="18" height="18" />
+          <span>Atomic Voice</span>
+        </a>
+        <ul class="footer-links">
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
+          <li><a href="/guides">Guides</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="/privacy.html">Privacy Policy</a></li>
+        </ul>
+      </div>
+      <p class="legal">
+        Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by
+        NVIDIA, Steinberg, VB-Audio, Discord, OBS Project, Amazon (ACX), Focusrite or Shure.
+        NVIDIA and RTX are trademarks of NVIDIA Corporation. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+        ACX is a trademark of Amazon.com, Inc. or its affiliates. VB-CABLE and VB-Audio are trademarks of VB-Audio Software. Other names are trademarks of their respective owners.
+        Set in IBM Plex (SIL Open Font License).
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

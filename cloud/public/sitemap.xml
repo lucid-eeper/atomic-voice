@@ -6,13 +6,37 @@
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://voice.lucideeper.com/changelog.html</loc>
+    <loc>https://voice.lucideeper.com/changelog</loc>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
-    <loc>https://voice.lucideeper.com/privacy.html</loc>
+    <loc>https://voice.lucideeper.com/privacy</loc>
     <changefreq>monthly</changefreq>
     <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides</loc>
+    <lastmod>2026-12-26</lastmod>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides/krisp-alternative</loc>
+    <lastmod>2026-12-26</lastmod>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides/nvidia-broadcast-alternative</loc>
+    <lastmod>2026-12-26</lastmod>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides/discord-mic-noise</loc>
+    <lastmod>2026-12-26</lastmod>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides/obs-mic-settings</loc>
+    <lastmod>2026-12-26</lastmod>
+  </url>
+  <url>
+    <loc>https://voice.lucideeper.com/guides/acx-audio-requirements</loc>
+    <lastmod>2026-12-26</lastmod>
   </url>
 </urlset>
