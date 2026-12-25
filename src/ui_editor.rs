@@ -1205,7 +1205,7 @@ impl VoiceApp {
         let name = self.mic_name();
         self.picker(ui, pal, Menu::Mic, "MICROPHONE", if name.is_empty() { "Choose a microphone" } else { &name });
         let mut rk = Rack { two: false, half: None };
-        knob(ui, &mut rk, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, true, db1);
+        knob(ui, &mut rk, pal, "INPUT GAIN", &mut self.s.input_gain_db, -12.0..=40.0, 0.0, true, db1);
         ui.horizontal(|ui| self.channel_pills_ui(ui, pal));
         let mut items = vec![(InputMode::LowLatency, "Low delay"), (InputMode::Exclusive, "Exclusive"), (InputMode::Standard, "Standard")];
         if cfg!(windows) {

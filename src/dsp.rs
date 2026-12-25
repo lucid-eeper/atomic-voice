@@ -909,7 +909,7 @@ impl VoiceChanger {
             y += (c1 + c2) * 0.35 * self.reverb;
         }
 
-        (x * (1.0 - self.mix) + y * self.mix).clamp(-1.0, 1.0)
+        x * (1.0 - self.mix) + y * self.mix
     }
 }
 

@@ -857,7 +857,7 @@ impl VoiceApp {
 
         let mut y = r.bottom() - pad * 0.75 - opt * 3.0;
         let gain = Rect::from_min_max(Pos2::new(x0, y - gap * 0.5 - 30.0), Pos2::new(x1, y - gap * 0.5));
-        slider(ui, pal, "booth_gain", gain, "MIC GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, true, chainui::signed_db);
+        slider(ui, pal, "booth_gain", gain, "MIC GAIN", &mut self.s.input_gain_db, -12.0..=40.0, 0.0, true, chainui::signed_db);
         y = self.saving_ui(ui, pal, x0, x1, y, opt);
         let _ = y;
     }

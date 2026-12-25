@@ -6,6 +6,8 @@
 - Easier on the eyes: the live waves and level graphs now glide. They used to jump across the screen in uneven steps, up to 10 pixels at a time. They now follow a steady clock and are drawn at every refresh of your screen, at any refresh rate and display scaling, also while you work in another window. They also travel at half the old speed: Settings > Appearance > Wave speed makes them slower or faster. The play line in Booth and Edit moves the same way.
 - Prefer no movement? Settings > Appearance > Wave movement > Steady keeps the waves in place while a line draws the new sound over the old. This is also used when Windows is set to show fewer animations.
 - When your mic or the noise removal is late for a moment, the app carries your voice on for those few milliseconds. Before, that was a short hole in the word.
+- Much better gain for quiet mics: noise removal now always hears your voice at the level it works best at, however quiet or loud your mic is. Before, it could erase a very quiet voice and damage a very loud one. How loud you sound stays the same.
+- Mic gain goes up to +40 dB (was +24), and voice effects no longer clip a loud voice.
 - The take list follows your save folder: delete or move a recording there and it leaves the list within a second or two. Put it back and it returns.
 - The + beside the page tabs lists every tool, with a line on what each one does, and takes you to it.
 - VOICE CHECK, in the preset menu: read a few lines, and the app works out the input gain, low cut, gate, EQ, de-esser, compressor and loudness for your voice, your mic and your room. Listen to yourself before and after, then choose. It is saved as the preset MY VOICE, and one click takes you back.

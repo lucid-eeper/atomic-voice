@@ -121,6 +121,95 @@ impl ActiveModel {
     }
 }
 
+impl ActiveModel {
+    /// Whole frames between what goes in and what comes out.
+    fn delay(&self) -> usize {
+        match self {
+            ActiveModel::None => 0,
+            ActiveModel::Fast(_) => 1,
+            ActiveModel::Best(_) => 3,
+            #[cfg(windows)]
+            _ => 7,
+        }
+    }
+}
+
+/// The models know voices recorded at a normal level. One that arrives 30 dB too quiet they
+/// delete as if it were noise, and a far too loud one they damage (`report_level_dependence`).
+/// So a voice outside the range they are good at is brought to its edge for them, and what
+/// comes out is turned back by exactly as much: how loud the voice is does not change.
+/// Inside the range nothing is touched.
+struct Trim {
+    /// Quietest level lately (the room) and level of the loud parts of the voice, dBFS.
+    room: f32,
+    voice: Option<f32>,
+    /// Trim in dB at the end of each of the last frames, newest first.
+    db: [f32; Trim::KEEP],
+    /// Per-sample gain of the frame going in.
+    cur: [f32; FRAME],
+}
+
+impl Trim {
+    const KEEP: usize = 9;
+    const LOW: f32 = -20.0;
+    const HIGH: f32 = -12.0;
+
+    fn new() -> Self {
+        Trim { room: 0.0, voice: None, db: [0.0; Self::KEEP], cur: [1.0; FRAME] }
+    }
+
+    /// Look at the next frame (its RMS) and decide its trim.
+    fn follow(&mut self, rms: f32) {
+        let l = 20.0 * (rms + 1e-9).log10();
+        let mut db = self.db[0];
+        // Digital silence (a muted mic) says nothing about the room.
+        if l > -110.0 {
+            self.room = if l < self.room { l.max(self.room - 6.0) } else { self.room + 0.03 };
+            if l > self.room + 10.0 {
+                let v = self.voice.get_or_insert(self.room + 10.0);
+                // Slow enough up that a knock does not count, and very slow down, so that
+                // a TV in the background is not taken for the voice in a pause.
+                *v += (l - *v).clamp(-0.01, 1.0);
+                let want = (Self::LOW - *v).max(0.0) + (Self::HIGH - *v).min(0.0);
+                db += (want.clamp(-50.0, 50.0) - db).clamp(-3.0, 0.5);
+            }
+        }
+        self.db.rotate_right(1);
+        self.db[0] = db;
+    }
+
+    /// The gain of the frame `ago` frames back, from its first sample to its last.
+    fn ramp(&mut self, ago: usize) {
+        let g = |i: usize| 10f32.powf(self.db[i.min(Self::KEEP - 1)] / 20.0);
+        let (a, b) = (g(ago + 1), g(ago));
+        for (i, c) in self.cur.iter_mut().enumerate() {
+            *c = a + (b - a) * (i + 1) as f32 / FRAME as f32;
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.db.iter().all(|d| *d == 0.0)
+    }
+
+    /// Run `model` on `input` at the level it is good at.
+    fn run(&mut self, model: &mut ActiveModel, input: &[f32], output: &mut [f32], (atten, beta, rtx): (f32, f32, f32)) -> Heard {
+        if self.idle() || matches!(model, ActiveModel::None) {
+            return model.run(input, output, atten, beta, rtx);
+        }
+        let mut x = [0f32; FRAME];
+        self.ramp(0);
+        for ((x, i), g) in x.iter_mut().zip(input).zip(&self.cur) {
+            *x = i * g;
+        }
+        let heard = model.run(&x, output, atten, beta, rtx);
+        self.ramp(model.delay());
+        for (o, g) in output.iter_mut().zip(&self.cur) {
+            *o /= g;
+        }
+        heard
+    }
+}
+
 /// What a model says about the voice in a frame.
 enum Heard {
     /// Local signal-to-noise ratio in dB (DeepFilterNet), if it ran.
@@ -169,6 +258,7 @@ pub struct Suppressor {
     /// Load models on another thread and keep the voice going meanwhile.
     background: bool,
     off_frames: u32,
+    trim: Trim,
     guard_gain: f32,
     hold_frames: u32,
     speech_streak: u32,
@@ -177,12 +267,12 @@ pub struct Suppressor {
     /// Times the model state was thrown away because it produced NaN/inf. A single bad
     /// number left in RNNoise or DeepFilterNet's state silences them for good.
     pub resets: u64,
-    /// Frames whose input held NaN/inf or a sample beyond +-16; cleaned before the models.
+    /// Frames whose input held NaN/inf or a sample beyond +-128; cleaned before the models.
     pub bad_inputs: u64,
 }
 
-/// Largest sample value passed to the noise models (same limit as the engine's input stage).
-const INPUT_LIMIT: f32 = 16.0;
+/// Largest sample value passed to the noise models (a full-scale mic with all the gain there is).
+const INPUT_LIMIT: f32 = 128.0;
 
 impl Suppressor {
     /// Load only the active engine up front so RAM/VRAM stays minimal; other modes load lazily on switch.
@@ -210,6 +300,7 @@ impl Suppressor {
             next: Next::None,
             background: false,
             off_frames: 0,
+            trim: Trim::new(),
             guard_gain: 1.0,
             hold_frames: 0,
             speech_streak: 0,
@@ -299,7 +390,7 @@ impl Suppressor {
         let Next::WarmingUp(mode, model, frames) = &mut self.next else { return };
         let mode = *mode;
         let mut fresh = [0f32; FRAME];
-        model.run(input, &mut fresh, atten_lim_db, pf_beta, rtx_intensity);
+        self.trim.run(model, input, &mut fresh, (atten_lim_db, pf_beta, rtx_intensity));
         *frames += 1;
         if *frames < WARM_UP_FRAMES {
             return;
@@ -332,8 +423,8 @@ impl Suppressor {
         // NaN/inf must never reach the models: RNNoise's inverse FFT (easyfft) calls
         // `unwrap_unchecked` on realfft's result, which is an error for non-finite
         // spectra. That panics in debug builds and is undefined behaviour in release.
-        // Bad samples become silence and every sample is kept within +-16 (as in
-        // the engine's input stage), so the models only ever see sane numbers.
+        // Bad samples become silence and every sample is kept within +-128 (more than
+        // any gain makes of a mic), so the models only ever see sane numbers.
         let mut clean = [0f32; FRAME];
         let input = if input.iter().all(|x| x.is_finite() && x.abs() <= INPUT_LIMIT) {
             input
@@ -356,6 +447,7 @@ impl Suppressor {
         self.next = Next::None;
         self.rnnoise = None;
         self.guard_gain = 1.0;
+        self.trim = Trim::new();
         self.resets += 1;
         (0.0, 1.0)
     }
@@ -400,6 +492,9 @@ impl Suppressor {
         }
         let rms = (sum_sq / FRAME as f32).sqrt();
         let crest = peak / (rms + 1e-6);
+        if mode != NsMode::Light {
+            self.trim.follow(rms);
+        }
 
         let guard = kb_guard.clamp(0.0, 1.0);
         // No model yet (it is still loading): RNNoise cleans the voice until it is there.
@@ -423,7 +518,7 @@ impl Suppressor {
             }
             Heard::Snr(None)
         } else {
-            self.active.run(input, output, atten_lim_db, pf_beta, rtx_intensity)
+            self.trim.run(&mut self.active, input, output, (atten_lim_db, pf_beta, rtx_intensity))
         };
         if mode != NsMode::Light {
             self.warm_up(input, output, atten_lim_db, pf_beta, rtx_intensity);
@@ -820,5 +915,111 @@ mod tests {
         run("devices, new thread", &|| { std::thread::spawn(look).join().unwrap(); });
         run("asio list, new thread", &|| { std::thread::spawn(crate::devices::asio_drivers).join().unwrap(); });
         assert_eq!(kept.get(), 4);
+    }
+
+    /// The room at `room` dBFS, and words at `voice` dBFS for `secs` seconds.
+    fn talk(t: &mut Trim, room: f32, voice: f32, secs: usize) {
+        for i in 0..secs * 100 {
+            t.follow(10f32.powf(if i % 50 < 15 { room } else { voice } / 20.0));
+        }
+    }
+
+    #[test]
+    fn a_voice_reaches_the_models_at_a_level_they_know() {
+        for (voice, trim) in [(-62.0, 42.0), (-35.0, 15.0), (-16.0, 0.0), (8.0, -20.0)] {
+            let mut t = Trim::new();
+            talk(&mut t, voice - 30.0, voice, 6);
+            assert!((t.db[0] - trim).abs() < 1.5, "{voice}: {} not {trim}", t.db[0]);
+            assert_eq!(t.idle(), trim == 0.0);
+        }
+        // Neither a knock on the desk, a minute of silence nor a TV in a short pause moves it.
+        let mut t = Trim::new();
+        talk(&mut t, -70.0, -16.0, 5);
+        t.follow(1.0);
+        talk(&mut t, -70.0, -70.0, 60);
+        talk(&mut t, -70.0, -50.0, 3);
+        assert!(t.idle(), "{:?}", t.db);
+        let mut t = Trim::new();
+        talk(&mut t, -180.0, -180.0, 5);
+        assert!(t.idle());
+    }
+
+    #[test]
+    fn the_trim_is_taken_back_exactly() {
+        let mut t = Trim::new();
+        let mut held = std::collections::VecDeque::from(vec![[0f32; FRAME]; 7]);
+        for i in 0..400 {
+            t.follow(if i % 50 < 15 { 1e-5 } else { 1e-3 });
+            t.ramp(0);
+            held.push_back(t.cur.map(|g| 0.001 * g));
+            let mut late = held.pop_front().unwrap();
+            t.ramp(7);
+            late.iter_mut().zip(&t.cur).for_each(|(x, g)| *x /= g);
+            assert!(i < 7 || late.iter().all(|x| (x / 0.001 - 1.0).abs() < 1e-3), "frame {i}");
+        }
+        assert!(t.db[0] > 30.0);
+    }
+
+    /// How well each mode cleans the same voice when it arrives quiet or loud. The figure is
+    /// voice against everything else (SI-SDR, dB); "pause" is what is left between words.
+    #[test]
+    #[ignore]
+    fn report_level_dependence() {
+        let dir = std::env::var("AV_ASSETS").unwrap();
+        let load = |f: &str| -> Vec<f32> {
+            let r = hound::WavReader::open(format!("{dir}/{f}")).unwrap();
+            let ch = r.spec().channels as usize;
+            r.into_samples::<i16>().step_by(ch).map(|s| s.unwrap() as f32 / 32768.0).collect()
+        };
+        let clean = load("clean_freesound_33711.wav");
+        let mut modes = vec![NsMode::Light, NsMode::Fast, NsMode::Best];
+        #[cfg(windows)]
+        if crate::nvafx::NvDenoiser::is_available() {
+            modes.push(NsMode::NvidiaRtx);
+        }
+        let rms = |x: &[f32]| (x.iter().map(|v| (v * v) as f64).sum::<f64>() / x.len() as f64).sqrt();
+        for (noise, snr) in [("noise_freesound_2530.wav", 10.0), ("noise_freesound_573577.wav", 10.0), ("noise_freesound_2530.wav", 25.0)] {
+            let n = load(noise);
+            let k = rms(&clean) / rms(&n) * 10f64.powf(-snr / 20.0);
+            // Voice at -20 dB RMS over the file = a well set mic.
+            let base = (0.1 / rms(&clean)) as f32;
+            for &mode in &modes {
+                print!("{noise} {snr} dB {mode:?}:");
+                for db in [-50, -40, -30, -20, -10, 0, 10, 20, 24] {
+                    let g = base * 10f32.powf(db as f32 / 20.0);
+                    let mut sup = Suppressor::new(true, mode, 100.0, 0.02, 1.0).unwrap();
+                    let mut y = Vec::new();
+                    let mut out = [0f32; FRAME];
+                    for i in 0..clean.len() / FRAME {
+                        let f: Vec<f32> = (i * FRAME..(i + 1) * FRAME).map(|j| g * (clean[j] + k as f32 * n[j % n.len()])).collect();
+                        sup.process(mode, &f, &mut out, 100.0, 0.02, 0.0, 1.0);
+                        y.extend(out);
+                    }
+                    // Delay of the mode: where it fits best.
+                    let a = 48_000;
+                    let len = y.len() - a - 4800;
+                    let c = &clean[a..a + len];
+                    let dot = |d: usize| c.iter().zip(&y[a + d..]).map(|(x, y)| (*x as f64) * (*y as f64)).sum::<f64>();
+                    let d = (0..4000).step_by(8).max_by(|&p, &q| dot(p).total_cmp(&dot(q))).unwrap();
+                    let d = (d.saturating_sub(8)..d + 8).max_by(|&p, &q| dot(p).total_cmp(&dot(q))).unwrap();
+                    let cc = c.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+                    let al = dot(d) / cc;
+                    let (mut e, mut pause, mut np) = (0.0, 0.0, 0);
+                    for (i, x) in c.iter().enumerate() {
+                        let r = y[a + d + i] as f64 - al * *x as f64;
+                        e += r * r;
+                    }
+                    for (i, w) in c.chunks(4800).enumerate() {
+                        if rms(w) < 1e-3 {
+                            pause += y[a + d + i * 4800..][..w.len()].iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+                            np += w.len();
+                        }
+                    }
+                    let pause = 10.0 * (pause / np.max(1) as f64 / (g as f64).powi(2) + 1e-14).log10();
+                    print!("  {db:+}: d{d} {:.1}/{:.0}/{:+.1}", 10.0 * (al * al * cc / e).log10(), pause, 20.0 * (al.abs() / g as f64).log10());
+                }
+                println!();
+            }
+        }
     }
 }

@@ -396,7 +396,7 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
     if clipped > 5 {
         notes.push("The mic is too loud before it reaches the app, and the loudest words are cut off. Turn the gain down on the mic or audio interface, then check again.".into());
     } else if voice_db < -52.0 {
-        notes.push("The mic is very quiet. Move closer or turn the gain up on the mic or audio interface, then check again.".into());
+        notes.push("The mic is very quiet. Move closer, or turn it up on the mic, the audio interface or in Windows' sound settings, then check again.".into());
     }
     if voice_db - room_db < 18.0 {
         notes.push("The room is loud compared to your voice. Moving closer to the mic helps more than any setting.".into());
@@ -408,7 +408,7 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
     };
 
     // 1. Input gain: the voice at a level every effect after it is made for.
-    let gain = half((TARGET_IN_DB - voice_db).min(-8.0 - peak_db).clamp(-12.0, 24.0));
+    let gain = half((TARGET_IN_DB - voice_db).min(-8.0 - peak_db).clamp(-12.0, 40.0));
     if (gain - s.input_gain_db).abs() >= 1.0 {
         let why = if gain > s.input_gain_db { "Your voice comes in quiet." } else { "Your voice comes in loud." };
         changes.push(Change { what: "Input gain", from: format!("{:+.1} dB", s.input_gain_db), to: format!("{gain:+.1} dB"), why: why.into() });

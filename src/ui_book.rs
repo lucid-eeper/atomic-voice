@@ -986,7 +986,7 @@ impl VoiceApp {
             self.reader_status = Some(("Broadcast preset on, with the strongest noise removal.".into(), false));
         }
         let gain = Rect::from_min_max(Pos2::new(x0, r.top() + 60.0), Pos2::new(x1, r.top() + 90.0));
-        slider(ui, pal, "book_gain", gain, "MIC GAIN", &mut self.s.input_gain_db, -12.0..=24.0, 0.0, true, chainui::signed_db);
+        slider(ui, pal, "book_gain", gain, "MIC GAIN", &mut self.s.input_gain_db, -12.0..=40.0, 0.0, true, chainui::signed_db);
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0 * 3.0), egui::Sense::hover());
         self.saving_ui(ui, pal, x0, x1, r.top(), 34.0);
     }
