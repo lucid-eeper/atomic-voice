@@ -368,6 +368,18 @@ fn sort_out(f: &[Frame], hop: u64, total: u64) -> Found {
         }
     }
 
+    // A whispered word is air too. Next to a breath in plain speech much of the sound has a
+    // pitch; where the nearest sound on one side has hardly any, someone whispers, and it stays.
+    let whispers = |near: &mut dyn Iterator<Item = &Frame>| {
+        let v: Vec<bool> = near.take(250).filter(|v| v.db > quiet).take(40).map(|v| v.voiced > 0.6).collect();
+        v.len() >= 25 && v.iter().filter(|p| **p).count() * 5 < v.len()
+    };
+    for (r, is) in parts.iter_mut().filter(|p| p.1 == Is::Breath) {
+        if whispers(&mut f[..r.start].iter().rev()) || whispers(&mut f[r.end..].iter()) {
+            *is = Is::Speech;
+        }
+    }
+
     let at = |i: usize| (i as u64 * hop).min(total);
     for (r, is) in &parts {
         match is {
@@ -849,5 +861,36 @@ mod tests {
             f.apply(&Options::default(), &mut tl);
             crate::edit::export_now(&src, &tl, Path::new(&out), crate::edit::ExportFormat::Wav, &|_| true).unwrap();
         }
+    }
+
+    #[test]
+    fn whispered_words_are_no_breaths() {
+        let (quiet, word, air) = (Frame { db: -70.0, hiss: 0.0, voiced: 0.0 }, Frame { db: -20.0, hiss: -10.0, voiced: 0.9 }, Frame { db: -38.0, hiss: -3.0, voiced: 0.2 });
+        let row = |v: &[(Frame, usize)]| v.iter().flat_map(|(f, n)| vec![*f; *n]).collect::<Vec<_>>();
+        let talk = [(word, 80), (quiet, 20), (word, 80), (quiet, 30)];
+        // A breath between two sentences.
+        let f = row(&[&talk[..], &[(air, 40), (quiet, 10)], &talk[..]].concat());
+        assert_eq!(sort_out(&f, 480, f.len() as u64 * 480).breaths.len(), 1);
+        // A whispered line: four words of the same air.
+        let line = [(air, 40), (quiet, 12), (air, 50), (quiet, 12), (air, 35), (quiet, 12), (air, 60), (quiet, 30)];
+        let f = row(&[&talk[..], &line[..], &talk[..]].concat());
+        let found = sort_out(&f, 480, f.len() as u64 * 480);
+        assert!(found.breaths.len() <= 1, "{:?}", found.breaths);
+    }
+
+    /// What is taken for a breath in a file: `AV_WAV`.
+    #[test]
+    #[ignore]
+    fn print_breaths() {
+        let d = std::env::temp_dir().join(format!("av-breaths-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let o = crate::edit::open_in(&std::path::PathBuf::from(std::env::var("AV_WAV").unwrap()), &d, &|_| true).unwrap();
+        let f = scan_now(&o, &Timeline::whole(o.frames), &|_| true).unwrap();
+        let s = |v: u64| v as f64 / o.rate as f64;
+        for b in &f.breaths {
+            println!("breath {:.2} {:.2}", s(b.start), s(b.end));
+        }
+        println!("noises {} pauses {} clicks {}", f.noises.len(), f.pauses.len(), f.clicks.len());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

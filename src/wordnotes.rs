@@ -29,7 +29,18 @@ pub struct WordNotes {
 
 impl WordNotes {
     pub fn load(dir: &Path) -> Self {
-        let say = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let file = dir.join(FILE);
+        let read = std::fs::read(&file);
+        let say = match read.as_ref().map(|b| serde_json::from_slice(b)) {
+            Ok(Ok(say)) => say,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            // The next save would write over what may still be rescued by hand.
+            _ => {
+                let kept = (1..).map(|i| dir.join(format!("word-notes-damaged-{i}.json"))).find(|p| !p.exists());
+                let _ = kept.map(|k| std::fs::rename(&file, k));
+                BTreeMap::new()
+            }
+        };
         WordNotes { say, gen: 1 }
     }
 
@@ -120,6 +131,21 @@ const COMMON: [&str; 46] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_file_is_kept() {
+        let d = std::env::temp_dir().join(format!("av-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(WordNotes::load(&d).say.len(), 0);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "no file yet is no damage");
+        std::fs::write(d.join(FILE), "{\"siobhan\": \"shi-VAWN\", \"x").unwrap();
+        let mut n = WordNotes::load(&d);
+        n.set("Niamh", "neev");
+        n.save(&d).unwrap();
+        assert!(std::fs::read_to_string(d.join("word-notes-damaged-1.json")).unwrap().contains("shi-VAWN"));
+        assert_eq!(WordNotes::load(&d).get("Niamh"), Some("neev"));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn notes_find_their_word_however_it_is_written() {
