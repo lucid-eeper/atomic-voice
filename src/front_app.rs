@@ -76,10 +76,12 @@ pub fn open_apps() -> Vec<(String, String)> {
     let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
     let mut v: Vec<(String, String)> = os::with_windows()
         .into_iter()
-        .filter(|e| !e.eq_ignore_ascii_case(&own) && !NOT_APPS.iter().any(|n| e.eq_ignore_ascii_case(n)))
-        .map(|e| {
-            let n = name_of(&e);
-            (e, n)
+        .filter_map(|path| {
+            let e = path.rsplit('\\').next()?.to_string();
+            let ok = e.to_lowercase().ends_with(".exe") && !e.eq_ignore_ascii_case(&own) && !NOT_APPS.iter().any(|n| e.eq_ignore_ascii_case(n));
+            // What the program calls itself, unless that is a whole sentence.
+            let n = ok.then(|| os::described(&path).filter(|d| (2..=32).contains(&d.chars().count())).unwrap_or_else(|| name_of(&e)))?;
+            Some((e, n))
         })
         .collect();
     v.sort_by_key(|a| a.1.to_lowercase());
@@ -88,7 +90,7 @@ pub fn open_apps() -> Vec<(String, String)> {
 }
 
 /// Parts of Windows that have a window all the time.
-const NOT_APPS: [&str; 6] = ["explorer.exe", "applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe"];
+const NOT_APPS: [&str; 8] = ["systemsettings.exe", "msedgewebview2.exe", "explorer.exe", "applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe"];
 
 /// `discord.exe` as shown: `Discord`.
 fn name_of(exe: &str) -> String {
@@ -117,6 +119,13 @@ mod os {
         fn GetWindowTextLengthW(h: Hwnd) -> i32;
     }
 
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(file: *const u16, none: *mut u32) -> u32;
+        fn GetFileVersionInfoW(file: *const u16, none: u32, len: u32, data: *mut c_void) -> i32;
+        fn VerQueryValueW(data: *const c_void, key: *const u16, out: *mut *const c_void, len: *mut u32) -> i32;
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn K32EnumProcesses(ids: *mut u32, bytes: u32, used: *mut u32) -> i32;
@@ -128,16 +137,47 @@ mod os {
         pid
     }
 
-    /// File name of a running program.
     fn exe(pid: u32) -> Option<String> {
+        path(pid)?.rsplit('\\').next().map(str::to_string)
+    }
+
+    /// The name in the program file's version information, such as "OBS Studio".
+    pub fn described(path: &str) -> Option<String> {
+        let file: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        unsafe {
+            let mut none = 0;
+            let n = GetFileVersionInfoSizeW(file.as_ptr(), &mut none);
+            if n == 0 {
+                return None;
+            }
+            let mut data = vec![0u8; n as usize];
+            if GetFileVersionInfoW(file.as_ptr(), 0, n, data.as_mut_ptr().cast()) == 0 {
+                return None;
+            }
+            let (mut p, mut len): (*const c_void, u32) = (std::ptr::null(), 0);
+            if VerQueryValueW(data.as_ptr().cast(), wide("\\VarFileInfo\\Translation").as_ptr(), &mut p, &mut len) == 0 || len < 4 {
+                return None;
+            }
+            let (lang, page) = (p.cast::<u16>().read_unaligned(), p.cast::<u16>().add(1).read_unaligned());
+            let key = wide(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"));
+            if VerQueryValueW(data.as_ptr().cast(), key.as_ptr(), &mut p, &mut len) == 0 || p.is_null() {
+                return None;
+            }
+            let text: Vec<u16> = (0..len as usize).map(|i| p.cast::<u16>().add(i).read_unaligned()).take_while(|c| *c != 0).collect();
+            Some(String::from_utf16_lossy(&text).trim().to_string())
+        }
+    }
+
+    /// The file of a running program.
+    fn path(pid: u32) -> Option<String> {
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
             let mut n = buf.len() as u32;
             let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
             let _ = CloseHandle(h);
-            let path = String::from_utf16_lossy(&buf[..if ok { n as usize } else { 0 }]);
-            path.rsplit('\\').next().filter(|s| !s.is_empty()).map(str::to_string)
+            ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))
         }
     }
 
@@ -146,21 +186,21 @@ mod os {
         1
     }
 
-    /// The program of a window. Store apps sit inside a window of Windows itself.
+    /// The program file of a window. Store apps sit inside a window of Windows itself.
     fn app_of(h: Hwnd) -> Option<String> {
         let pid = pid_of(h);
-        let name = exe(pid)?;
-        if !name.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
-            return Some(name);
+        let file = path(pid)?;
+        if !file.to_lowercase().ends_with("\\applicationframehost.exe") {
+            return Some(file);
         }
         let mut kids: Vec<usize> = Vec::new();
         unsafe { EnumChildWindows(h, collect, &mut kids as *mut _ as isize) };
-        kids.into_iter().map(|k| pid_of(k as Hwnd)).find(|p| *p != pid && *p != 0).and_then(exe)
+        kids.into_iter().map(|k| pid_of(k as Hwnd)).find(|p| *p != pid && *p != 0).and_then(path)
     }
 
     pub fn front() -> Option<String> {
         let h = unsafe { GetForegroundWindow() };
-        (!h.is_null()).then(|| app_of(h)).flatten()
+        (!h.is_null()).then(|| app_of(h)).flatten()?.rsplit('\\').next().map(str::to_string)
     }
 
     pub fn with_windows() -> Vec<String> {
@@ -216,6 +256,25 @@ mod tests {
         assert_eq!(name_of("OBS64.EXE"), "OBS64");
         assert_eq!(name_of("tool"), "Tool");
         assert_eq!(name_of("é"), "É");
+    }
+
+    /// `cargo test --lib sees_the_app_in_front -- --ignored --nocapture`, with any app in front.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn sees_the_app_in_front() {
+        let front = os::front();
+        println!("in front: {front:?}, open: {:?}", open_apps());
+        let f = front.expect("some app is in front");
+        assert!(os::runs(&f));
+        let (tx, rx) = unbounded();
+        let mut w = FrontApp::default();
+        w.watch(vec![f.clone()], move || tx.send(()).unwrap());
+        rx.recv_timeout(Duration::from_secs(3)).expect("woken");
+        assert_eq!(w.changed(), Some(Some(f)));
+        w.watch(Vec::new(), || {});
+        rx.recv_timeout(Duration::from_secs(3)).expect("woken");
+        assert_eq!(w.changed(), Some(None));
     }
 
     /// Reads the running programs of this PC, changes nothing.
