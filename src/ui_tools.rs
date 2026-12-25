@@ -44,7 +44,30 @@ pub(super) struct ScriptCheck {
     at: Option<usize>,
     /// Show what is probably the recognizer's mistake too.
     unsure: bool,
+    /// Sentences read again since.
+    redone: Vec<usize>,
+    /// READ IT AGAIN was pressed for this sentence.
+    wants: Option<usize>,
 }
+
+/// One sentence of a script check is being read again. Its list comes back afterwards.
+pub(super) struct Again {
+    check: ScriptCheck,
+    sentence: usize,
+    /// Number of takes in the book before this one.
+    files: usize,
+    /// The recording has begun.
+    running: bool,
+    /// Something was said since.
+    spoke: bool,
+    /// The book it belongs to.
+    doc: u64,
+    /// The last word was heard, and it has been quiet since.
+    quiet_since: Option<std::time::Instant>,
+}
+
+/// Quiet for this long after the last word ends the recording.
+const DONE_AFTER: Duration = Duration::from_millis(1_400);
 
 /// The two sound files of the voice check. They are the person's voice: gone when no longer needed.
 pub(super) struct Recordings([PathBuf; 2]);
@@ -141,7 +164,8 @@ impl VoiceApp {
         let model = crate::models::pack(&self.s.speech_model)
             .and_then(crate::models::files)
             .or_else(|| crate::models::PACKS.iter().find_map(crate::models::files));
-        let mut c = ScriptCheck { take: take.clone(), name, progress: Arc::default(), rx: None, result: None, at: None, unsure: false };
+        let mut c = ScriptCheck { take: take.clone(), name, progress: Arc::default(), rx: None, result: None, at: None, unsure: false, redone: Vec::new(), wants: None };
+        self.again = None;
         match model {
             None => c.result = Some(Err("This needs a speech model on your PC. Download one in Settings, Speech models. Nothing is uploaded.".into())),
             Some(model) => {
@@ -158,6 +182,69 @@ impl VoiceApp {
         self.tool = Some(Tool::Script(c));
     }
 
+    /// Read the sentence at finding `i` again: back to its start, three seconds, record.
+    pub(super) fn read_again(&mut self, check: ScriptCheck, sentence: usize) {
+        self.stop_playback();
+        let Some(start) = self.reader_doc.sentence_start(sentence) else { return };
+        self.reader_follower.jump_to(&self.reader_doc, start);
+        self.scroll_to_active_word = true;
+        self.again = Some(Again { check, sentence, files: self.take_book.files.len(), running: false, spoke: false, doc: self.reader_doc_gen, quiet_since: None });
+        if self.is_live() {
+            self.punch_roll_until = Some(std::time::Instant::now() + Duration::from_secs(3));
+        } else {
+            // Turns the audio on, and records as soon as it is.
+            self.record_press();
+        }
+    }
+
+    /// Each frame: end the recording of a sentence that is read again, and bring the list back.
+    pub(super) fn tick_again(&mut self) {
+        let Some(a) = &mut self.again else { return };
+        let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
+        if recording {
+            a.running = true;
+            // Without the follower nobody knows where the reader is: Space ends it then.
+            let cursor = self.reader_follower.cursor;
+            let read = self.s.reader_follow_voice && self.reader_doc.tokens.get(cursor + 1).is_none_or(|t| t.sentence_id > a.sentence);
+            let quiet = !self.reader_follower.speaking;
+            a.spoke |= !quiet;
+            if !(read && quiet && a.spoke) {
+                a.quiet_since = None;
+            } else if a.quiet_since.get_or_insert_with(std::time::Instant::now).elapsed() >= DONE_AFTER {
+                self.toggle_recording();
+            }
+            return;
+        }
+        let coming = self.punch_roll_until.is_some() || self.tk.want || matches!(self.state, EngineState::Starting { .. });
+        if coming && !a.running {
+            return;
+        }
+        let Some(mut a) = self.again.take() else { return };
+        let new = self.take_book.files.len() > a.files && !self.take_book.takes_of(a.sentence).is_empty();
+        if a.running && new && !a.check.redone.contains(&a.sentence) {
+            a.check.redone.push(a.sentence);
+        }
+        // Somewhere else by now: leave the person there.
+        if self.page == AppPage::Audiobook && self.tool.is_none() && a.doc == self.reader_doc_gen {
+            self.tool = Some(Tool::Script(a.check));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn redone(&self) -> Option<Vec<usize>> {
+        match &self.tool {
+            Some(Tool::Script(c)) => Some(c.redone.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pretend_recorded(&mut self) {
+        if let Some(a) = &mut self.again {
+            a.running = true;
+        }
+    }
+
     /// Testing aid (test profile only): `AV_TOOL=voice`, `AV_TOOL=advice:<wav>` or
     /// `AV_TOOL=script:<wav>` opens a tool at the start.
     pub(super) fn open_test_tool(&mut self) {
@@ -171,7 +258,12 @@ impl VoiceApp {
                 });
                 self.tool = Some(Tool::Voice(VoiceStep::Work(rx)));
             }
-            Some(("script", f)) => self.open_script_check(f.into(), "Take 1".into()),
+            Some(("script", f)) => {
+                self.open_script_check(f.into(), "Take 1".into());
+                if let Some(Tool::Script(c)) = &mut self.tool {
+                    c.at = Some(0);
+                }
+            }
             None if matches!(t.as_str(), "tidy" | "tidied") => {} // opens with the file, see `tick_edit`
             _ => self.open_voice_check(),
         }
@@ -223,7 +315,17 @@ impl VoiceApp {
         });
         self.tool = Some(tool);
         if close {
-            self.close_tool();
+            let again = match &mut self.tool {
+                Some(Tool::Script(c)) => c.wants.take(),
+                _ => None,
+            };
+            match (again, self.tool.take()) {
+                (Some(s), Some(Tool::Script(c))) => self.read_again(c, s),
+                (_, t) => {
+                    self.tool = t;
+                    self.close_tool();
+                }
+            }
         }
     }
 
@@ -461,7 +563,9 @@ impl VoiceApp {
                 for (i, f) in rep.findings.iter().enumerate().filter(|(_, f)| f.sure || c.unsure) {
                     let p = ui.painter().clone();
                     let x = 190.0;
-                    let g = p.layout(finding_text(f), mono(13.0), if f.sure { pal.ink } else { pal.dim() }, w - x - 12.0);
+                    let redone = c.redone.contains(&f.sentence);
+                    let text = if redone { format!("Read again. {}", finding_text(f)) } else { finding_text(f) };
+                    let g = p.layout(text, mono(13.0), if f.sure && !redone { pal.ink } else { pal.dim() }, w - x - 12.0);
                     let gh = g.size().y;
                     let (r, resp) = ui.allocate_exact_size(egui::vec2(w, gh + 22.0), egui::Sense::click());
                     if c.at == Some(i) || resp.hovered() {
@@ -470,7 +574,7 @@ impl VoiceApp {
                     p.hline(r.x_range(), r.top(), Stroke::new(1.0, alpha(pal.border, 0.35)));
                     let top = r.top() + 11.0;
                     p.text(Pos2::new(r.left() + 10.0, top), egui::Align2::LEFT_TOP, booth::short_time(f.start as f32), mono(13.0), pal.dim());
-                    p.text(Pos2::new(r.left() + 72.0, top), egui::Align2::LEFT_TOP, f.kind.label(), mono(13.0), if f.sure { pal.accent } else { pal.dim() });
+                    p.text(Pos2::new(r.left() + 72.0, top), egui::Align2::LEFT_TOP, if redone { "DONE" } else { f.kind.label() }, mono(13.0), if redone { pal.ok } else if f.sure { pal.accent } else { pal.dim() });
                     p.galley(Pos2::new(r.left() + x, top), g, pal.ink);
                     if resp.on_hover_text("Play this place").clicked() {
                         play = Some(i);
@@ -490,9 +594,18 @@ impl VoiceApp {
         let mut x = r.left();
         let mut close = false;
         if let Some(f) = c.at.and_then(|i| rep.findings.get(i)) {
-            let label = "OPEN THIS PLACE IN EDIT";
+            let label = "READ IT AGAIN";
             let b = Rect::from_min_size(Pos2::new(x, foot), egui::vec2(btn_w(ui, label, 13.0, false), 40.0));
-            if btn(ui, pal, "sc_edit", b, None, label, 13.0, Look::Main, true).clicked() {
+            let ready = self.is_live() || self.devices_ready();
+            let tip = if ready { "Goes to this sentence, counts down 3 seconds and records it. The new take is the one that is kept, and you come back to this list" } else { "Pick a microphone and a virtual mic first" };
+            if btn(ui, pal, "sc_again", b, None, label, 13.0, Look::Main, ready).on_hover_text(tip).clicked() {
+                c.wants = Some(f.sentence);
+                close = true;
+            }
+            x = b.right() + 10.0;
+            let label = "OPEN IN EDIT";
+            let b = Rect::from_min_size(Pos2::new(x, foot), egui::vec2(btn_w(ui, label, 13.0, false), 40.0));
+            if btn(ui, pal, "sc_edit", b, None, label, 13.0, Look::Outline, true).clicked() {
                 self.edit_open_at(c.take.clone(), f.start, f.end);
                 close = true;
             }
@@ -513,7 +626,7 @@ impl VoiceApp {
 const FILE_TAG: usize = usize::MAX;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -529,10 +642,17 @@ mod tests {
         assert!(!fell_silent(&tone(9.0, 0.001).collect::<Vec<_>>()));
     }
 
+    /// For the page tests: a finished check with one slip in `sentence`.
+    pub(in super::super) fn checked(sentence: usize) -> Tool {
+        let f = Finding { kind: proof::Kind::Missed, sure: true, words: 0..1, sentence, want: "word".into(), said: String::new(), start: 1.0, end: 2.0 };
+        let rep = proof::Report { findings: vec![f], ..Default::default() };
+        Tool::Script(ScriptCheck { take: PathBuf::new(), name: "Take 1".into(), progress: Arc::default(), rx: None, result: Some(Ok(rep)), at: Some(0), unsure: false, redone: Vec::new(), wants: Some(sentence) })
+    }
+
     #[test]
     fn a_script_check_that_dies_says_so() {
         let (tx, rx) = bounded(1);
-        let mut c = ScriptCheck { take: PathBuf::new(), name: String::new(), progress: Arc::default(), rx: Some(rx), result: None, at: None, unsure: false };
+        let mut c = ScriptCheck { take: PathBuf::new(), name: String::new(), progress: Arc::default(), rx: Some(rx), result: None, at: None, unsure: false, redone: Vec::new(), wants: None };
         c.receive();
         assert!(c.result.is_none(), "still working");
         drop(tx);

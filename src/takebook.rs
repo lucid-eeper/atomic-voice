@@ -214,21 +214,27 @@ impl TakeBook {
 #[derive(Default, Debug)]
 pub struct MarkRecorder {
     open: Option<(usize, f64)>,
+    /// Only the follower came to the open sentence: the page before it was read to its end and it
+    /// turned over. Nothing, or no more than one word, of it has been read yet.
+    waiting: bool,
     done: Vec<(usize, f64, f64)>,
 }
 
 impl MarkRecorder {
-    /// Call while recording with the follower's sentence and the take's time.
-    pub fn observe(&mut self, sentence: usize, t: f64) {
+    /// Call while recording with the follower's sentence and the take's time. `at_start`: the
+    /// follower is at the first word of a sentence that has more of them.
+    pub fn observe(&mut self, sentence: usize, t: f64, at_start: bool) {
         match self.open {
-            Some((s, _)) if s == sentence => {}
+            Some((s, _)) if s == sentence => self.waiting &= at_start,
             Some((s, start)) => {
+                self.waiting = at_start;
                 let end = (t - FOLLOW_LAG + TAIL).max(start + 0.2);
                 self.done.push((s, start, end));
                 self.open = Some((sentence, (t - FOLLOW_LAG).max(0.0)));
             }
             None => {
                 // The first sentence of a take starts at the take's start.
+                self.waiting = false;
                 self.open = Some((sentence, 0.0));
             }
         }
@@ -237,12 +243,22 @@ impl MarkRecorder {
     /// Close the take at `t` seconds and return the marks.
     pub fn finish(&mut self, t: f64) -> Vec<(usize, f64, f64)> {
         if let Some((s, start)) = self.open.take() {
-            self.done.push((s, start, f64::max(t, start + 0.2)));
+            match self.done.last_mut() {
+                // Reading ended with the sentence before: its last word rings out to the end.
+                Some(last) if self.waiting => last.2 = last.2.max(t.min(last.2 + FOLLOW_LAG)),
+                _ => self.done.push((s, start, f64::max(t, start + 0.2))),
+            }
         }
         std::mem::take(&mut self.done)
     }
 
+    /// At a sentence nothing has been read of yet.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
     pub fn clear(&mut self) {
+        self.waiting = false;
         self.open = None;
         self.done.clear();
     }
@@ -272,10 +288,11 @@ mod tests {
     #[test]
     fn mark_recorder_splits_sentences_with_lag() {
         let mut r = MarkRecorder::default();
-        r.observe(4, 0.1);
-        r.observe(4, 2.0);
-        r.observe(5, 3.0);
-        r.observe(6, 6.0);
+        r.observe(4, 0.1, true);
+        r.observe(4, 2.0, false);
+        r.observe(5, 3.0, true);
+        r.observe(6, 6.0, true);
+        r.observe(6, 7.0, false);
         let m = r.finish(8.0);
         assert_eq!(m.len(), 3);
         assert_eq!(m[0].0, 4);
@@ -283,6 +300,22 @@ mod tests {
         assert!((m[0].2 - (3.0 - FOLLOW_LAG + TAIL)).abs() < 1e-9);
         assert!((m[1].1 - (3.0 - FOLLOW_LAG)).abs() < 1e-9);
         assert_eq!(m[2], (6, 6.0 - FOLLOW_LAG, 8.0));
+    }
+
+    /// Reading one sentence again must not replace the good take of the next one with silence.
+    #[test]
+    fn stopping_after_a_sentence_leaves_the_next_one_alone() {
+        let mut r = MarkRecorder::default();
+        r.observe(4, 0.1, true);
+        r.observe(4, 2.0, false);
+        r.observe(5, 3.0, true);
+        r.observe(5, 5.0, true);
+        let m = r.finish(5.0);
+        assert_eq!(m.len(), 1);
+        assert!(m[0].0 == 4 && m[0].2 > 3.0 && m[0].2 < 3.5, "{m:?}");
+        // A take of a single sentence, never followed, stays whole.
+        r.observe(7, 0.0, true);
+        assert_eq!(r.finish(4.0), [(7, 0.0, 4.0)]);
     }
 
     #[test]

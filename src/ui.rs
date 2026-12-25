@@ -253,6 +253,8 @@ pub struct VoiceApp {
     tool: Option<tools::Tool>,
     /// The page the open tool belongs to.
     tool_page: Option<AppPage>,
+    /// A script check put aside while one of its sentences is read again.
+    again: Option<tools::Again>,
     /// Opened by the click still being handled, so that click must not close it.
     menu_fresh: bool,
     /// Put the cursor in the preset menu's name field when it opens.
@@ -538,7 +540,7 @@ impl VoiceApp {
         }
         app.apply_mute_key();
         opt_out_of_power_throttling();
-        std::thread::spawn(|| tools::delete_old_recordings(&std::env::temp_dir(), Duration::from_secs(3600)));
+        std::thread::spawn(|| tools::delete_old_recordings(&std::env::temp_dir(), if std::env::var_os("AV_TEST_PROFILE").is_some() { Duration::from_secs(3600) } else { Duration::ZERO }));
         crate::audio_watch::start();
         app.refresh_devices();
         app.apply_test_env();
@@ -659,6 +661,7 @@ impl VoiceApp {
             menu: None,
             tool: None,
             tool_page: None,
+            again: None,
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),
@@ -2670,6 +2673,7 @@ impl VoiceApp {
         self.log_window(&ctx);
         self.tick_playback(&ctx);
         self.tick_takes(&ctx);
+        self.tick_again();
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
         self.tick_self_screenshot(&ctx);
@@ -2833,10 +2837,15 @@ impl VoiceApp {
             {
                 if let Some(tok) = self.reader_doc.tokens.get(self.reader_follower.cursor) {
                     let sid = tok.sentence_id;
+                    // Moved here by hand (follow off): that sentence is read from here on.
+                    let at = self.reader_follower.cursor;
+                    let waiting = follower_active
+                        && self.reader_doc.sentence_start(sid) == Some(at)
+                        && self.reader_doc.tokens.get(at + 1).is_some_and(|t| t.sentence_id == sid);
                     if let EngineState::Running { rec, .. } = &self.state {
-                        self.mark_rec.observe(sid, rec.seconds() as f64);
+                        self.mark_rec.observe(sid, rec.seconds() as f64, waiting);
                     }
-                    if self.recorded_sentences.insert(sid) {
+                    if !self.mark_rec.waiting() && self.recorded_sentences.insert(sid) {
                         if let Some(c) = self
                             .reader_doc
                             .chapter_of_sentence(sid)

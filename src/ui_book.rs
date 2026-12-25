@@ -554,6 +554,9 @@ impl VoiceApp {
             let left = until.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
             return (format!("DROP-IN IN {left:.1} S"), pal.amber);
         }
+        if self.again.is_some() && self.rec_now().is_some() {
+            return ("READING IT AGAIN".into(), pal.ink);
+        }
         if let Some(r) = self.rec_now() {
             return (format!("RECORDING {}", take_label(&r.name)), pal.ink);
         }

@@ -346,6 +346,27 @@ fn opening_another_page_closes_the_tool() {
     assert!(r.app.tool.is_none());
 }
 
+/// Without devices nothing starts, and the list comes back. With a take it is ticked off.
+#[test]
+fn reading_a_slip_again_comes_back_to_the_list() {
+    for take in [false, true] {
+        let mut r = rig(AppPage::Audiobook);
+        r.app.s.input_device.clear();
+        r.app.s.output_device.clear();
+        open_test_book(&mut r);
+        let Some(super::tools::Tool::Script(c)) = Some(super::tools::tests::checked(5)) else { unreachable!() };
+        r.app.read_again(c, 5);
+        assert!(r.app.tool.is_none());
+        assert_eq!(Some(r.app.reader_follower.cursor), r.app.reader_doc.sentence_start(5));
+        if take {
+            r.app.pretend_recorded();
+            r.app.take_book.add_take("Take 2".into(), "b.wav".into(), &[(5, 0.0, 2.0)]);
+        }
+        r.rest();
+        assert_eq!(r.app.redone(), Some(if take { vec![5] } else { vec![] }));
+    }
+}
+
 /// Three "words" with 2.5 s and 0.5 s between them.
 #[test]
 fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
