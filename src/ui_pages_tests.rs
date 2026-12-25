@@ -346,6 +346,43 @@ fn opening_another_page_closes_the_tool() {
     assert!(r.app.tool.is_none());
 }
 
+/// To an app and back, with a change made by hand on the way, and never during a check.
+#[test]
+fn an_app_brings_its_preset_and_takes_it_away() {
+    let mut r = rig(AppPage::Workspaces);
+    r.app.s.ensure_presets_seeded();
+    assert!(r.app.s.load_custom_preset("NATURAL"));
+    r.app.s.comp_ratio = 7.5;
+    let rule = |exe: &str, preset: &str| crate::settings::AppPreset { exe: exe.into(), name: exe.into(), preset: preset.into() };
+    r.app.s.app_presets = vec![rule("call.exe", "NOISY"), rule("stream.exe", "BROADCAST")];
+    let go = |r: &mut Rig, exe: Option<&str>| {
+        r.app.apps.pretend(exe);
+        r.app.tick_apps();
+        r.rest();
+        r.app.tick_apps();
+        (r.app.s.preset.clone(), r.app.s.comp_ratio)
+    };
+    let noisy = r.app.s.custom_presets.iter().find(|p| p.name == "NOISY").unwrap().comp_ratio;
+    assert_eq!(go(&mut r, Some("call.exe")), ("custom:NOISY".into(), noisy));
+    assert_eq!(r.app.settings_to_save().comp_ratio, 7.5, "the own sound is saved");
+    assert_eq!(go(&mut r, Some("stream.exe")).0, "custom:BROADCAST");
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    // A change for the call is there again in the next one, and only there.
+    go(&mut r, Some("call.exe"));
+    r.app.s.comp_ratio = 3.25;
+    go(&mut r, Some("stream.exe"));
+    assert_eq!(go(&mut r, Some("call.exe")), ("custom:NOISY".into(), 3.25));
+    assert_eq!(go(&mut r, None).1, 7.5);
+    // Not while a tool is open.
+    r.app.open_voice_check();
+    r.app.apps.pretend(Some("call.exe"));
+    r.app.tick_apps();
+    assert_eq!(r.app.s.preset, "custom:NATURAL");
+    // A preset that is deleted takes its apps along.
+    r.app.s.delete_custom_preset("NOISY");
+    assert_eq!(r.app.s.app_presets.len(), 1);
+}
+
 /// Click a word, write how to say it: it is there next time, in the panel and on the page.
 #[test]
 fn a_word_note_is_written_shown_and_kept() {

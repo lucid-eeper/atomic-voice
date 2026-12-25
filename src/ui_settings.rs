@@ -185,7 +185,7 @@ fn pack_buttons(ui: &mut egui::Ui, pal: Palette, st: PackState, bytes: u64, inst
 }
 
 /// A pop-up in the middle of the window, with the rest dimmed.
-fn dialog(ctx: &egui::Context, pal: Palette, id: &str, w: f32, add: impl FnOnce(&mut egui::Ui, f32)) {
+pub(super) fn dialog(ctx: &egui::Context, pal: Palette, id: &str, w: f32, add: impl FnOnce(&mut egui::Ui, f32)) {
     let w = w.min(ctx.content_rect().width() - 40.0) - 60.0;
     egui::Modal::new(egui::Id::unique(id))
         .frame(egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(28)))
@@ -198,7 +198,7 @@ fn dialog(ctx: &egui::Context, pal: Palette, id: &str, w: f32, add: impl FnOnce(
 }
 
 /// A list of devices to click, a few rows high.
-fn device_list(ui: &mut egui::Ui, pal: Palette, id: &str, list: &[String], cur: &str, none: &str) -> Option<String> {
+pub(super) fn device_list(ui: &mut egui::Ui, pal: Palette, id: &str, list: &[String], cur: &str, none: &str) -> Option<String> {
     let mut pick = None;
     egui::Frame::new().fill(pal.bg).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -480,6 +480,9 @@ impl VoiceApp {
                 }
             }
         });
+        #[cfg(windows)]
+        settings_group(ui, pal, w, |ui, rw| self.apps_settings_ui(ui, pal, rw));
+        self.add_app_ui(ui.ctx(), pal);
     }
 
     fn mute_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {

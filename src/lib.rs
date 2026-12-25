@@ -11,6 +11,7 @@ pub mod edit;
 pub mod engine;
 pub mod flexasio;
 pub mod file;
+pub mod front_app;
 pub mod fx;
 mod shift;
 #[cfg(test)]

@@ -49,6 +49,8 @@ mod tools;
 mod tidy_ui;
 #[path = "ui_words.rs"]
 mod words_ui;
+#[path = "ui_apps.rs"]
+mod apps_ui;
 #[path = "ui_booth.rs"]
 mod booth;
 #[path = "ui_settings.rs"]
@@ -258,6 +260,7 @@ pub struct VoiceApp {
     /// A script check put aside while one of its sentences is read again.
     again: Option<tools::Again>,
     word_notes: crate::wordnotes::WordNotes,
+    apps: apps_ui::Apps,
     /// The word notes window was open last frame, and the words that have a take.
     words_open: bool,
     word_takes: std::collections::HashSet<String>,
@@ -550,6 +553,7 @@ impl VoiceApp {
         crate::audio_watch::start();
         app.refresh_devices();
         app.apply_test_env();
+        app.watch_apps(&cc.egui_ctx);
         if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
             app.start();
         }
@@ -669,6 +673,7 @@ impl VoiceApp {
             tool_page: None,
             again: None,
             word_notes: Self::load_word_notes(),
+            apps: Default::default(),
             words_open: false,
             word_takes: Default::default(),
             menu_fresh: false,
@@ -2190,12 +2195,13 @@ impl eframe::App for VoiceApp {
         if self.s.ws_audiobook {
             self.s.reader_word_idx = self.reader_follower.cursor;
         }
-        eframe::set_value(storage, SETTINGS_KEY, &self.s);
+        eframe::set_value(storage, SETTINGS_KEY, &self.settings_to_save());
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let t0 = std::time::Instant::now();
         self.background_tick(ctx, frame);
+        self.tick_apps();
         prof::add("logic", t0.elapsed());
         if self.hidden_to_tray {
             prof::hidden_tick();
@@ -3550,13 +3556,18 @@ pub fn run() -> eframe::Result {
         width: 64,
         height: 64,
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(crate::test_build::TITLE)
+        .with_icon(Arc::new(icon))
+        .with_decorations(false)
+        .with_inner_size([1080.0, 660.0])
+        .with_min_inner_size(MIN_WINDOW);
+    if real::takes_own_picture() {
+        // Out of the way of whoever is using the PC.
+        viewport = viewport.with_position([-8000.0, 100.0]).with_active(false).with_taskbar(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(crate::test_build::TITLE)
-            .with_icon(Arc::new(icon))
-            .with_decorations(false)
-            .with_inner_size([1080.0, 660.0])
-            .with_min_inner_size(MIN_WINDOW),
+        viewport,
         // Window geometry is saved by the app (`track_window_geometry`), not by eframe.
         persist_window: false,
         // Testing aid: AV_TEST_PROFILE=<folder> keeps settings away from the user's own.

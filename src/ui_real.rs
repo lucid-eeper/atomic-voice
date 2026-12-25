@@ -110,6 +110,11 @@ impl RealState {
 // Style selection
 // ---------------------------------------------------------------------------
 
+/// Started only to save a picture of itself, see `tick_self_screenshot`.
+pub(super) fn takes_own_picture() -> bool {
+    std::env::var_os("AV_SCREENSHOT").is_some() && std::env::var_os("AV_TEST_PROFILE").is_some()
+}
+
 impl VoiceApp {
     /// Testing aid (test profile only): `AV_SCREENSHOT=<png>` saves the app's own frame after
     /// `AV_SCREENSHOT_AFTER` seconds (default 4) and quits; `AV_WINDOW=<w>x<h>` sets the size.

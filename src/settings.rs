@@ -98,7 +98,16 @@ pub enum ChainView {
     Boxes,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// While `exe` is in use, `preset` is on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppPreset {
+    pub exe: String,
+    /// As shown.
+    pub name: String,
+    pub preset: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomPreset {
     pub name: String,
@@ -316,6 +325,8 @@ pub struct Settings {
     pub monitor_gain_db: f32,
     pub monitor_processed: bool,
     pub custom_presets: Vec<CustomPreset>,
+    /// Presets that come on with an app.
+    pub app_presets: Vec<AppPreset>,
     pub presets_seeded: bool,
     pub graph_nodes: Vec<BlueprintNode>,
     pub graph_wires: Vec<BlueprintWire>,
@@ -485,6 +496,7 @@ impl Settings {
             monitor_gain_db: p.monitor_gain_db.get(),
             monitor_processed: r(&p.monitor_processed),
             custom_presets: Vec::new(),
+            app_presets: Vec::new(),
             presets_seeded: false,
             graph_nodes: Self::default_graph().0,
             graph_wires: Self::default_graph().1,
@@ -796,8 +808,19 @@ impl Settings {
         if trimmed.is_empty() {
             return;
         }
-        let cp = CustomPreset {
-            name: trimmed.to_string(),
+        let cp = self.sound_as_preset(trimmed);
+        if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
+            *existing = cp;
+        } else {
+            self.custom_presets.push(cp);
+        }
+        self.preset = format!("custom:{trimmed}");
+    }
+
+    /// The sound as it is now.
+    pub fn sound_as_preset(&self, name: &str) -> CustomPreset {
+        CustomPreset {
+            name: name.to_string(),
             lowcut_on: self.lowcut_on,
             lowcut_hz: self.lowcut_hz,
             highcut_on: self.highcut_on,
@@ -822,19 +845,18 @@ impl Settings {
             output_gain_db: self.output_gain_db,
             eq_bands: self.eq_bands.clone(),
             fx2: Some(self.fx2.clone()),
-        };
-        if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
-            *existing = cp;
-        } else {
-            self.custom_presets.push(cp);
         }
-        self.preset = format!("custom:{trimmed}");
     }
 
     pub fn load_custom_preset(&mut self, name: &str) -> bool {
         let Some(cp) = self.custom_presets.iter().find(|p| p.name == name).cloned() else {
             return false;
         };
+        self.use_sound(cp);
+        true
+    }
+
+    pub fn use_sound(&mut self, cp: CustomPreset) {
         self.lowcut_on = cp.lowcut_on;
         self.lowcut_hz = cp.lowcut_hz;
         self.highcut_on = cp.highcut_on;
@@ -878,7 +900,6 @@ impl Settings {
             self.fx2 = fx;
         }
         self.preset = format!("custom:{}", cp.name);
-        true
     }
 
     pub fn rename_custom_preset(&mut self, old_name: &str, new_name: &str) -> bool {
@@ -897,6 +918,9 @@ impl Settings {
             return false;
         };
         entry.name = trimmed.to_string();
+        for a in self.app_presets.iter_mut().filter(|a| a.preset == old_name) {
+            a.preset = trimmed.to_string();
+        }
         if self.preset == format!("custom:{old_name}") {
             self.preset = format!("custom:{trimmed}");
         }
@@ -905,6 +929,7 @@ impl Settings {
 
     pub fn delete_custom_preset(&mut self, name: &str) {
         self.custom_presets.retain(|p| p.name != name);
+        self.app_presets.retain(|a| a.preset != name);
         if self.preset == format!("custom:{name}") {
             self.preset.clear();
         }
