@@ -4,6 +4,7 @@
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
 use super::shell::*;
+use super::steady::Place;
 use super::*;
 use crate::settings::{ChainView, VoicePictures};
 use crate::spectrum::Analyser;
@@ -227,8 +228,7 @@ pub(super) fn wave_dots(m: &mut egui::Mesh, x: f32, cx: i64, cell: f32, mid: f32
 /// Draws the wave of one effect between `x0` and `x1`, newest sound at `newest` and older to
 /// the right, one row per point.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_wave(p: &egui::Painter, h: &StageHistory, col: Column, x0: f32, x1: f32, newest: f32, scale: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool, cell: f32) {
-    let head = h.head() as i64;
+pub(super) fn paint_wave(p: &egui::Painter, h: &StageHistory, head: i64, col: Column, x0: f32, x1: f32, newest: f32, scale: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool, cell: f32) {
     let mut m = egui::Mesh::default();
     if dots {
         let per = ((cell / scale).round() as i64).max(1);
@@ -265,9 +265,8 @@ pub(super) fn paint_wave(p: &egui::Painter, h: &StageHistory, col: Column, x0: f
 /// Draws a track between `x0` and `x1` the way a recorder does: the newest sound at `newest`
 /// on the right, older to the left, one row per point.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_wave_back(p: &egui::Painter, h: &StageHistory, track: usize, x0: f32, x1: f32, newest: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool) {
+pub(super) fn paint_wave_back(p: &egui::Painter, h: &StageHistory, head: i64, track: usize, x0: f32, x1: f32, newest: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool) {
     let col = Column { track, before: track, lag: 0, clean: None };
-    let head = h.head() as i64;
     let mut m = egui::Mesh::default();
     if dots {
         let per = CELL as i64;
@@ -709,8 +708,14 @@ impl VoiceApp {
             let dots = self.dots();
             for (i, col) in cols.iter().enumerate().take(n) {
                 let (a, b) = (x_of(i).max(view.left()), x_of(i + 1).min(view.right()));
-                if a < b {
-                    paint_wave(&p, &st.stages, *col, a, b, left, 1.0, mid, half, &ink, dots, CELL);
+                if a >= b {
+                    continue;
+                }
+                if self.steady() {
+                    let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), mid, half, cell: CELL };
+                    self.steady_wave(&p, &st.stages, *col, at, pal.dim(), |_| ink);
+                } else {
+                    paint_wave(&p, &st.stages, self.wave_head(&st.stages), *col, a, b, left, 1.0, mid, half, &ink, dots, CELL);
                 }
             }
         }

@@ -3,7 +3,7 @@
 use super::shell::*;
 use super::*;
 use crate::models::PackState;
-use crate::settings::{VisualStyle, VoicePictures};
+use crate::settings::{VisualStyle, VoicePictures, WaveMotion};
 
 /// A paragraph with a little air between its lines.
 fn text(ui: &egui::Ui, t: &str, size: f32, col: Color32, w: f32) -> Arc<egui::Galley> {
@@ -429,6 +429,13 @@ impl VoiceApp {
                     self.s.visual_style = if self.s.voice_pictures == VoicePictures::Studio { VisualStyle::Realistic } else { VisualStyle::Blueprint };
                     self.s.visual_overrides = Default::default();
                 }
+            });
+            let mut desc = "Steady keeps the waves in place while a line draws the new sound over the old. Scrolling moves the whole wave.".to_string();
+            if self.motion.get_mut().calm {
+                desc += " Windows is set to show fewer animations, so they stay in place either way.";
+            }
+            settings_row(ui, pal, rw, "Wave movement", &desc, |ui| {
+                choice(ui, pal, "motion", &mut self.s.wave_motion, &[(WaveMotion::Steady, "Steady"), (WaveMotion::Scrolling, "Scrolling")]);
             });
             let known = APP_SIZES.iter().any(|&(v, _)| (v - self.s.ui_scale).abs() < 0.01);
             let size = format!(

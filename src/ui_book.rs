@@ -8,7 +8,8 @@ use super::chainui::{paint_wave_back, WaveInk};
 use super::play::app_data_dir;
 use super::shell::*;
 use super::*;
-use crate::stages::TRACK_OUT;
+use super::steady::{Place, DOT};
+use crate::stages::{Column, TRACK_OUT};
 
 /// Text sizes of the book.
 const TEXT: std::ops::RangeInclusive<f32> = 14.0..=34.0;
@@ -691,7 +692,14 @@ impl VoiceApp {
         if let (Some(st), true) = (self.live_stats(), ui.is_rect_visible(bx)) {
             let on = self.rec_now().is_some() && !self.s.muted;
             let ink = if on { WaveInk::new(pal, false) } else { WaveInk::idle(pal) };
-            paint_wave_back(&p.with_clip_rect(inner.intersect(ui.clip_rect())), &st.stages, TRACK_OUT, inner.left(), inner.right(), inner.right(), mid, inner.height() * 0.46, &ink, self.dots());
+            let p = p.with_clip_rect(inner.intersect(ui.clip_rect()));
+            if self.steady() {
+                let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
+                let at = Place { id: ("book", 0), x0: inner.left(), x1: inner.right(), mid, half: inner.height() * 0.46, cell: DOT };
+                self.steady_wave(&p, &st.stages, col, at, pal.dim(), |_| ink);
+            } else {
+                paint_wave_back(&p, &st.stages, self.wave_head(&st.stages), TRACK_OUT, inner.left(), inner.right(), inner.right(), mid, inner.height() * 0.46, &ink, self.dots());
+            }
         } else {
             chainui::dotted_line(&p, inner.left(), inner.right(), mid, pal.faint());
         }

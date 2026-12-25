@@ -35,6 +35,8 @@ mod ui_log;
 mod fxui;
 #[path = "ui_shell.rs"]
 mod shell;
+#[path = "ui_steady.rs"]
+mod steady;
 #[path = "ui_chain.rs"]
 mod chainui;
 #[path = "ui_editor.rs"]
@@ -295,6 +297,7 @@ pub struct VoiceApp {
     wire_click_mode: bool,
     spawn_menu_pos: Option<Pos2>,
     anim_t: f32,
+    motion: std::cell::RefCell<steady::Motion>,
     last_frame: std::time::Instant,
     visual_accum: f32,
     is_fullscreen: bool,
@@ -604,6 +607,7 @@ impl VoiceApp {
             wire_click_mode: false,
             spawn_menu_pos: None,
             anim_t: 0.0,
+            motion: Default::default(),
             last_frame: std::time::Instant::now(),
             visual_accum: 0.0,
             is_fullscreen: false,
@@ -2477,7 +2481,8 @@ impl VoiceApp {
         self.sync_book_fonts(&ctx);
         let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
-        self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name());
+        let shown = self.live_stats().map_or(0, |s| self.wave_head(&s.stages));
+        self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name(), shown);
         if self.window_restored {
             self.track_window_geometry(&ctx);
         } else {
@@ -2682,7 +2687,8 @@ impl VoiceApp {
         self.tick_edit(&ctx);
         self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
-        let dt = self.last_frame.elapsed().as_secs_f32().clamp(0.0, 0.1);
+        let since = self.last_frame.elapsed().as_secs_f64();
+        let dt = (since as f32).clamp(0.0, 0.1);
         self.last_frame = std::time::Instant::now();
         if self.punch_roll_until.is_some()
             || matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. })
@@ -2692,9 +2698,10 @@ impl VoiceApp {
         {
             // Live meters: 30 fps while the window is in use, 10 fps while it sits
             // behind other windows (drawing to the screen is most of the window's cost).
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            // The pace log is for a test copy, which never has the focus.
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true)) || real::pace_logged();
             let busy = self.punch_roll_until.is_some() || self.master_rx.is_some();
-            ctx.request_repaint_after(Duration::from_millis(if focused || busy { 33 } else { 100 }));
+            ctx.request_repaint_after(self.frame_gap(focused || busy));
         }
 
         self.anim_t += dt;
@@ -2821,6 +2828,8 @@ impl VoiceApp {
                 }
                 self.gate_wave.push_back((self.meter_in, self.meter_out, self.gate_open));
             }
+
+            self.tick_motion(&ctx, since);
 
             // Poll offline Windows spoken-word recognizer and align against the active book/script
             let follower_active = self.s.reader_follow_voice

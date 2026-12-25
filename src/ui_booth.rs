@@ -9,7 +9,8 @@ use super::shell::*;
 use super::*;
 use std::time::Instant;
 use crate::playback::{Segment, NO_TAG};
-use crate::stages::{db_text, meter_pos, wave_height, TRACK_OUT};
+use super::steady::{Place, DOT};
+use crate::stages::{db_text, meter_pos, wave_height, Column, TRACK_OUT};
 use crate::takepic::TakePic;
 use std::collections::HashMap;
 
@@ -569,17 +570,23 @@ impl VoiceApp {
         } else if let Some(st) = self.live_stats() {
             let h = &st.stages;
             let voice = WaveInk::new(pal, self.s.muted);
-            let head = h.head() as i64;
             // The last take in colour, everything else in grey.
             let (from, to) = match self.tk.rows {
                 Some((a, b)) => (a as i64, b.map_or(i64::MAX, |b| b as i64)),
                 None => (i64::MAX, i64::MAX),
             };
-            let x_of = |row: i64| (wave.right() - head.saturating_sub(row) as f32).clamp(wave.left(), wave.right());
-            let (xa, xb) = (x_of(from), x_of(to));
-            for (a, b, ink) in [(wave.left(), xa, &idle), (xa, xb, &voice), (xb, wave.right(), &idle)] {
-                if b > a {
-                    paint_wave_back(&p, h, TRACK_OUT, a, b, wave.right(), mid, half, ink, self.dots());
+            if self.steady() {
+                let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
+                let at = Place { id: ("booth", 0), x0: wave.left(), x1: wave.right(), mid, half, cell: DOT };
+                self.steady_wave(&p, h, col, at, pal.ink, |row| if row >= from && row < to { voice } else { idle });
+            } else {
+                let head = self.wave_head(h);
+                let x_of = |row: i64| (wave.right() - head.saturating_sub(row) as f32).clamp(wave.left(), wave.right());
+                let (xa, xb) = (x_of(from), x_of(to));
+                for (a, b, ink) in [(wave.left(), xa, &idle), (xa, xb, &voice), (xb, wave.right(), &idle)] {
+                    if b > a {
+                        paint_wave_back(&p, h, head, TRACK_OUT, a, b, wave.right(), mid, half, ink, self.dots());
+                    }
                 }
             }
         } else {

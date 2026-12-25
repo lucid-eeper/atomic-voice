@@ -99,7 +99,25 @@ impl RealState {
         self.gate_gain = 1.0;
     }
 
-    pub fn log_frame(&mut self, cpu_s: Option<f32>, page: &'static str) {
+    /// `AV_PACE_LOG=<file>` (with `AV_PACE_IDLE=1` as if another window had the focus): one line per frame, its time and the newest row of the wave, to
+    /// see how evenly the pictures move.
+    fn log_pace(&self, shown: i64) {
+        use std::io::Write;
+        use std::sync::OnceLock;
+        static FILE: OnceLock<Option<(std::sync::Mutex<std::fs::File>, std::time::Instant)>> = OnceLock::new();
+        let file = FILE.get_or_init(|| {
+            let f = std::fs::File::create(std::env::var_os("AV_PACE_LOG")?).ok()?;
+            Some((std::sync::Mutex::new(f), std::time::Instant::now()))
+        });
+        if let (Some((f, since)), Some(d), Ok(_)) = (file, &self.demo, std::env::var("AV_TEST_PROFILE")) {
+            if let Ok(mut f) = f.lock() {
+                let _ = writeln!(f, "{:.6} {} {shown}", since.elapsed().as_secs_f64(), d.stats.stages.head());
+            }
+        }
+    }
+
+    pub fn log_frame(&mut self, cpu_s: Option<f32>, page: &'static str, shown: i64) {
+        self.log_pace(shown);
         if let (Some(log), Some(s)) = (self.frame_log.as_mut(), cpu_s) {
             log.add(s, page);
         }
@@ -109,6 +127,10 @@ impl RealState {
 // ---------------------------------------------------------------------------
 // Style selection
 // ---------------------------------------------------------------------------
+
+pub(super) fn pace_logged() -> bool {
+    std::env::var_os("AV_PACE_LOG").is_some() && std::env::var_os("AV_PACE_IDLE").is_none()
+}
 
 /// Started only to save a picture of itself, see `tick_self_screenshot`.
 pub(super) fn takes_own_picture() -> bool {
@@ -188,6 +210,9 @@ impl VoiceApp {
             Ok("realistic") => self.s.voice_pictures = VoicePictures::Studio,
             Ok("blueprint") => self.s.voice_pictures = VoicePictures::Dots,
             _ => {}
+        }
+        if std::env::var_os("AV_SCROLL").is_some() {
+            self.s.wave_motion = crate::settings::WaveMotion::Scrolling;
         }
         // AV_NS=<n>: start in this noise mode (the RTX ones ask about the driver setting).
         if let Some(n) = std::env::var("AV_NS").ok().and_then(|v| v.parse().ok()) {
@@ -379,6 +404,8 @@ pub(super) struct Demo {
     hiss: f32,
     /// `AV_DEMO_REC=<seconds>`: pretend a take was started then.
     rec_at: Option<u64>,
+    /// Samples still to come: sound arrives in whole blocks of 10 ms, as from a mic.
+    owed: usize,
 }
 
 fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
@@ -418,6 +445,7 @@ impl Demo {
             shake: 1.0,
             hiss: 0.0,
             rec_at: std::env::var("AV_DEMO_REC").ok().and_then(|v| v.parse::<f32>().ok()).map(|s| (s * 48_000.0) as u64),
+            owed: 0,
         }
     }
 
@@ -494,7 +522,9 @@ impl Demo {
         self.tone.update(params);
         let gain = crate::dsp::db_to_lin(params.input_gain_db.get());
         let lag = mode.delay_samples() as usize;
-        let count = (dt * 48_000.0) as usize;
+        self.owed += (dt * 48_000.0).round() as usize;
+        let count = self.owed / 480 * 480;
+        self.owed -= count;
         let (mut pin, mut pout, mut open) = (0.0f32, 0.0f32, 0.0f32);
         let mut sent = 0;
         while sent < count {

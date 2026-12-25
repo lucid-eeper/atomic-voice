@@ -278,6 +278,13 @@ fn settings_change_what_they_say_and_every_section_draws() {
     assert_eq!(r.app.s.visual_overrides, Default::default());
     let studio = segment(&r, "pictures", 0);
     r.click(studio);
+    use crate::settings::WaveMotion;
+    assert!(r.app.s.wave_motion == WaveMotion::Steady && r.app.steady());
+    let scroll = segment(&r, "motion", 1);
+    r.click(scroll);
+    assert!(r.app.s.wave_motion == WaveMotion::Scrolling);
+    r.app.motion.get_mut().calm = true;
+    assert!(r.app.steady(), "Windows asks for fewer animations");
     assert_eq!((r.app.s.voice_pictures, r.app.s.visual_style), (VoicePictures::Studio, VisualStyle::Realistic));
 }
 

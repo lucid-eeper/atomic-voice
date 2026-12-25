@@ -4,6 +4,7 @@
 
 use super::chainui::*;
 use super::shell::*;
+use super::steady::Lap;
 use super::*;
 use crate::engine::{FX_LIVE_CLICKS, FX_LIVE_DEQ_HI_DB, FX_LIVE_DEQ_LO_DB, FX_LIVE_PITCH_CENTS, FX_LIVE_PITCH_HZ};
 use crate::stages::{meter_db, meter_pos, to_db, Column, StageHistory};
@@ -13,7 +14,7 @@ const SR: f32 = 48_000.0;
 const FLOOR_DB: f32 = -84.0;
 /// The compressor compares its threshold with a level this much under the true peak.
 const COMP_UNDER_PEAK: f32 = 4.0;
-/// Rows of history per step of the level graph, and how wide a step is drawn.
+/// Rows of history (while scrolling) per step of the level graph, and how wide a step is drawn.
 const STEP_ROWS: i64 = 4;
 const STEP_X: f32 = 3.0;
 
@@ -86,8 +87,9 @@ fn dot_bars(p: &egui::Painter, r: Rect, before: &[Pos2], after: &[Pos2], pal: Pa
     let step = (last.x - first.x) / (after.len().max(2) - 1) as f32;
     let at = |l: &[Pos2], x: f32| l.get(((x - first.x) / step.max(0.1)) as usize).map_or(r.bottom(), |q| q.y);
     let rows = (r.height() / C) as i64;
-    for cx in 0..((last.x - first.x) / C) as i64 {
-        let x = first.x + cx as f32 * C;
+    let from = ((first.x - r.left()) / C).ceil() as i64;
+    for cx in from..((last.x - r.left()) / C) as i64 {
+        let x = r.left() + cx as f32 * C;
         let (b, a) = (at(before, x + 2.0), at(after, x + 2.0));
         for cy in 1..=rows {
             let y = r.bottom() - cy as f32 * C;
@@ -633,10 +635,10 @@ impl VoiceApp {
 
     /// Level going in, level coming out, and gain change, for the steps of the level graph.
     /// Each effect is shown at the level its own threshold is compared with.
-    fn level_step(&self, h: &StageHistory, kind: BlueprintKind, c: Column, end: i64) -> Option<(f32, f32, f32)> {
+    fn level_step(&self, h: &StageHistory, kind: BlueprintKind, c: Column, end: i64, rows: i64) -> Option<(f32, f32, f32)> {
         let (mut a, mut b, mut gain, mut det) = (0.0f32, 0.0f32, 0.0f32, -120.0f32);
         let mut any = false;
-        for r in end - STEP_ROWS + 1..=end {
+        for r in end - rows + 1..=end {
             if let Some(q) = h.get(c.track, r) {
                 any = true;
                 b = b.max(q.peak());
@@ -735,39 +737,61 @@ impl VoiceApp {
         let stats = self.live_stats();
         let mut now = None;
         if let Some(st) = &stats {
-            let head = st.stages.head() as i64;
-            let first = head / STEP_ROWS;
-            // One line a second
-            let second = crate::stages::ROWS_PER_SEC as i64 / STEP_ROWS;
-            let mut x = x0 + (first % second) as f32 * STEP_X;
-            while x < x1 {
-                p.rect_filled(Rect::from_min_size(Pos2::new(x.round(), g.top()), egui::vec2(1.0, h)), 0.0, alpha(pal.border, 0.45));
-                x += second as f32 * STEP_X;
-            }
-            let steps = ((x1 - x0) / STEP_X) as i64 + 1;
-            let (mut a, mut b, mut tr) = (Vec::new(), Vec::new(), Vec::new());
+            let per_s = crate::stages::ROWS_PER_SEC as f32;
+            let head = if self.steady() { st.stages.head() as i64 } else { self.wave_head(&st.stages) };
+            // The lines "in", "out" and "gain change", in pieces without a gap.
+            let mut runs: Vec<[Vec<Pos2>; 3]> = vec![Default::default()];
             let lift = if kind == BlueprintKind::Leveler { 0.3 } else { 0.0 };
-            for j in 0..=steps {
-                let Some((i, o, gain)) = self.level_step(&st.stages, kind, col, (first - j) * STEP_ROWS - 1) else { break };
-                let x = (x0 + j as f32 * STEP_X).min(x1);
-                now.get_or_insert((i, gain));
-                a.push(Pos2::new(x, y_of(i)));
-                b.push(Pos2::new(x, y_of(o)));
-                tr.push(Pos2::new(x, g.top() + 2.0 + (lift - gain / 24.0).clamp(0.0, 1.0) * h * 0.8));
-            }
-            if self.dots() {
-                dot_bars(&p, Rect::from_min_max(Pos2::new(x0, g.top()), Pos2::new(x1, g.bottom())), &a, &b, pal);
+            let point = |x: f32, (i, o, gain): (f32, f32, f32)| {
+                [y_of(i), y_of(o), g.top() + 2.0 + (lift - gain / 24.0).clamp(0.0, 1.0) * h * 0.8].map(|y| Pos2::new(x, y))
+            };
+            let mut second = |x: f32| {
+                p.rect_filled(Rect::from_min_size(Pos2::new(x.round(), g.top()), egui::vec2(1.0, h)), 0.0, alpha(pal.border, 0.45));
+            };
+            now = self.level_step(&st.stages, kind, col, head / STEP_ROWS * STEP_ROWS - 1, STEP_ROWS).map(|(i, _, gain)| (i, gain));
+            if self.steady() {
+                let lap = Lap::new(x1 - x0, STEP_X);
+                let wide = per_s / lap.per as f32 * STEP_X;
+                (1..).map(|k| x0 + k as f32 * wide).take_while(|x| *x < x1).for_each(&mut second);
+                for j in 0..lap.n {
+                    let v = lap.piece(head, j).and_then(|k| self.level_step(&st.stages, kind, col, (k + 1) * lap.per - 1, lap.per));
+                    let Some(run) = runs.last_mut() else { break };
+                    match v {
+                        Some(v) => run.iter_mut().zip(point(x0 + j as f32 * STEP_X, v)).for_each(|(l, q)| l.push(q)),
+                        None if run[0].is_empty() => {}
+                        None => runs.push(Default::default()),
+                    }
+                }
+                let x = x0 + lap.line(head) as f32 * STEP_X;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, g.top()), egui::vec2(2.0, h)), 0.0, pal.dim());
             } else {
-                area(&p, &a, g.bottom(), alpha(pal.ok, 0.42));
-                area(&p, &b, g.bottom(), pal.recessed);
-                area(&p, &b, g.bottom(), alpha(pal.accent, 0.5));
-                line(&p, a, 1.25, pal.ok);
-                line(&p, b, 1.75, pal.accent);
+                // One line a second
+                let (first, wide) = (head / STEP_ROWS, per_s / STEP_ROWS as f32);
+                (0..).map(|k| x0 + (first as f32 % wide + k as f32 * wide) * STEP_X).take_while(|x| *x < x1).for_each(&mut second);
+                for j in 0..=((x1 - x0) / STEP_X) as i64 + 1 {
+                    let Some(v) = self.level_step(&st.stages, kind, col, (first - j) * STEP_ROWS - 1, STEP_ROWS) else { break };
+                    runs[0].iter_mut().zip(point((x0 + j as f32 * STEP_X).min(x1), v)).for_each(|(l, q)| l.push(q));
+                }
+            }
+            let mut gains = Vec::new();
+            for [a, b, tr] in runs {
+                if self.dots() {
+                    dot_bars(&p, Rect::from_min_max(Pos2::new(x0, g.top()), Pos2::new(x1, g.bottom())), &a, &b, pal);
+                } else {
+                    area(&p, &a, g.bottom(), alpha(pal.ok, 0.42));
+                    area(&p, &b, g.bottom(), pal.recessed);
+                    area(&p, &b, g.bottom(), alpha(pal.accent, 0.5));
+                    line(&p, a, 1.25, pal.ok);
+                    line(&p, b, 1.75, pal.accent);
+                }
+                gains.push(tr);
             }
             let gain = now.map_or(0.0, |n| n.1);
             let words = match kind {
                 BlueprintKind::Comp | BlueprintKind::Limiter | BlueprintKind::DeEss | BlueprintKind::Leveler | BlueprintKind::Plosive | BlueprintKind::Breath => {
-                    line(&p, tr, 1.5, pal.ink);
+                    for tr in gains {
+                        line(&p, tr, 1.5, pal.ink);
+                    }
                     let what = match kind {
                         BlueprintKind::Plosive => "Low end",
                         BlueprintKind::Breath => "Breath",
@@ -778,7 +802,7 @@ impl VoiceApp {
                 }
                 BlueprintKind::Gate if self.s.gate_on => if self.gate_open { "Open".into() } else { "Closed".into() },
                 BlueprintKind::DeClick => {
-                    self.click_marks(&p, pal, x0, x1, g);
+                    self.click_marks(&p, pal, x0, x1, g, head);
                     format!("{:.0} clicks fixed", self.fx_live[FX_LIVE_CLICKS])
                 }
                 BlueprintKind::Tune => {
@@ -836,15 +860,18 @@ impl VoiceApp {
     }
 
     /// A mark where each click was smoothed over.
-    fn click_marks(&self, p: &egui::Painter, pal: Palette, x0: f32, x1: f32, g: Rect) {
+    fn click_marks(&self, p: &egui::Painter, pal: Palette, x0: f32, x1: f32, g: Rect, head: i64) {
         // The live values are kept 30 times a second.
         let step = STEP_X * 2.0;
+        let lap = self.steady().then(|| Lap::new(x1 - x0, STEP_X));
+        let rows = crate::stages::ROWS_PER_SEC as i64 / 30;
         let mut newer = None::<f32>;
         for (j, v) in self.fx_hist.iter().rev().enumerate() {
-            let x = x0 + j as f32 * step;
-            if x > x1 {
-                break;
-            }
+            let x = match lap {
+                Some(l) => l.place(head, head - 1 - l.per - j as i64 * rows).map(|i| x0 + i as f32 * STEP_X),
+                None => Some(x0 + j as f32 * step).filter(|x| *x <= x1),
+            };
+            let Some(x) = x else { break };
             let c = v[FX_LIVE_CLICKS];
             if newer.is_some_and(|n| n > c) {
                 p.rect_filled(Rect::from_min_max(Pos2::new(x - 1.0, g.top()), Pos2::new(x + 1.0, g.top() + 14.0)), 0.0, pal.ink);
