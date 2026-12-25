@@ -45,6 +45,8 @@ mod boxes;
 mod book;
 #[path = "ui_tools.rs"]
 mod tools;
+#[path = "ui_tidy.rs"]
+mod tidy_ui;
 #[path = "ui_booth.rs"]
 mod booth;
 #[path = "ui_settings.rs"]

@@ -45,6 +45,7 @@ pub mod shot;
 pub mod chain;
 pub mod stages;
 pub mod takebook;
+pub mod tidy;
 pub mod voicecheck;
 pub mod takepic;
 pub mod sysfont;

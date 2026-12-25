@@ -19,6 +19,7 @@ const MY_VOICE: &str = "MY VOICE";
 pub(super) enum Tool {
     Voice(VoiceStep),
     Script(ScriptCheck),
+    Tidy(tidy_ui::Tidy),
 }
 
 pub(super) enum VoiceStep {
@@ -171,6 +172,7 @@ impl VoiceApp {
                 self.tool = Some(Tool::Voice(VoiceStep::Work(rx)));
             }
             Some(("script", f)) => self.open_script_check(f.into(), "Take 1".into()),
+            None if matches!(t.as_str(), "tidy" | "tidied") => {} // opens with the file, see `tick_edit`
             _ => self.open_voice_check(),
         }
     }
@@ -198,6 +200,7 @@ impl VoiceApp {
         };
         ctx.request_repaint_after(Duration::from_millis(match &tool {
             Tool::Voice(VoiceStep::Listen { .. }) => 33,
+            Tool::Tidy(t) if t.working() => 60,
             Tool::Voice(VoiceStep::Work(_)) | Tool::Script(ScriptCheck { rx: Some(_), .. }) => 100,
             _ => 500,
         }));
@@ -215,6 +218,7 @@ impl VoiceApp {
             close |= match &mut tool {
                 Tool::Voice(step) => self.voice_check_ui(ui, pal, inner, step),
                 Tool::Script(c) => self.script_check_ui(ui, pal, inner, c),
+                Tool::Tidy(t) => self.tidy_ui(ui, pal, inner, t),
             };
         });
         self.tool = Some(tool);
@@ -223,7 +227,7 @@ impl VoiceApp {
         }
     }
 
-    fn tool_head(ui: &egui::Ui, pal: Palette, r: Rect, title: &str, text: &str) -> f32 {
+    pub(super) fn tool_head(ui: &egui::Ui, pal: Palette, r: Rect, title: &str, text: &str) -> f32 {
         let p = ui.painter();
         p.text(Pos2::new(r.left(), r.top() + 6.0), egui::Align2::LEFT_CENTER, title, mono(15.0), pal.ink);
         let g = p.layout(text.to_string(), mono(13.0), pal.dim(), r.width() - 40.0);

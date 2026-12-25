@@ -67,6 +67,13 @@ impl EditState {
     }
 }
 
+impl EditState {
+    /// Changes with every edit.
+    pub fn tl_gen(&self) -> u64 {
+        self.tl_gen
+    }
+}
+
 fn fmt_time(frames: u64, rate: u32) -> String {
     // Whole milliseconds first, so 59.9996 s reads 01:00.000 and not 00:60.000.
     let ms = (frames as f64 * 1000.0 / rate.max(1) as f64).round() as u64;
@@ -162,7 +169,7 @@ impl VoiceApp {
     }
 
     /// Record the current list for undo, then let `f` change it.
-    fn edit_change(&mut self, f: impl FnOnce(&mut Timeline)) {
+    pub(super) fn edit_change(&mut self, f: impl FnOnce(&mut Timeline)) {
         let before = self.ed.tl.clone();
         f(&mut self.ed.tl);
         if self.ed.tl == before {
@@ -275,6 +282,7 @@ impl VoiceApp {
         let (a, b) = self.edit_sel().unwrap_or((self.ed.cursor, self.ed.tl.len()));
         let rate = src.rate.max(1) as f64;
         let mut segs = Vec::new();
+        let fixes = Arc::new(self.ed.tl.fixes.clone());
         let mut t = 0u64;
         for c in &self.ed.tl.clips {
             let (cs, ce) = (t, t + c.len);
@@ -286,6 +294,7 @@ impl VoiceApp {
             let mut s = Segment::new(src.wav.clone(), (c.start + x0) as f64 / rate, (c.start + x1) as f64 / rate, (cs + x0) as usize);
             s.g0 = c.gain_at(x0);
             s.g1 = c.gain_at(x1);
+            s.fixes = fixes.clone();
             segs.push(s);
         }
         if segs.is_empty() {
@@ -366,6 +375,14 @@ impl VoiceApp {
                         });
                         self.ed.sel = Some((n / 10, n / 5));
                         self.ed.cursor = n / 10;
+                    }
+                    if std::env::var("AV_TOOL").as_deref() == Ok("tidy") && std::env::var_os("AV_TEST_PROFILE").is_some() {
+                        self.open_tidy();
+                    }
+                    if std::env::var("AV_TOOL").as_deref() == Ok("tidied") && std::env::var_os("AV_TEST_PROFILE").is_some() {
+                        if let Some(Ok(f)) = self.ed.src.clone().map(|s| crate::tidy::scan_now(&s, &self.ed.tl, &|_| true)) {
+                            self.edit_change(|t| f.apply(&crate::tidy::Options::default(), t));
+                        }
                     }
                 }
                 Err(e) => self.ed.status = Some((format!("Could not open {}: {e}", path.display()), true)),
@@ -517,7 +534,7 @@ impl VoiceApp {
         let w = |l: &str| btn_w(ui, l, 13.0, false).round();
 
         // Export on the right
-        let wide = page.width() >= 1180.0;
+        let wide = page.width() >= 1360.0;
         let (flac, wav) = (if wide { "EXPORT FLAC" } else { "FLAC" }, if page.width() >= 1000.0 { "EXPORT WAV" } else { "WAV" });
         let right = page.right() - 24.0;
         let r_wav = Rect::from_min_size(Pos2::new(right - w(wav), y0), egui::vec2(w(wav), 36.0));
@@ -552,6 +569,7 @@ impl VoiceApp {
                 ("fadeout", "FADE OUT", sel, "The selection gets quieter until it is silent"),
                 ("silence", "SILENCE", sel, "Makes the selection silent and keeps its length"),
                 ("split", "SPLIT", total > 0, "Marks a cut at the cursor (S)"),
+                ("tidy", "CLEAN UP", total > 0 && !busy, "Finds long pauses, breaths and mouth clicks, and lets you choose what to do with them"),
             ],
         ];
         let mut y = y0;
@@ -563,7 +581,7 @@ impl VoiceApp {
             }
             for (id, label, on, tip) in g {
                 let r = Rect::from_min_size(Pos2::new(x, y), egui::vec2(w(label), 36.0));
-                if btn(ui, pal, id, r, None, label, 13.0, Look::Outline, *on).on_hover_text(if *on || *id == "split" { *tip } else if *id == "paste" { "Copy or cut something first" } else { "Drag over the waveform to select a part first" }).clicked() {
+                if btn(ui, pal, id, r, None, label, 13.0, Look::Outline, *on).on_hover_text(if *on || matches!(*id, "split" | "tidy") { *tip } else if *id == "paste" { "Copy or cut something first" } else { "Drag over the waveform to select a part first" }).clicked() {
                     act = id;
                 }
                 x = r.right() + 6.0;
@@ -590,6 +608,7 @@ impl VoiceApp {
             "copy" => self.edit_copy(),
             "paste" => self.edit_paste(),
             "delete" => self.edit_delete(),
+            "tidy" => self.open_tidy(),
             "split" => self.edit_change(|t| t.split(c)),
             "fadein" => self.edit_change(|t| t.fade(s0, s1, true)),
             "fadeout" => self.edit_change(|t| t.fade(s0, s1, false)),
@@ -869,9 +888,12 @@ impl VoiceApp {
             p.rect_filled(wr.with_min_x(xe), 0.0, alpha(pal.bg, 0.6));
         }
         // Cuts
-        for s in self.ed.tl.starts().into_iter().skip(1) {
+        let mut last = f32::MIN;
+        for s in self.ed.tl.marks() {
             let x = to_x(s).round();
-            if x >= wr.left() && x <= wr.right() {
+            // A long book after a clean-up has thousands: not one next to the other.
+            if x >= wr.left() && x <= wr.right() && x - last >= 5.0 {
+                last = x;
                 p.rect_filled(Rect::from_min_size(Pos2::new(x, wr.top() + 26.0), egui::vec2(1.0, wr.height())), 0.0, alpha(pal.amber, 0.5));
                 p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, wr.top() + 26.0), egui::vec2(3.0, 10.0)), 0.0, pal.amber);
             }

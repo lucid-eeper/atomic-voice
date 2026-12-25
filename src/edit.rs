@@ -141,7 +141,7 @@ impl Source {
     }
 }
 
-fn read_wav_into<R: std::io::Read + std::io::Seek>(r: &mut hound::WavReader<R>, start: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
+pub(crate) fn read_wav_into<R: std::io::Read + std::io::Seek>(r: &mut hound::WavReader<R>, start: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
     let spec = r.spec();
     let ch = spec.channels.max(1) as usize;
     let total = r.duration() as u64;
@@ -184,7 +184,7 @@ impl<T> Drop for Job<T> {
     }
 }
 
-fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f32) -> bool) -> Result<T> + Send + 'static) -> Job<T> {
+pub(crate) fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f32) -> bool) -> Result<T> + Send + 'static) -> Job<T> {
     let (tx, rx): (Sender<JobMsg<T>>, _) = unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
@@ -392,11 +392,14 @@ impl Clip {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub clips: Vec<Clip>,
+    /// Mouth clicks of the source that are repaired wherever it is used.
+    #[serde(default)]
+    pub fixes: Vec<crate::tidy::Fix>,
 }
 
 impl Timeline {
     pub fn whole(frames: u64) -> Self {
-        Timeline { clips: if frames > 0 { vec![Clip { start: 0, len: frames, g0: 1.0, g1: 1.0 }] } else { Vec::new() } }
+        Timeline { clips: if frames > 0 { vec![Clip { start: 0, len: frames, g0: 1.0, g1: 1.0 }] } else { Vec::new() }, fixes: Vec::new() }
     }
 
     pub fn len(&self) -> u64 {
@@ -490,6 +493,30 @@ impl Timeline {
         self.compact();
     }
 
+    /// Turn `a..b` down by `db`, easing in and out over `ramp` frames.
+    pub fn dip(&mut self, a: u64, b: u64, db: f32, ramp: u64) {
+        let b = b.min(self.len());
+        if b <= a {
+            return;
+        }
+        let k = 10f32.powf(db / 20.0);
+        let ramp = ramp.min((b - a) / 2);
+        for (x0, x1, g0, g1) in [(a, a + ramp, 1.0, k), (a + ramp, b - ramp, k, k), (b - ramp, b, k, 1.0)] {
+            if x1 <= x0 {
+                continue;
+            }
+            let r = self.span(x0, x1);
+            let mut t = 0u64;
+            for c in &mut self.clips[r] {
+                let g = |t: u64| g0 + (g1 - g0) * (t as f32 / (x1 - x0) as f32);
+                c.g0 *= g(t);
+                t += c.len;
+                c.g1 *= g(t);
+            }
+        }
+        self.compact();
+    }
+
     /// Silence `a..b` (keeps its length).
     pub fn silence(&mut self, a: u64, b: u64) {
         let r = self.span(a, b);
@@ -534,6 +561,21 @@ impl Timeline {
         self.clips = out;
     }
 
+    /// Where to show a cut: every start of a clip but the first, except where the sound and its
+    /// level simply go on (the slopes of `dip`).
+    pub fn marks(&self) -> Vec<u64> {
+        let mut t = 0;
+        let mut out = Vec::new();
+        for w in self.clips.windows(2) {
+            t += w[0].len;
+            let goes_on = w[0].start + w[0].len == w[1].start && (w[0].g1 - w[1].g0).abs() < 1e-6 && !(w[0].flat() && w[1].flat());
+            if !goes_on {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     /// Render timeline frames `from..from+n` (interleaved, source channels).
     pub fn render(&self, src: &Source, from: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
         out.clear();
@@ -546,6 +588,12 @@ impl Timeline {
         let xf = (src.rate as u64 / 200).max(1);
         let mut before: Option<Clip> = None;
         let mut old = Vec::new();
+        let mended = |start: u64, x: &mut [f32]| {
+            crate::tidy::put_fixes(&self.fixes, start, ch, x, |at, n| {
+                let mut v = Vec::new();
+                src.read(at, n, &mut v).map(|()| v)
+            })
+        };
         for c in &self.clips {
             let prev = before.replace(*c);
             let (cs, ce) = (t, t + c.len);
@@ -556,6 +604,7 @@ impl Timeline {
             let a = from.max(cs) - cs;
             let b = end.min(ce) - cs;
             src.read(c.start + a, (b - a) as usize, &mut tmp)?;
+            mended(c.start + a, &mut tmp)?;
             for (fi, f) in tmp.chunks_exact(ch).enumerate() {
                 let g = c.gain_at(a + fi as u64);
                 out.extend(f.iter().map(|v| v * g));
@@ -564,6 +613,7 @@ impl Timeline {
             if let Some(p) = prev.filter(|p| p.start + p.len != c.start && a < fade) {
                 let at = out.len() - tmp.len() / ch * ch;
                 src.read(p.start + p.len + a, (fade.min(b) - a) as usize, &mut old)?;
+                mended(p.start + p.len + a, &mut old)?;
                 for fi in 0..(fade.min(b) - a) as usize {
                     let k = (a + fi as u64 + 1) as f32 / (fade + 1) as f32;
                     for i in fi * ch..(fi + 1) * ch {
@@ -841,6 +891,23 @@ mod tests {
         tl.insert(0, &piece);
         assert_eq!(tl.len(), 1100);
         assert_eq!(tl.locate(100), Some((1, 0)));
+    }
+
+    #[test]
+    fn a_dip_eases_in_and_out_and_old_sessions_still_open() {
+        let mut t = Timeline::whole(1_000);
+        t.dip(300, 700, -20.0, 50);
+        assert_eq!((t.len(), t.clips.len()), (1_000, 5));
+        assert!(t.marks().is_empty(), "a softer breath is no cut");
+        assert!((t.clips[2].g0 - 0.1).abs() < 1e-6 && t.clips[2].flat());
+        assert_eq!((t.clips[1].g0, t.clips[3].g1), (1.0, 1.0));
+        // Too short for its ramps, and empty.
+        t.dip(0, 10, -20.0, 50);
+        t.dip(5, 5, -20.0, 50);
+        assert_eq!(t.len(), 1_000);
+        // A timeline saved before repairs existed.
+        let old = r#"{"clips":[{"start":0,"len":9,"g0":1.0,"g1":1.0}]}"#;
+        assert_eq!(serde_json::from_str::<Timeline>(old).unwrap(), Timeline::whole(9));
     }
 
     #[test]

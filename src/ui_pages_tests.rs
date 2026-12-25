@@ -345,3 +345,40 @@ fn opening_another_page_closes_the_tool() {
     r.rest();
     assert!(r.app.tool.is_none());
 }
+
+/// Three "words" with 2.5 s and 0.5 s between them.
+#[test]
+fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
+    let mut r = rig(AppPage::Edit);
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pauses.wav");
+    let mut x = Vec::new();
+    for gap in [1.0f32, 2.5, 0.5, 1.0] {
+        x.extend((0..(gap * 48_000.0) as usize).map(|i| ((i * 7919) % 101) as f32 * 1e-5));
+        if x.len() < 48_000 * 7 {
+            x.extend((0..48_000).map(|i| (i as f32 * 0.02).sin() * 0.3 * (i as f32 / 2_000.0).min((48_000 - i) as f32 / 2_000.0).min(1.0)));
+        }
+    }
+    crate::file::write_mono_48k(&path, &x).unwrap();
+    r.app.edit_open(path);
+    wait_open(&mut r);
+    let whole = r.app.ed.tl.clone();
+    press(&mut r, "tidy");
+    assert!(r.app.tool.is_some());
+    for _ in 0..500 {
+        if !r.app.tidy_working() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    r.rest();
+    press(&mut r, "tidy_go");
+    r.rest();
+    assert!(r.app.tool.is_none());
+    let cut = (whole.len() - r.app.ed.tl.len()) as f32 / 48_000.0;
+    assert!((cut - 1.0).abs() < 0.15, "{cut} s shorter, {:?}", r.app.ed.status);
+    press(&mut r, "undo");
+    assert_eq!(r.app.ed.tl, whole);
+}

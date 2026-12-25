@@ -3,6 +3,7 @@
 ## Unreleased
 - VOICE CHECK, in the preset menu: read a few lines, and the app works out the input gain, low cut, gate, EQ, de-esser, compressor and loudness for your voice, your mic and your room. Listen to yourself before and after, then choose. It is saved as the preset MY VOICE, and one click takes you back.
 - AUDIOBOOK: CHECK SCRIPT listens to a take and lists every word that was missed, added, read differently or said twice, and long pauses. Click a line to hear that place, or open it in EDIT. It runs on your PC with a speech model from Settings.
+- EDIT: CLEAN UP finds long pauses, breaths and mouth clicks in a recording. It shows how many there are before it changes anything. Pauses get as short as you say, breaths get softer, and clicks are repaired from the sound around them. Use it on the whole file or on a selection. One undo brings everything back.
 - AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
 - The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
 - Hold to talk, in Settings > Mute: your mic stays muted and opens only while you hold your mute shortcut. It closes a moment after you let go, so your last word is not cut off. The muted marker does not flash then, unless you talk while muted.
