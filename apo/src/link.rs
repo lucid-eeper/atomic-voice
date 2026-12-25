@@ -84,20 +84,7 @@ impl PluginEnd {
         if !(8_000..=192_000).contains(&rate) || period == 0 || period > MAX_PERIOD || !block.matches() {
             return None;
         }
-        // Odd means running. A stream that ended without saying so is simply replaced.
-        let stream = block.stream.load(Relaxed).wrapping_add(1) | 1;
-        block.rate.store(rate, Relaxed);
-        block.period.store(period as u32, Relaxed);
-        block.wait.store(period as u32, Relaxed);
-        block.late.store(0, Relaxed);
-        for lane in [&block.mic, &block.voice] {
-            lane.begin.store(0, Relaxed);
-            lane.end.store(0, Relaxed);
-        }
-        block.stream.store(stream, Release);
-        // A mic muted in the app must not be heard for the first moment of a new stream.
-        let muted = block.mode.load(Relaxed) == mode::MUTED;
-        Some(PluginEnd {
+        let mut end = PluginEnd {
             rate,
             period,
             at: 0,
@@ -108,19 +95,63 @@ impl PluginEnd {
             voice_old: vec![0.0; period],
             last_voice: 0.0,
             gain_voice: 0.0,
-            gain_dry: if muted { 0.0 } else { 1.0 },
+            gain_dry: 1.0,
             step: 1000.0 / (FADE_MS * rate as f32),
-            stream,
-            beat: block.app_beat.load(Relaxed),
+            stream: 0,
+            beat: 0,
             beat_at: 0,
             seen_beat: false,
-            muted,
+            muted: false,
             joined: false,
             calm: 0,
             late: 0,
             mono: vec![0.0; period],
-            plain: !muted,
-        })
+            plain: true,
+        };
+        end.restart(block);
+        Some(end)
+    }
+
+    /// Begin a new stream with the memory of the old one. Safe on the sound thread.
+    pub fn restart(&mut self, block: &Block) {
+        // Odd means running. A stream that ended without saying so is simply replaced.
+        self.stream = block.stream.load(Relaxed).wrapping_add(1) | 1;
+        self.wait = self.least_wait(block);
+        block.rate.store(self.rate, Relaxed);
+        block.period.store(self.period as u32, Relaxed);
+        block.wait.store(self.wait as u32, Relaxed);
+        block.late.store(0, Relaxed);
+        for lane in [&block.mic, &block.voice] {
+            lane.begin.store(0, Relaxed);
+            lane.end.store(0, Relaxed);
+        }
+        block.stream.store(self.stream, Release);
+        // A mic muted in the app must not be heard for the first moment of a new stream.
+        self.muted = block.mode.load(Relaxed) == mode::MUTED;
+        self.at = 0;
+        self.dry_tap = Tap { from: 0, to: 0, mix: 1.0 };
+        self.last_voice = 0.0;
+        self.gain_voice = 0.0;
+        self.gain_dry = if self.muted { 0.0 } else { 1.0 };
+        self.beat = block.app_beat.load(Relaxed);
+        self.beat_at = 0;
+        self.seen_beat = false;
+        self.joined = false;
+        self.calm = 0;
+        self.late = 0;
+        self.plain = !self.muted;
+    }
+
+    /// The app answers in pieces of its own size. Where Windows calls more often than that, the
+    /// last sample of a piece has to wait for the rest of it before the work can even begin.
+    fn least_wait(&self, block: &Block) -> usize {
+        let pieces = block.app_pieces.load(Relaxed);
+        if pieces == 0 {
+            return self.period;
+        }
+        let piece = (self.rate.div_ceil(pieces) as usize).min(MAX_PERIOD);
+        let gather = piece - gcd(piece, self.period);
+        (self.period + gather).div_ceil(self.period) * self.period
     }
 
     /// One call from Windows: mono in, mono out, in place.
@@ -183,7 +214,7 @@ impl PluginEnd {
         if answering && self.joined && self.calm > CALM_SECS * self.rate as u64 {
             // Take one step of waiting back; the voice blends over to it below.
             self.calm = 0;
-            self.wait = (self.wait - self.period.min(self.wait)).max(self.period);
+            self.wait = (self.wait - self.period.min(self.wait)).max(self.least_wait(block));
         }
 
         // What belongs here is the answer to the mic of `wait` samples ago.
@@ -229,7 +260,10 @@ impl PluginEnd {
 
         self.plain = self.gain_dry >= 1.0 && self.gain_voice <= 0.0 && self.dry_tap.to == 0 && self.dry_tap.mix >= 1.0;
 
-        if self.joined && !self.muted {
+        // Also before the first answer fits: an app that always needs longer than one block
+        // could otherwise never join. Sound from before the app began is not late, only missing.
+        let expected = self.at.checked_sub(self.wait as u64).is_some_and(|from| from >= block.voice.begin.load(Relaxed));
+        if answering && (self.joined || expected) {
             self.pace(block, got, n);
         }
         self.at += n as u64;
@@ -238,7 +272,9 @@ impl PluginEnd {
     /// The app's answer to the mic of `wait` samples ago, into `voice`.
     fn fetch(&mut self, block: &Block, wait: usize, n: usize) -> bool {
         let Some(from) = self.at.checked_sub(wait as u64) else { return false };
-        let (begin, end) = (block.voice.begin.load(Acquire), block.voice.end.load(Acquire));
+        // `end` first: whoever sees a new end then also sees the begin that goes with it.
+        let end = block.voice.end.load(Acquire);
+        let begin = block.voice.begin.load(Acquire);
         let to = from + n as u64;
         // There, not so far ahead that its slots were used again, and not from the future.
         if begin > from || end < to || end - from > RING as u64 || end > self.at + n as u64 {
@@ -254,10 +290,12 @@ impl PluginEnd {
             self.calm += n as u64;
         } else {
             self.calm = 0;
-            self.late += n as u64;
+            if self.joined {
+                self.late += n as u64;
+            }
             block.late.store(self.late, Relaxed);
             let most = (self.rate * MAX_WAIT_MS / 1000) as usize;
-            if self.wait + self.period <= most.max(self.period) {
+            if self.wait + self.period <= most.max(self.least_wait(block)) {
                 self.wait += self.period;
             }
         }
@@ -282,6 +320,10 @@ impl PluginEnd {
     }
 }
 
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
 fn toward(v: f32, to: f32, step: f32) -> f32 {
     if v < to { (v + step).min(to) } else { (v - step).max(to) }
 }
@@ -293,12 +335,21 @@ pub struct Stream {
     pub period: usize,
 }
 
-/// The app's end.
+/// The app's end. Reading and answering may happen on different threads: give the second one an
+/// [`Answer`] and tell it [`AppEnd::place`] of every piece.
 #[derive(Default)]
 pub struct AppEnd {
     stream: u32,
     at: u64,
     beat: u32,
+    answer: Answer,
+}
+
+/// Where a piece of sound belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Place {
+    pub stream: u32,
+    pub at: u64,
 }
 
 impl AppEnd {
@@ -309,10 +360,11 @@ impl AppEnd {
         block.app_beat.store(self.beat, Release);
         block.mode.store(mode, Release);
         let stream = block.stream.load(Acquire);
-        if stream % 2 == 0 || stream == self.stream {
-            if stream % 2 == 0 {
-                self.stream = 0;
-            }
+        if stream % 2 == 0 {
+            self.stream = 0;
+            return None;
+        }
+        if stream == self.stream {
             return None;
         }
         let info = Stream { rate: block.rate.load(Relaxed), period: block.period.load(Relaxed) as usize };
@@ -321,17 +373,20 @@ impl AppEnd {
         }
         self.stream = stream;
         // Begin at the newest whole block; what came before is too late to answer.
-        let end = block.mic.end.load(Acquire);
-        self.at = end.saturating_sub(info.period as u64);
-        block.voice.begin.store(self.at, Relaxed);
-        block.voice.end.store(self.at, Relaxed);
-        block.app_stream.store(stream, Release);
+        self.at = block.mic.end.load(Acquire).saturating_sub(info.period as u64);
         Some(info)
     }
 
-    /// Tell the plugin how far the processing itself runs behind.
-    pub fn set_delay(&self, block: &Block, samples: usize) {
+    /// A stream is running.
+    pub fn linked(&self) -> bool {
+        self.stream != 0
+    }
+
+    /// Tell the plugin how many samples of the stream the processing itself runs behind, and in
+    /// how many pieces a second it works.
+    pub fn set_delay(&self, block: &Block, samples: usize, pieces: u32) {
         block.app_delay.store(samples.min(RING / 2) as u32, Relaxed);
+        block.app_pieces.store(pieces, Relaxed);
     }
 
     /// Next piece of plain mic, exactly `into.len()` samples. False when it is not there yet.
@@ -343,7 +398,6 @@ impl AppEnd {
         if end.saturating_sub(self.at) > (RING / 2) as u64 {
             // Slept through: skip to now instead of answering what nobody waits for.
             self.at = end.saturating_sub(into.len() as u64);
-            block.voice.begin.store(self.at, Release);
         }
         if end < self.at + into.len() as u64 {
             return false;
@@ -353,10 +407,14 @@ impl AppEnd {
         true
     }
 
+    /// Where the piece of `n` samples just read belongs.
+    pub fn place(&self, n: usize) -> Place {
+        Place { stream: self.stream, at: self.at - n as u64 }
+    }
+
     /// The answer to the piece just read, the same length.
     pub fn write(&mut self, block: &Block, voice: &[f32]) {
-        block.voice.put(self.at - voice.len() as u64, voice);
-        block.voice.end.store(self.at, Release);
+        self.answer.write(block, self.place(voice.len()), voice);
     }
 
     /// The app closes on purpose: the plain mic takes over at once.
@@ -365,5 +423,28 @@ impl AppEnd {
         block.mode.store(if muted { mode::MUTED } else { mode::OFF }, Release);
         block.app_stream.store(0, Release);
         self.stream = 0;
+    }
+}
+
+/// Sends finished voice back.
+#[derive(Default)]
+pub struct Answer {
+    /// Where the next piece belongs if nothing was skipped.
+    next: Place,
+}
+
+impl Answer {
+    pub fn write(&mut self, block: &Block, place: Place, voice: &[f32]) {
+        if place.stream == 0 || block.stream.load(Acquire) != place.stream {
+            return; // The stream is over; the next one may already use the ring.
+        }
+        if place != self.next {
+            block.voice.begin.store(place.at, Release);
+        }
+        block.voice.put(place.at, voice);
+        let end = place.at + voice.len() as u64;
+        block.voice.end.store(end, Release);
+        block.app_stream.store(place.stream, Release);
+        self.next = Place { stream: place.stream, at: end };
     }
 }

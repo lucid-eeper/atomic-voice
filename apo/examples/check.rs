@@ -275,11 +275,28 @@ mod win {
         p.run(150);
         let mut second = Plugin::new(&factory);
         second.lock(RATE, N);
-        second.run(20);
-        assert!(second.out == tone(0, 20 * N));
+        for _ in 0..150 {
+            p.run(1);
+            second.run(1);
+        }
+        assert!(second.is(100, N, -1.0) && p.is(100, 0, 1.0));
+        second.unlock();
+        p.run(150);
+        assert!(p.is(100, N, -1.0));
+        ok("a newer stream takes the voice over, and hands it back when it ends");
+        drop(app);
+        let app = App::start("muted");
+        second.lock(RATE, N);
+        for _ in 0..150 {
+            p.run(1);
+            second.run(1);
+        }
+        assert!([&p, &second].iter().all(|p| p.out[p.at - 20 * N..].iter().all(|v| *v == 0.0)));
         second.unlock();
         drop(second);
-        ok("a second stream at the same time stays plain");
+        drop(app);
+        let app = App::start("on");
+        ok("a mute closes both");
 
         for _ in 0..200 {
             p.unlock();

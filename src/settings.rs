@@ -261,6 +261,8 @@ pub struct Settings {
     pub input_mode: InputMode,
     pub output_device: String,
     pub cable_exclusive: bool,
+    /// Cable-free: the voice goes back into the mic through the plugin on it.
+    pub mic_plugin: bool,
     pub monitor_device: String,
     /// Backup monitor devices, in order, used when the one above is missing.
     pub monitor_backups: Vec<String>,
@@ -455,6 +457,7 @@ impl Settings {
             input_mode: InputMode::LowLatency,
             output_device: String::new(),
             cable_exclusive: cfg!(windows),
+            mic_plugin: false,
             monitor_device: String::new(),
             monitor_backups: Vec::new(),
             asio_device: String::new(),

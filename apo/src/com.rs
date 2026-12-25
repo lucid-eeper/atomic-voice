@@ -28,8 +28,13 @@ const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71);
 
 /// The shared memory, kept for as long as the engine keeps this DLL: a mute must outlast streams.
 static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
-/// One stream at a time talks to the app. Others pass the mic on untouched.
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// The stream that talks to the app, 0 for none. The newest one wins, because Windows may start
+/// the next before it ends the last; the other passes the mic on untouched, or stays silent
+/// while the mic is muted.
+static OWNER: AtomicU32 = AtomicU32::new(0);
+static LAST_ID: AtomicU32 = AtomicU32::new(0);
+/// The link hit a bug: plain mic from here on, until Windows loads the plugin again.
+static BROKEN: AtomicBool = AtomicBool::new(false);
 
 fn shared() -> Option<Arc<Shared>> {
     let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -41,6 +46,7 @@ fn shared() -> Option<Arc<Shared>> {
 
 struct Linked {
     shared: Arc<Shared>,
+    id: u32,
     /// Only `None` while being dropped.
     end: Option<PluginEnd>,
 }
@@ -48,16 +54,40 @@ struct Linked {
 impl Linked {
     fn new(rate: u32, period: usize) -> Option<Linked> {
         let shared = shared()?;
-        if BUSY.swap(true, Ordering::AcqRel) {
-            return None;
-        }
-        let end = PluginEnd::new(shared.block(), rate, period);
-        if end.is_none() {
-            BUSY.store(false, Ordering::Release);
-            return None;
-        }
+        let end = PluginEnd::new(shared.block(), rate, period)?;
+        let id = LAST_ID.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+        OWNER.store(id, Ordering::Release);
         shared.wake();
-        Some(Linked { shared, end })
+        Some(Linked { shared, id, end: Some(end) })
+    }
+
+    /// One block. Never blocks, never allocates.
+    fn run(&mut self, sound: &mut [f32], channels: usize) {
+        let block = self.shared.block();
+        if !BROKEN.load(Ordering::Relaxed) {
+            let back = OWNER.compare_exchange(0, self.id, Ordering::AcqRel, Ordering::Relaxed).is_ok();
+            if back || OWNER.load(Ordering::Relaxed) == self.id {
+                let Some(end) = &mut self.end else { return };
+                let done = catch_unwind(AssertUnwindSafe(|| {
+                    if back {
+                        // The newer stream is over: this one speaks to the app again.
+                        end.restart(block);
+                    }
+                    end.process_frames(block, sound, channels);
+                }));
+                self.shared.wake();
+                if done.is_ok() {
+                    return;
+                }
+                // A bug, not a reason to take the PC's sound down.
+                BROKEN.store(true, Ordering::Relaxed);
+                sound.fill(0.0);
+                return;
+            }
+        }
+        if block.mode.load(Ordering::Relaxed) == crate::block::mode::MUTED {
+            sound.fill(0.0);
+        }
     }
 }
 
@@ -66,8 +96,8 @@ impl Drop for Linked {
         if let Some(end) = self.end.take() {
             end.end(self.shared.block());
         }
+        let _ = OWNER.compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Relaxed);
         self.shared.wake();
-        BUSY.store(false, Ordering::Release);
     }
 }
 
@@ -397,28 +427,16 @@ unsafe extern "system" fn process(
     } else if !std::ptr::eq(source, target) {
         std::ptr::copy(source, target, samples);
     }
-    let mut linked = false;
-    if let Some(Linked { shared, end: Some(end) }) = &mut s.linked {
-        let sound = std::slice::from_raw_parts_mut(target, samples);
-        let channels = s.channels;
-        linked = catch_unwind(AssertUnwindSafe(|| end.process_frames(shared.block(), sound, channels))).is_ok();
-        shared.wake();
-        if !linked {
-            // A bug, not a reason to take the PC's sound down: silence now, plain mic from here on.
-            sound.fill(0.0);
-            // Freed later by `unlock`; freeing here could block.
-            std::mem::forget(end_link(&mut s.linked));
-        }
-    }
+    let linked = if let Some(l) = &mut s.linked {
+        l.run(std::slice::from_raw_parts_mut(target, samples), s.channels);
+        true
+    } else {
+        false
+    };
     let o = output.as_mut();
     o.u32ValidFrameCount = frames as u32;
     // Silence stays marked as silence only when nothing could have been added to it.
     o.u32BufferFlags = if linked || flags == BUFFER_VALID { BUFFER_VALID } else { BUFFER_SILENT };
-}
-
-/// Take the link out after a panic. BUSY stays set, so no later stream trusts it again.
-fn end_link(slot: &mut Option<Linked>) -> Option<Linked> {
-    slot.take()
 }
 
 unsafe extern "system" fn same_frames(_this: *mut c_void, frames: u32) -> u32 {

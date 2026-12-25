@@ -290,3 +290,58 @@ fn stereo_is_untouched_without_the_app_and_carries_the_voice_with_it() {
     let jump = all.chunks(2).zip(all.chunks(2).skip(1)).map(|(a, b)| (a[1] - b[1]).abs()).fold(0.0, f32::max);
     assert!(jump < 0.03, "jump of {jump}");
 }
+
+/// Windows calls every 128 samples (low-latency mode), the app works on 480 at a time.
+#[test]
+fn small_calls_get_the_whole_piece_of_the_app_without_late_answers() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for period in [128usize, 160, 441, 256, 480, 960] {
+        let block = Block::boxed();
+        let mut app = AppEnd::default();
+        app.set_delay(&block, 0, 100);
+        let mut plugin = PluginEnd::new(&block, 48_000, period).unwrap();
+        let (mut out, mut x) = (vec![], [0f32; 480]);
+        for k in 0..3000 {
+            let mut b = tone(k * period, period);
+            plugin.process(&block, &mut b);
+            out.extend(b);
+            app.poll(&block, mode::ON);
+            while app.read(&block, &mut x) {
+                x.iter_mut().for_each(|v| *v = -*v);
+                app.write(&block, &x);
+            }
+        }
+        let wait = block.wait.load(Relaxed) as usize;
+        assert!(wait <= 480 + 2 * period, "period {period} waits {wait}");
+        assert!(block.late.load(Relaxed) as usize <= period, "period {period}: {} late", block.late.load(Relaxed));
+        let n = 100 * period;
+        let at = out.len() - n;
+        let want: Vec<f32> = tone(at - wait, n).iter().map(|v| -v).collect();
+        same(&out[at..], &want);
+    }
+}
+
+/// Answers may come from another thread, some pieces later than the reading.
+#[test]
+fn answers_that_trail_the_reading_land_where_they_belong() {
+    use atomic_voice_apo::link::Answer;
+    let mut r = Rig::new();
+    let mut answer = Answer::default();
+    let mut held = std::collections::VecDeque::new();
+    for _ in 0..400 {
+        r.call();
+        r.app.poll(&r.block, mode::ON);
+        let mut x = [0f32; N];
+        while r.app.read(&r.block, &mut x) {
+            held.push_back((r.app.place(N), x.map(|v| -v)));
+        }
+        while held.len() > 1 {
+            let (place, v) = held.pop_front().unwrap();
+            answer.write(&r.block, place, &v);
+        }
+    }
+    let wait = r.wait();
+    assert_eq!(wait, 2 * N);
+    let flipped: Vec<f32> = tone(300 * N - wait, 100 * N).iter().map(|v| -v).collect();
+    same(&r.out[300 * N..], &flipped);
+}

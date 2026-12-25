@@ -8,7 +8,7 @@
 //!   (IAudioClient3). Other apps can still use the mic.
 //! - `Exclusive`: the app owns the mic and the driver's smallest period is used.
 
-use crate::engine::{InputMode, SharedInput};
+use crate::engine::{InputMode, SharedInput, Stats};
 use crate::ns::SAMPLE_RATE;
 use anyhow::{anyhow, bail, Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +65,26 @@ pub(crate) fn spawn(
     st: SharedInput,
     stop: Arc<AtomicBool>,
 ) -> Result<(JoinHandle<()>, String)> {
+    let stats = match st.lock() {
+        Ok(g) => g.stats.clone(),
+        Err(p) => p.into_inner().stats.clone(),
+    };
+    capture(name, mode, Some(st), stats, stop)
+}
+
+/// Keep the mic running without using its sound, so the plugin on it works for the app also
+/// while no other program listens.
+pub(crate) fn hold_open(name: &str, stats: Arc<Stats>, stop: Arc<AtomicBool>) -> Result<(JoinHandle<()>, String)> {
+    capture(name, InputMode::Standard, None, stats, stop)
+}
+
+fn capture(
+    name: &str,
+    mode: InputMode,
+    st: Option<SharedInput>,
+    stats: Arc<Stats>,
+    stop: Arc<AtomicBool>,
+) -> Result<(JoinHandle<()>, String)> {
     let name = name.to_string();
     let (tx, rx) = crossbeam_channel::bounded::<Result<String>>(1);
     let h = thread::Builder::new()
@@ -72,10 +92,6 @@ pub(crate) fn spawn(
         .spawn(move || {
             let _ = initialize_mta();
             set_pro_audio_priority();
-            let stats = match st.lock() {
-                Ok(g) => g.stats.clone(),
-                Err(p) => p.into_inner().stats.clone(),
-            };
             let opened = open(&name, mode);
             let (client, capture, event, fmt, ch, desc) = match opened {
                 Ok(v) => v,
@@ -120,7 +136,7 @@ pub(crate) fn spawn(
                         break;
                     }
                     let data = &buf[..frames as usize * frame_bytes];
-                    if let Ok(mut st) = st.try_lock() {
+                    if let Some(mut st) = st.as_ref().and_then(|s| s.try_lock().ok()) {
                         st.process_block(frames as usize, ch, |f, c| {
                             let o = f * frame_bytes + c * fmt.bytes();
                             fmt.read(&data[o..o + fmt.bytes()])
@@ -335,7 +351,7 @@ fn exclusive_hint(name: &str, err: &wasapi::WasapiError) -> String {
 }
 
 /// Ask Windows to schedule this thread like a pro-audio thread (MMCSS).
-fn set_pro_audio_priority() {
+pub(crate) fn set_pro_audio_priority() {
     #[link(name = "avrt")]
     extern "system" {
         fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> isize;

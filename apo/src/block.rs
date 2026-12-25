@@ -57,6 +57,9 @@ pub struct Block {
     pub app_stream: AtomicU32,
     /// Delay of the app's processing in samples, so the plain mic can stand in at the same time.
     pub app_delay: AtomicU32,
+    /// How many pieces a second the app works in, so the plugin knows how long an answer takes at
+    /// least. Not in samples: the app writes it before it can know the rate. 0 means any size.
+    pub app_pieces: AtomicU32,
     /// Which channel of the mic holds the voice, from 1. 0 takes the average of all.
     pub channel: AtomicU32,
 

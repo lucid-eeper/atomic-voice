@@ -1300,6 +1300,7 @@ impl VoiceApp {
             cable_target_ms: 6.0,
             monitor_target_ms: 4.0,
             cable_exclusive: self.s.cable_exclusive,
+            mic_plugin: self.s.mic_plugin,
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
             #[cfg(feature = "ai-voice")]
