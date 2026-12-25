@@ -36,6 +36,7 @@ struct Piece {
     rate: u32,
     a: u64,
     b: u64,
+    gain: f32,
 }
 
 /// The sentences of a chapter that are read aloud.
@@ -211,6 +212,34 @@ fn edge(path: &Path, start: bool, room: f64) -> Result<f64> {
     })
 }
 
+/// How loud the speech in part of a file is, dB, and for how many seconds there is speech.
+fn speech(path: &Path, a: f64, b: f64) -> Result<(f32, f64)> {
+    let (db, _) = levels(path, a, b - a)?;
+    if db.is_empty() {
+        return Ok((-100.0, 0.0));
+    }
+    let limit = quiet(&db);
+    let loud: Vec<f32> = db.iter().copied().filter(|d| *d >= limit).map(|d| 10f32.powf(d / 10.0)).collect();
+    Ok((10.0 * (loud.iter().sum::<f32>() / loud.len().max(1) as f32).max(1e-10).log10(), loud.len() as f64 / 100.0))
+}
+
+/// Gain for each file (level in dB, seconds of speech) so that none stands out. A sentence may
+/// be 2 dB softer or louder than the rest because it is meant to be; only what is beyond that
+/// is evened out, and never by more than 8 dB.
+fn match_gains(files: &[(f32, f64)]) -> Vec<f32> {
+    const FREE: f32 = 2.0;
+    let mut v: Vec<(f32, f64)> = files.to_vec();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = v.iter().map(|x| x.1).sum::<f64>() / 2.0;
+    let mut sum = 0.0;
+    // The level that half of the speech is under: most of the chapter stays as it is.
+    let usual = v.iter().find(|x| { sum += x.1; sum >= half }).map_or(0.0, |x| x.0);
+    files.iter().map(|&(l, secs)| {
+        let off = usual - l;
+        if secs < 0.3 { 0.0 } else { off.signum() * (off.abs() - FREE).clamp(0.0, 8.0) }
+    }).collect()
+}
+
 /// Sentences put together, as one sound at 48 kHz.
 pub struct Joined {
     pieces: Vec<Piece>,
@@ -236,7 +265,23 @@ impl Joined {
                 tight.push(r.first);
             }
             if b > a {
-                pieces.push(Piece { path: r.path.clone(), rate, a: (a * rate as f64) as u64, b: (b * rate as f64) as u64 });
+                pieces.push(Piece { path: r.path.clone(), rate, a: (a * rate as f64) as u64, b: (b * rate as f64) as u64, gain: 1.0 });
+            }
+        }
+        // All pieces of one take get the same gain.
+        let mut files: Vec<(PathBuf, f64, f64)> = Vec::new();
+        for p in &pieces {
+            let l = speech(&p.path, p.a as f64 / p.rate as f64, p.b as f64 / p.rate as f64)?;
+            let e = l.1 * 10f64.powf(l.0 as f64 / 10.0);
+            match files.iter_mut().find(|f| f.0 == p.path) {
+                Some(f) => (f.1, f.2) = (f.1 + e, f.2 + l.1),
+                None => files.push((p.path.clone(), e, l.1)),
+            }
+        }
+        let gains = match_gains(&files.iter().map(|f| ((10.0 * (f.1 / f.2.max(1e-6)).max(1e-10).log10()) as f32, f.2)).collect::<Vec<_>>());
+        for p in &mut pieces {
+            if let Some(i) = files.iter().position(|f| f.0 == p.path) {
+                p.gain = 10f32.powf(gains[i] / 20.0);
             }
         }
         if pieces.is_empty() {
@@ -277,7 +322,7 @@ impl Sound for Joined {
                     .map(|(i, f)| {
                         let at = pos + i as u64;
                         let g = ((at - p.a + 1).min(p.b - at) as f32 / fade as f32).min(1.0);
-                        f.iter().sum::<f32>() / ch as f32 * g
+                        f.iter().sum::<f32>() / ch as f32 * g * p.gain
                     })
                     .collect();
                 pos += mono.len() as u64;
@@ -555,6 +600,26 @@ mod tests {
         let own = Length { done: 600.0, words: 1000, words_left: 500 };
         assert_eq!(own.left(), 300.0);
         assert_eq!([about(40.0), about(725.0), about(3600.0), about(3900.0)], ["40 s", "12 min", "1 h", "1 h 5 min"]);
+    }
+
+    #[test]
+    fn a_take_from_another_day_does_not_stand_out() {
+        // Most of the chapter at -20; a retake at -29, a softly read one at -21.5, a loud one, a cough.
+        let g = match_gains(&[(-20.0, 300.0), (-29.0, 4.0), (-21.5, 5.0), (-8.0, 3.0), (-50.0, 0.1)]);
+        assert_eq!(g, [0.0, 7.0, 0.0, -8.0, 0.0]);
+
+        let d = dir("level");
+        let (a, b) = (d.join("a.wav"), d.join("b.wav"));
+        wav(&a, 12.0, &[(0.8, 10.0, 300.0)], 48_000);
+        wav(&b, 5.0, &[(1.0, 3.0, 900.0)], 48_000);
+        // The second one 12 dB softer, its hiss too.
+        let soft: Vec<f32> = crate::file::read_mono_48k(&b).unwrap().iter().map(|v| v * 0.25).collect();
+        crate::file::write_mono_48k(&b, &soft).unwrap();
+        let run = |p: &Path, first| Run { path: p.into(), first, start: None, end: None, para_end: false };
+        let j = Joined::new(&[run(&a, 0), run(&b, 1)]).unwrap();
+        let db: Vec<f32> = j.pieces.iter().map(|p| 20.0 * p.gain.log10()).collect();
+        assert!(db[0].abs() < 0.1 && (db[1] - 8.0).abs() < 0.1, "{db:?}");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
