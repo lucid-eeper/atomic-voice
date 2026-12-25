@@ -341,7 +341,7 @@ pub fn export_acx(sound: &dyn Sound, out: &Path, progress: &dyn Fn(f32) -> bool)
 }
 
 /// Deletes the unfinished file however the export ends (after the final rename it is gone).
-struct Cleanup<'a>(&'a Path);
+pub(crate) struct Cleanup<'a>(pub(crate) &'a Path);
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.0);

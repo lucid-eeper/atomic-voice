@@ -720,6 +720,8 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
     let total = tl.len();
     let ch = src.channels.max(1) as usize;
     let tmp = out.with_extension(format!("{}.part", fmt.ext()));
+    // A full disk must not stay full because of half a file.
+    let _clean_up = crate::mp3::Cleanup(&tmp);
     let block = 65536usize;
     let mut buf = Vec::new();
     match fmt {
@@ -737,8 +739,6 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
                 }
                 pos += block as u64;
                 if !progress(pos as f32 / total.max(1) as f32) {
-                    drop(w);
-                    let _ = std::fs::remove_file(&tmp);
                     bail!("cancelled");
                 }
             }
@@ -897,6 +897,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_failed_export_leaves_nothing_behind() {
+        let d = tmpdir("failed");
+        let f = d.join("a.wav");
+        tone_wav(&f, 48_000, 0.5);
+        let src = open_in(&f, &d, &|_| true).unwrap();
+        // A folder has the name: the finished file cannot take it.
+        let out = d.join("out.x");
+        std::fs::create_dir_all(out.join("full")).unwrap();
+        for (fmt, go) in [(ExportFormat::Wav, true), (ExportFormat::Wav, false), (ExportFormat::Flac, true), (ExportFormat::Flac, false)] {
+            assert!(export_now(&src, &Timeline::whole(src.frames), &out, fmt, &|_| go).is_err());
+        }
+        assert!(crate::record::master_acx(&f, &out).is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -831,8 +831,11 @@ impl LevelPass {
 /// so check it in the result. Streams the file, so length does not matter.
 pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
     let lev = Leveler::plan(-3.5, &mut |sink| read_blocks(input, sink))?;
-    let mut w = hound::WavWriter::create(output, RecFormat::Int24.spec())
-        .with_context(|| format!("creating {}", output.display()))?;
+    // Only a finished file gets the name; an earlier one stays until then.
+    let tmp = output.with_extension("wav.part");
+    let _clean_up = crate::mp3::Cleanup(&tmp);
+    let mut w = hound::WavWriter::create(&tmp, RecFormat::Int24.spec())
+        .with_context(|| format!("creating {}", tmp.display()))?;
     let mut m = LoudnessMeter::new();
     let mut lim = lev.start();
     let mut out = Vec::new();
@@ -850,6 +853,7 @@ pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
     lim.finish(&mut out);
     save(&mut out)?;
     w.finalize()?;
+    fs::rename(&tmp, output).with_context(|| format!("saving {}", output.display()))?;
     Ok(m.finish())
 }
 
