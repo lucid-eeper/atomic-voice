@@ -107,8 +107,10 @@ fn cut(path: &Path, t: f64, start: bool, room: f64) -> Result<(f64, bool)> {
     }
     let limit = quiet(&db);
     let at = |s: f64| (((s - from) * 100.0).round().max(0.0) as usize).min(db.len());
-    let (a, b) = (at(t - 1.0), at(t + 0.9));
-    // Longest quiet stretch that touches the window.
+    // Marks are late more often than early: recognition takes its time.
+    let (a, b) = (at(t - 1.5), at(t + 0.9));
+    // A long quiet stretch near the mark. The nearer one wins over one that is a little longer.
+    let worth = |lo: usize, hi: usize| (hi - lo).min(100) as f32 - 0.5 * (hi as f32 - (t + 0.1 - from) as f32 * 100.0).abs();
     let (mut best, mut i) = ((0usize, 0usize), a);
     while i < b {
         if db[i] >= limit {
@@ -117,7 +119,7 @@ fn cut(path: &Path, t: f64, start: bool, room: f64) -> Result<(f64, bool)> {
         }
         let lo = (0..i).rev().find(|&k| db[k] >= limit).map_or(0, |k| k + 1);
         let hi = (i..db.len()).find(|&k| db[k] >= limit).unwrap_or(db.len());
-        if hi - lo > best.1 - best.0 {
+        if hi - lo >= 8 && (best == (0, 0) || worth(lo, hi) > worth(best.0, best.1)) {
             best = (lo, hi);
         }
         i = hi + 1;
@@ -405,6 +407,33 @@ mod tests {
         wav(&a, 12.0, &[(0.5, 11.5, 300.0)], 48_000);
         assert_eq!(Joined::new(&[run(&a, 4, Some(6.0), None)]).unwrap().tight, [4]);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Marks that are off by some tenths of a second, on speech: how many cuts are in the right
+    /// pause? `AV_WAV=<take> AV_SCRIPT=<text> cargo test --release --lib right_pause -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cuts_land_in_the_right_pause() {
+        let text = std::fs::read_to_string(std::env::var("AV_SCRIPT").unwrap()).unwrap();
+        let doc = ReaderDoc::from_text("t", text);
+        let wav = PathBuf::from(std::env::var("AV_WAV").unwrap());
+        let files = crate::models::files(crate::models::pack("zipformer-en").unwrap()).expect("model installed");
+        let r = crate::proof::check(&wav, &doc, None, &files, &|_| true).unwrap();
+        println!("{} sentences", r.sentences.len());
+        for off in [-0.8, -0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8] {
+            let (mut good, mut n, mut bad) = (0, 0, Vec::new());
+            for w in r.sentences.windows(2) {
+                // The recognizer hears a word up to 0.2 s after it starts. A pause before it is at
+                // most about a second here.
+                let next = w[1].1;
+                for start in [true, false] {
+                    let (c, tight) = cut(&wav, next + off, start, LEAD).unwrap();
+                    n += 1;
+                    if c > next - 1.2 && c < next { good += 1 } else { bad.push((w[1].0, start, c, tight)) }
+                }
+            }
+            println!("{off:+.1} s: {good} of {n} {bad:.2?}");
+        }
     }
 
     #[test]
