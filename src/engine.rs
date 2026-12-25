@@ -1744,7 +1744,6 @@ pub(crate) struct DriftResampler {
     /// What the output fades from while `fade_in` runs: the old audio carried on past a
     /// skip, or the held last sample after a gap.
     fade_from: [f32; FADE],
-    last_out: f32,
     /// Extra safety margin (samples) learned from underruns: when processing is
     /// jittery (e.g. GPU noise removal while a game or call uses the GPU), the
     /// queue grows a little instead of running dry over and over.
@@ -1755,6 +1754,98 @@ pub(crate) struct DriftResampler {
     spare: usize,
     relax_after: u64,
     ears: bool,
+    patch: GapPatch,
+}
+
+/// Stands in for sound that is late: carries the last moment of the voice on, one swing of the
+/// voice after another, and lets it fade. A few milliseconds of that pass unheard, where the
+/// same time of silence is a click or a hole in a word.
+struct GapPatch {
+    /// The last output, as a ring.
+    past: [f32; GAP_PAST],
+    at: usize,
+    /// The piece that is repeated, and how much of `piece` it is.
+    piece: [f32; GAP_LONGEST],
+    lag: usize,
+    /// Samples made since the gap began; 0 = no gap.
+    made: usize,
+    /// Step between the last real sample and the piece, taken away over the first moments.
+    step: f32,
+}
+
+const GAP_PAST: usize = 2048;
+/// Shortest and longest swing of a voice that is looked for: 400 and 66 Hz.
+const GAP_SHORTEST: usize = 120;
+const GAP_LONGEST: usize = 720;
+/// Stretch of sound that is compared (10 ms).
+const GAP_WINDOW: usize = 480;
+/// Full level for this long, then fading until the end.
+const GAP_HOLD: usize = 480; // 10 ms
+const GAP_END: usize = 2400; // 50 ms
+
+impl GapPatch {
+    fn new() -> Self {
+        GapPatch { past: [0.0; GAP_PAST], at: 0, piece: [0.0; GAP_LONGEST], lag: 0, made: 0, step: 0.0 }
+    }
+
+    #[inline]
+    fn heard(&mut self, v: f32) {
+        self.past[self.at] = v;
+        self.at = (self.at + 1) % GAP_PAST;
+    }
+
+    /// Finds the swing the voice is in and keeps the last one.
+    fn begin(&mut self) {
+        const N: usize = GAP_WINDOW + GAP_LONGEST + 1;
+        let mut x = [0.0f32; N];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.past[(self.at + GAP_PAST - N + i) % GAP_PAST];
+        }
+        let now = &x[N - GAP_WINDOW..];
+        let likeness = |lag: usize, every: usize| {
+            let then = &x[N - GAP_WINDOW - lag..N - lag];
+            let (mut ab, mut bb) = (0.0f32, 1e-9f32);
+            for (a, b) in now.iter().zip(then).step_by(every) {
+                ab += a * b;
+                bb += b * b;
+            }
+            ab / bb.sqrt()
+        };
+        // Every third length on a third of the samples first, then the ones around the best.
+        let best = |range: &mut dyn Iterator<Item = usize>, every: usize| {
+            range.map(|l| (likeness(l, every), l)).fold((f32::MIN, GAP_LONGEST), |m, c| if c.0 > m.0 { c } else { m })
+        };
+        let rough = best(&mut (GAP_SHORTEST..=GAP_LONGEST).step_by(3), 3).1;
+        let (ab, mut lag) = best(&mut (rough.saturating_sub(3).max(GAP_SHORTEST)..=(rough + 3).min(GAP_LONGEST)), 1);
+        let own = now.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if ab < own * 0.4 {
+            // Not a sung or spoken tone: a long piece, so its repeating is not heard as one.
+            lag = GAP_LONGEST;
+        }
+        self.lag = lag;
+        self.piece[..lag].copy_from_slice(&x[N - lag..]);
+        // Its end runs into what came before its start, so it repeats without a seam.
+        let m = lag / 4;
+        for i in 0..m {
+            let a = (i + 1) as f32 / m as f32;
+            let v = &mut self.piece[lag - m + i];
+            *v += (x[N - lag - m + i] - *v) * a;
+        }
+        self.step = x[N - 1] - x[N - 1 - lag];
+        self.made = 0;
+    }
+
+    #[inline]
+    fn next(&mut self) -> f32 {
+        if self.lag == 0 || self.made >= GAP_END {
+            return 0.0;
+        }
+        let level = 1.0 - self.made.saturating_sub(GAP_HOLD) as f32 / (GAP_END - GAP_HOLD) as f32;
+        let v = (self.piece[self.made % self.lag] + self.step) * level;
+        self.step *= 0.95;
+        self.made += 1;
+        v
+    }
 }
 
 /// Margin added after each underrun, the most it can grow to, and how long the output must
@@ -1822,12 +1913,12 @@ impl DriftResampler {
             primed: false,
             fade_in: 0,
             fade_from: [0.0; FADE],
-            last_out: 0.0,
             extra: 0,
             clean_samples: 0,
             spare: usize::MAX,
             relax_after: MARGIN_RELAX_AFTER,
             ears: false,
+            patch: GapPatch::new(),
         }
     }
 
@@ -1887,6 +1978,8 @@ impl DriftResampler {
         self.err_int = 0.0;
         self.phase = 0.0;
         self.fade_in = 0;
+        // What comes next has nothing to do with the sound before it.
+        self.patch.lag = 0;
     }
 
     pub(crate) fn read_block<F: FnMut(usize, f32)>(
@@ -1939,12 +2032,11 @@ impl DriftResampler {
                 self.fill_ema = rx.slots() as f64;
                 self.err_int = 0.0;
                 self.primed = true;
-                self.fade_from = [self.last_out; FADE];
+                self.fade_from = std::array::from_fn(|_| self.patch.next());
                 self.fade_in = FADE as u32;
             } else {
                 for f in 0..frames {
-                    self.last_out *= 0.96;
-                    emit(f, self.last_out);
+                    emit(f, self.patch.next());
                 }
                 return (dropped, false, 0.0, 0.0);
             }
@@ -1960,6 +2052,10 @@ impl DriftResampler {
         let mut underrun = false;
 
         for f in 0..frames {
+            if underrun {
+                emit(f, self.patch.next());
+                continue;
+            }
             let mut v = self.interpolate();
             if self.fade_in > 0 {
                 let i = FADE - self.fade_in as usize;
@@ -1967,11 +2063,14 @@ impl DriftResampler {
                 v = self.fade_from[i] * (1.0 - alpha) + v * alpha;
                 self.fade_in -= 1;
             }
-            self.last_out = v;
+            self.patch.heard(v);
             peak = peak.max(v.abs());
             sum_sq += v * v;
             emit(f, v);
-            underrun |= !self.advance(rx, ratio);
+            if !self.advance(rx, ratio) {
+                underrun = true;
+                self.patch.begin();
+            }
         }
 
         if underrun {
@@ -2023,6 +2122,98 @@ mod tests {
             n += 1;
         }
         (dropouts, sum / n as f64, r.extra as f64 / 48.0)
+    }
+
+    /// Plays `x` with the mic late by `late` samples every 0.7 s. Returns the sound and where
+    /// each gap began.
+    fn late_mic(x: &[f32], late: usize) -> (Vec<f32>, Vec<usize>) {
+        const OUT: usize = 144;
+        let mut r = DriftResampler::new();
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        let (mut out, mut gaps, mut sent) = (Vec::new(), Vec::new(), 0);
+        for block in 0..x.len() / OUT {
+            let now = block * OUT;
+            // The cushion would grow until nothing is late any more.
+            r.extra = 0;
+            if now < 33_600 || now % 33_600 > late {
+                while sent + FRAME <= now {
+                    x[sent..sent + FRAME].iter().for_each(|v| drop(tx.push(*v)));
+                    sent += FRAME;
+                }
+            }
+            let (_, under, ..) = r.read_block(&mut rx, OUT, 0, |_, v| out.push(v));
+            if under {
+                gaps.push(now);
+            }
+        }
+        (out, gaps)
+    }
+
+    #[test]
+    fn late_sound_is_filled_with_the_voice_before_it() {
+        // A voice-like tone of 110 Hz with overtones.
+        let x: Vec<f32> = (0..48_000 * 6)
+            .map(|i| (1..12).map(|k| (i as f32 * 110.0 * k as f32 / 48_000.0 * std::f32::consts::TAU).cos() * 0.15 / k as f32).sum())
+            .collect();
+        let steepest = |y: &[f32]| y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let rms = |y: &[f32]| (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32).sqrt();
+        let (y, gaps) = late_mic(&x, 720);
+        assert!(gaps.len() >= 6, "{gaps:?}");
+        for &g in &gaps {
+            // No hole, and no step a click would come from.
+            let quietest = y[g - 480..g + 2400].chunks(440).map(rms).fold(9.0, f32::min);
+            assert!(quietest > rms(&x) * 0.6, "{quietest}");
+            assert!(steepest(&y[g - 480..g + 2400]) < steepest(&x) * 1.6);
+        }
+        // Sound that stays away fades out.
+        let mut r = DriftResampler::new();
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        x[..4800].iter().for_each(|v| drop(tx.push(*v)));
+        let mut y = Vec::new();
+        for _ in 0..100 {
+            r.read_block(&mut rx, 144, 0, |_, v| y.push(v));
+        }
+        assert!(y[12_000..].iter().all(|v| *v == 0.0) && rms(&y[..4000]) > 0.05);
+    }
+
+    /// `AV_WAV=<48 kHz mono speech>`: how deep the holes are when the mic is late, and how long
+    /// finding the voice takes.
+    #[test]
+    #[ignore]
+    fn late_mic_on_speech() {
+        let mut w = hound::WavReader::open(std::env::var("AV_WAV").unwrap()).unwrap();
+        let x: Vec<f32> = w.samples::<i16>().map(|v| v.unwrap() as f32 / 32768.0).collect();
+        let db = |y: &[f32]| 10.0 * (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32 + 1e-12).log10();
+        for late in [480, 720, 960, 1440] {
+            let (mut holes, mut steps) = (Vec::new(), Vec::new());
+            // One gap at a time: right after one the queue is fuller, and the next is short.
+            for from in (0..x.len() - 57_600).step_by(4_001) {
+                let (y, gaps) = late_mic(&x[from..from + 57_600], late);
+                let Some(&g) = gaps.first() else { continue };
+                let around = db(&y[g - 960..g]).min(db(&y[g + 1900..g + 2860]));
+                if around < -45.0 {
+                    continue; // a pause
+                }
+                let quiet = y[g - 100..g + 1900].chunks(240).map(db).fold(0.0, f32::min);
+                let usual = y[g - 960..g].chunks(240).map(db).fold(0.0, f32::min).min(y[g + 1900..g + 2860].chunks(240).map(db).fold(0.0, f32::min));
+                holes.push(usual - quiet);
+                let jump = |y: &[f32]| y.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(1e-6, f32::max);
+                steps.push(20.0 * (jump(&y[g - 100..g + 1900]) / jump(&y[g - 960..g]).max(jump(&y[g + 1900..g + 2860]))).log10());
+            }
+            for v in [&mut holes, &mut steps] {
+                v.sort_by(f32::total_cmp);
+            }
+            let mid = |v: &[f32]| (v[v.len() / 2], v[v.len() * 9 / 10]);
+            println!("late {} ms, {} gaps in speech: quietest 5 ms softer than around by (middle, worst tenth) {:.1?} dB, click {:.1?} dB", late / 48, holes.len(), mid(&holes), mid(&steps));
+        }
+        let mut p = GapPatch::new();
+        x[20_000..24_000].iter().for_each(|v| p.heard(*v));
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            p.begin();
+            std::hint::black_box(p.next());
+        }
+        println!("finding the voice takes {:.1} us", t.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// The cushion stays while hiccups still use it, and goes when they stop. (Seconds stand
