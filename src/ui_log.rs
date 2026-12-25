@@ -298,13 +298,13 @@ impl VoiceApp {
             match &self.state {
                 EngineState::Starting { .. } => {
                     let s = &self.s;
-                    let mic = if s.input_mode == InputMode::Asio { format!("ASIO driver {}", s.asio_device) } else { format!("{} (channel {})", s.input_device, s.input_channel) };
+                    let mic = if self.cable_free() { "with the plugin".into() } else if s.input_mode == InputMode::Asio { format!("ASIO driver {}", s.asio_device) } else { format!("{} (channel {})", s.input_device, s.input_channel) };
                     applog::event(
                         "audio",
                         format!(
                             "Starting audio: {:?} input, mic {mic}, virtual mic {}, monitor {}, noise removal {}",
                             s.input_mode,
-                            s.output_device,
+                            if self.cable_free() { "none, cable-free" } else { &s.output_device },
                             if s.monitor_on { self.active_monitor() } else { "off".into() },
                             NsMode::from_u32(s.ns_mode).label()
                         ),

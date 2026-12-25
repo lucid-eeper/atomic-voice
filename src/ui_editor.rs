@@ -1211,6 +1211,10 @@ impl VoiceApp {
         if cfg!(windows) {
             items.insert(0, (InputMode::Asio, "ASIO"));
         }
+        if self.cable_free() {
+            note(ui, "Cable-free: the sound comes through the plugin on this mic, and goes back the same way.", pal.dim());
+            return;
+        }
         if let Some(m) = modes(ui, pal, self.ch.side, "conn", None, self.s.input_mode, &items, true) {
             self.s.input_mode = m;
             self.input_notice = None;
@@ -1267,7 +1271,7 @@ impl VoiceApp {
 
     fn output_controls(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let shown = |d: &str, none: &str| if d.is_empty() { none.to_string() } else { d.to_string() };
-        let (send, hear) = (shown(&self.s.output_device, "Choose your virtual mic"), shown(&self.s.monitor_device, "None"));
+        let (send, hear) = (if self.cable_free() { "Your mic itself".into() } else { shown(&self.s.output_device, "Choose your virtual mic") }, shown(&self.s.monitor_device, "None"));
         self.picker(ui, pal, Menu::SendTo, "SEND TO", &send);
         self.picker(ui, pal, Menu::HearOn, "HEAR MYSELF ON", &hear);
         let mut rk = Rack { two: false, half: None };
@@ -1289,7 +1293,7 @@ impl VoiceApp {
         ui.spacing_mut().item_spacing.y = 4.0;
         self.monitor_backups_ui(ui, pal, &outputs);
         if let EngineState::Running { info, .. } = &self.state {
-            let how = if info.cable_config.starts_with("exclusive") { "exclusive" } else { "shared" };
+            let how = if self.cable_free() { "no cable" } else if info.cable_config.starts_with("exclusive") { "exclusive" } else { "shared" };
             note(ui, &format!("{} to {} ({how})", info.input_name, info.cable_name), pal.dim());
         }
     }

@@ -590,11 +590,15 @@ impl VoiceApp {
                 let out_ms = ms(stats.cable_cb_frames.load(Ordering::Relaxed));
                 let fill_ms = ms(stats.cable_fill.load(Ordering::Relaxed));
                 let gaps = stats.cable_underruns.load(Ordering::Relaxed);
-                let total = in_ms + ns_ms + fill_ms + out_ms;
-                let tip = format!(
+                let voice_ms = ms(stats.voice_delay.load(Ordering::Relaxed));
+                let total = if self.cable_free() { fill_ms + voice_ms } else { in_ms + ns_ms + fill_ms + out_ms };
+                let tip = if self.cable_free() { format!(
+                    "Mic on input channel {}, no virtual cable. Delay added to your mic {total:.0} ms:\n  passing to Atomic Voice and back {fill_ms:.1} ms + noise removal {voice_ms:.0} ms\nLate moments, covered with the plain mic, since audio started: {gaps}",
+                    self.s.input_channel
+                ) } else { format!(
                     "Mic on input channel {}. Total delay {total:.0} ms:\n  mic {in_ms:.1} ms + noise removal {ns_ms:.0} ms + buffer {fill_ms:.1} ms + virtual mic {out_ms:.1} ms\nDropouts (short gaps in the virtual mic) since audio started: {gaps}\nTip: Fast noise removal and an ASIO driver give the lowest delay.",
                     self.s.input_channel
-                );
+                ) };
                 if gaps > 0 {
                     let s = if gaps == 1 { "" } else { "s" };
                     return line(live_head, &format!("{total:.0} ms delay, {gaps} dropout{s}"), pal.amber, false, &tip);
@@ -606,8 +610,8 @@ impl VoiceApp {
             EngineState::Starting { .. } => line("STARTING", "Opening your devices", pal.dim(), false, ""),
             EngineState::Failed(e) => line("AUDIO DID NOT START", "Click here to try again", pal.accent, true, e),
             EngineState::Stopped if self.mic_name().is_empty() => line("PICK A MICROPHONE", "Click the mic name on the left", pal.amber, false, ""),
-            EngineState::Stopped if self.s.output_device.is_empty() => line("PICK A VIRTUAL MIC", "It is in Output on the Chain page", pal.amber, false, ""),
-            EngineState::Stopped => line("AUDIO IS OFF", "Your apps hear silence", pal.dim(), false, ""),
+            EngineState::Stopped if self.s.output_device.is_empty() && !self.cable_free() => line("PICK A VIRTUAL MIC", "It is in Output on the Chain page", pal.amber, false, ""),
+            EngineState::Stopped => line("AUDIO IS OFF", if self.cable_free() && !self.s.muted { "Your apps hear your plain mic" } else { "Your apps hear silence" }, pal.dim(), false, ""),
         }
     }
 
@@ -889,14 +893,16 @@ impl VoiceApp {
     }
 
     fn mic_menu_ui(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
-        let asio = self.s.input_mode == InputMode::Asio;
-        let (list, cur) = if asio { (self.asio_drivers.clone(), self.s.asio_device.clone()) } else { (self.inputs.clone(), self.s.input_device.clone()) };
+        let asio = self.s.input_mode == InputMode::Asio && !self.cable_free();
+        let (list, cur) = if self.cable_free() { (self.inputs.clone(), self.mic_name()) } else if asio { (self.asio_drivers.clone(), self.s.asio_device.clone()) } else { (self.inputs.clone(), self.s.input_device.clone()) };
         let mut done = false;
         for d in &list {
             if menu_row(ui, pal, d, "", *d == cur) {
                 if asio {
                     self.s.asio_device = d.clone();
                 } else {
+                    // The plugin sits on one mic; any other needs the virtual cable.
+                    self.s.mic_plugin &= *d == cur;
                     self.s.input_device = d.clone();
                 }
                 done = true;
@@ -908,7 +914,7 @@ impl VoiceApp {
         menu_rule(ui, pal);
         // The recording pages have no button for it in the bottom bar.
         let on = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
-        if on && self.rec_now().is_none() && menu_row(ui, pal, "Stop audio", "Your apps hear silence until you go live again.", false) {
+        if on && self.rec_now().is_none() && menu_row(ui, pal, "Stop audio", if self.cable_free() && !self.s.muted { "Your apps hear your plain mic until you go live again." } else { "Your apps hear silence until you go live again." }, false) {
             self.stop();
             done = true;
         }
@@ -928,13 +934,29 @@ impl VoiceApp {
 
     fn output_menu_ui(&mut self, ui: &mut egui::Ui, pal: Palette, hear: bool) -> bool {
         let mut done = false;
-        let cur = if hear { self.s.monitor_device.clone() } else { self.s.output_device.clone() };
+        let cur = if hear {
+            self.s.monitor_device.clone()
+        } else if self.cable_free() {
+            String::new()
+        } else {
+            self.s.output_device.clone()
+        };
+        if let (false, Some(mic)) = (hear, self.plugin_mic.clone()) {
+            let what = format!("No cable: apps keep using \"{mic}\" and hear your finished voice.");
+            if menu_row(ui, pal, "Your mic itself", &what, self.cable_free()) {
+                self.s.mic_plugin = true;
+                self.s.input_device = mic;
+                done = true;
+            }
+            menu_rule(ui, pal);
+        }
         for d in self.outputs.clone() {
             if menu_row(ui, pal, &d, "", d == cur) {
                 if hear {
                     self.s.monitor_device = d;
                 } else {
                     self.s.output_device = d;
+                    self.s.mic_plugin = false;
                 }
                 done = true;
             }

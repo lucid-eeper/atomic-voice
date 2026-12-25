@@ -303,6 +303,16 @@ pub(crate) fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<w
         .ok_or_else(|| anyhow!("can't find the mic \"{name}\" in Windows' device list"))
 }
 
+/// Friendly name of the active mic whose Windows id ends with `id`.
+pub(crate) fn name_of_mic(id: &str) -> Option<String> {
+    let col = DeviceEnumerator::new().ok()?.get_device_collection(Direction::Capture).ok()?;
+    let n = col.get_nbr_devices().ok()?;
+    (0..n)
+        .filter_map(|i| col.get_device_at_index(i).ok())
+        .find(|d| d.get_id().is_ok_and(|have| have.to_ascii_lowercase().ends_with(&id.to_ascii_lowercase())))
+        .and_then(|d| d.get_friendlyname().ok())
+}
+
 /// Find an active device of either direction by friendly name.
 pub(crate) fn find_device(en: &DeviceEnumerator, dir: Direction, name: &str) -> Option<wasapi::Device> {
     let col = en.get_device_collection(dir).ok()?;

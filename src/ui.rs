@@ -252,6 +252,10 @@ pub struct VoiceApp {
     state: EngineState,
     inputs: Vec<String>,
     outputs: Vec<String>,
+    /// The mic our plugin is set up on (cable-free mode); `None` without the plugin.
+    plugin_mic: Option<String>,
+    /// The mute the plugin was last told while the audio is off.
+    mute_told: Option<bool>,
     asio_drivers: Vec<String>,
     applied_theme: Option<(Theme, bool)>,
     page: AppPage,
@@ -586,6 +590,8 @@ impl VoiceApp {
             state: EngineState::Stopped,
             inputs: vec![],
             outputs: vec![],
+            plugin_mic: None,
+            mute_told: None,
             asio_drivers: vec![],
             applied_theme: None,
             // `--workspaces` opens on the Workspaces page (used to check its layout).
@@ -1152,6 +1158,7 @@ impl VoiceApp {
     ) {
         self.inputs = inputs;
         self.outputs = outputs;
+        self.plugin_mic = crate::mic_link::plugin_mic(self.plugin_mic.take().or_else(|| Some(self.s.input_device.clone())));
         self.asio_drivers = asio_drivers;
         // Windows renames a device that comes back on another USB port ("2- Yeti ..."):
         // follow the new name instead of treating the mic as missing.
@@ -1234,11 +1241,18 @@ impl VoiceApp {
     }
 
     fn devices_ready(&self) -> bool {
-        !self.mic_name().is_empty() && !self.s.output_device.is_empty()
+        !self.mic_name().is_empty() && (self.cable_free() || !self.s.output_device.is_empty())
+    }
+
+    /// The voice goes back into the mic itself, and no virtual cable is used.
+    fn cable_free(&self) -> bool {
+        self.s.mic_plugin && self.plugin_mic.is_some()
     }
 
     fn mic_name(&self) -> String {
-        if self.s.input_mode == InputMode::Asio {
+        if let (true, Some(mic)) = (self.s.mic_plugin, &self.plugin_mic) {
+            mic.clone()
+        } else if self.s.input_mode == InputMode::Asio {
             self.s.asio_device.clone()
         } else {
             self.s.input_device.clone()
@@ -1249,7 +1263,7 @@ impl VoiceApp {
         (
             self.mic_name(),
             self.s.asio_buffer,
-            self.s.output_device.clone(),
+            if self.cable_free() { String::new() } else { self.s.output_device.clone() },
             self.active_monitor(),
             self.s.input_mode,
         )
@@ -1300,7 +1314,7 @@ impl VoiceApp {
             cable_target_ms: 6.0,
             monitor_target_ms: 4.0,
             cable_exclusive: self.s.cable_exclusive,
-            mic_plugin: self.s.mic_plugin,
+            mic_plugin: self.cable_free(),
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
             #[cfg(feature = "ai-voice")]
@@ -1437,7 +1451,7 @@ impl VoiceApp {
                 };
                 // EXCLUSIVE refused: keep the mic working on LOW LATENCY and say why.
                 if let EngineState::Failed(e) = &self.state {
-                    if self.s.input_mode == InputMode::Exclusive {
+                    if self.s.input_mode == InputMode::Exclusive && !self.cable_free() {
                         // The log never holds device names, so say only which kind of refusal.
                         // Windows error codes can arrive as raw numbers: 0x8889000E (-2004287474)
                         // = exclusive use not allowed, 0x8889000A (-2004287478) = device in use.
@@ -1490,7 +1504,7 @@ impl VoiceApp {
         // The engine reopens a lost mic by itself (WASAPI modes) and only reports an error
         // here when that did not work for 20 s or the virtual mic output died. ASIO mics are
         // still watched here.
-        let asio = self.s.input_mode == InputMode::Asio;
+        let asio = self.s.input_mode == InputMode::Asio && !self.cable_free();
         let disconnect_msg = if let EngineState::Running { stats, .. } = &self.state {
             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
             let cbs = stats.input_callbacks.load(Ordering::Relaxed);
@@ -1569,9 +1583,9 @@ impl VoiceApp {
             let input_ok = if asio {
                 self.asio_drivers.contains(&self.s.asio_device)
             } else {
-                devices::find_in_list(&self.inputs, &self.s.input_device).is_some()
+                devices::find_in_list(&self.inputs, &self.mic_name()).is_some()
             };
-            let output_ok = devices::find_in_list(&self.outputs, &self.s.output_device).is_some();
+            let output_ok = self.cable_free() || devices::find_in_list(&self.outputs, &self.s.output_device).is_some();
             if input_ok && output_ok {
                 self.last_reconnect_try = std::time::Instant::now();
                 self.reconnect_tries += 1;
@@ -2347,6 +2361,16 @@ impl VoiceApp {
     /// Before this existed, a mic lost while the app sat in the tray was only reconnected once
     /// the window was opened again, and `--quit` from the tray was ignored.
     fn background_tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The engine tells the plugin while it runs. Without it, opening the mic again must
+        // still work, or it would stay closed for every app.
+        let off = matches!(self.state, EngineState::Stopped | EngineState::Failed(_));
+        let tell = (off && self.cable_free()).then_some(self.s.muted);
+        if tell != self.mute_told {
+            self.mute_told = tell;
+            if let Some(m) = tell {
+                crate::mic_link::mute_while_off(m);
+            }
+        }
         // Re-check every 6 hours: the app often lives in the tray for days.
         if self.s.auto_check_updates && self.last_update_check.elapsed() > Duration::from_secs(6 * 3600) {
             self.last_update_check = std::time::Instant::now();

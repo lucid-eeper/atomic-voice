@@ -362,7 +362,7 @@ impl VoiceApp {
             BlueprintKind::DeEss => format!("Up to {:.0} dB", -self.s.deesser_amount_db),
             BlueprintKind::Comp => format!("{:.1} : 1", self.s.comp_ratio),
             BlueprintKind::Limiter => format!("Ceiling {:.0} dB", self.s.limiter_ceiling_db),
-            BlueprintKind::Output => if self.s.muted { "Muted".into() } else { "To virtual mic".into() },
+            BlueprintKind::Output => if self.s.muted { "Muted".into() } else if self.cable_free() { "To your mic".into() } else { "To virtual mic".into() },
             BlueprintKind::Leveler => format!("Target {:.0} dB", f.lev_target_db),
             BlueprintKind::Plosive => format!("Up to {:.0} dB", f.pop_cut_db),
             BlueprintKind::Breath => format!("Down {:.0} dB", f.br_cut_db),

@@ -104,6 +104,35 @@ impl LinkOut {
     }
 }
 
+/// The mic the plugin is set up on, by the name Windows shows. `None` without the plugin, and
+/// `last` while that mic is unplugged. Asks Windows for its devices, so not for every frame.
+#[cfg(windows)]
+pub(crate) fn plugin_mic(last: Option<String>) -> Option<String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    let notes = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\Atomic Voice\Mic", KEY_READ | KEY_WOW64_64KEY)
+        .ok()?;
+    let id: String = notes.get_value("Microphone").ok()?;
+    let _ = wasapi::initialize_mta();
+    crate::wasapi_in::name_of_mic(&id).or(last)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn plugin_mic(_last: Option<String>) -> Option<String> {
+    None
+}
+
+/// Muting while the audio is off: the plugin keeps the mic closed or plain on its own.
+#[cfg(windows)]
+pub(crate) fn mute_while_off(muted: bool) {
+    if let Ok(m) = atomic_voice_apo::shared::Shared::open() {
+        AppEnd::default().leave(m.block(), muted);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn mute_while_off(_muted: bool) {}
+
 /// Opens the mic in cable-free mode: keeps it running, and starts the thread that reads from the
 /// plugin. Fails when Windows has not loaded the plugin on this mic.
 #[cfg(windows)]
