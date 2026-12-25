@@ -63,7 +63,7 @@ export default {
     const isWorkersDev = url.hostname.endsWith(".workers.dev");
 
     // Block direct public access to raw internal chunks
-    if (url.pathname.startsWith("/chunks/") || url.pathname.startsWith("/websetup/")) {
+    if (url.pathname.startsWith("/chunks/")) {
       return new Response("Not Found", { status: 404, headers: securityHeaders("api") });
     }
 
@@ -121,45 +121,43 @@ export default {
         return new Response(null, { status: 200, headers });
       }
 
+      // Read only as fast as the visitor downloads: `pull` runs when there is room, so a slow
+      // connection does not pile the whole installer up in the Worker's memory.
+      let next = 0;
+      let reader = null;
       const stream = new ReadableStream({
-        async start(controller) {
+        async pull(controller) {
           try {
-            for (const name of chunks) {
-              const partRes = await env.ASSETS.fetch(new Request(new URL(`/chunks/${name}`, url.origin)));
-              if (!partRes.ok || !partRes.body) {
-                throw new Error(`Missing chunk: ${name}`);
+            while (true) {
+              if (!reader) {
+                if (next >= chunks.length) {
+                  controller.close();
+                  return;
+                }
+                const name = chunks[next++];
+                const partRes = await env.ASSETS.fetch(new Request(new URL(`/chunks/${name}`, url.origin)));
+                if (!partRes.ok || !partRes.body) {
+                  throw new Error(`Missing chunk: ${name}`);
+                }
+                reader = partRes.body.getReader();
               }
-              const reader = partRes.body.getReader();
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
+              const { done, value } = await reader.read();
+              if (!done) {
                 controller.enqueue(value);
+                return;
               }
+              reader = null;
             }
-            controller.close();
           } catch (err) {
             controller.error(err);
           }
         },
+        async cancel(reason) {
+          if (reader) await reader.cancel(reason);
+        },
       });
 
       return new Response(stream, { status: 200, headers });
-    }
-
-    if (url.pathname === "/download/AtomicVoiceWebSetup.exe") {
-      // The small web installer is one static file (under 1 MB), uploaded with each site deploy.
-      const res = await env.ASSETS.fetch(new Request(new URL("/websetup/AtomicVoiceWebSetup.exe", url.origin), { method: request.method }));
-      if (!res.ok) {
-        return new Response("Web installer not found", { status: 404, headers: securityHeaders("download") });
-      }
-      const headers = securityHeaders("download");
-      headers.set("Content-Type", "application/octet-stream");
-      headers.set("Content-Disposition", 'attachment; filename="AtomicVoiceWebSetup.exe"');
-      headers.set("Cache-Control", "public, max-age=300, s-maxage=3600");
-      headers.set("Access-Control-Allow-Origin", "*");
-      const len = res.headers.get("Content-Length");
-      if (len) headers.set("Content-Length", len);
-      return new Response(request.method === "HEAD" ? null : res.body, { status: 200, headers });
     }
 
     const res = await env.ASSETS.fetch(request);

@@ -150,8 +150,7 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .shot-hero { margin-top: clamp(40px, 6vh, 64px); box-shadow: 0 32px 64px -28px rgba(0, 0, 0, 0.9); }
 
 /* Feature sections */
-.story, .setup, .changelog, .policy { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
-.policy { min-height: calc(100svh - 65px); display: grid; align-content: center; }
+.story, .setup, .changelog { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(40px, 5vw, 80px); align-items: center; }
 .copy h2, .build-copy h2 {
   margin: 0 0 20px;
@@ -194,11 +193,6 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .rel ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 16px; display: grid; gap: 6px; max-width: 72ch; }
 
 /* Code signing + privacy */
-.policy .split { align-items: start; }
-.roles { margin: 8px 0 0; display: grid; gap: 10px; }
-.roles div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.roles dt { color: var(--muted); min-width: 220px; }
-.roles dd { margin: 0; }
 
 /* Footer */
 .footer { border-top: 1px solid var(--line); padding: 48px 0 64px; }
@@ -287,6 +281,8 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .dl-tag-quiet { color: var(--muted) !important; }
 .dl-sha summary { cursor: pointer; display: inline-flex; align-items: center; min-height: 44px; color: var(--ink-2); font-size: 14px; }
 .dl-foot { margin: 24px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 960px; }
+.dl-steps { align-self: center; margin: 0; }
+.story-on .dl-steps li { opacity: 1; transform: none; }
 @media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
 
 /* Inside the chain: 3D scene (build3d.js). Without WebGL or JavaScript it is a plain list. */
@@ -369,8 +365,7 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
   .status { justify-content: center; text-align: left; min-height: 0; }
   .steps li { padding: 18px 18px 18px 62px; }
   .steps li::before { left: 18px; }
-  .roles dt { min-width: 0; }
-}
+  }
 
 /* Privacy page (privacy.html) */
 body > main.card, body > section.card {

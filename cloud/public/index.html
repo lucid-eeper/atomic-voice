@@ -43,7 +43,7 @@
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://voice.lucideeper.com/",
     "description": "Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers.",
-    "downloadUrl": "https://voice.lucideeper.com/download/AtomicVoiceWebSetup.exe",
+    "downloadUrl": "https://github.com/lucid-eeper/atomic-voice/releases/latest",
     "featureList": [
       "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
       "Voice check: settings measured for your voice, mic and room",
@@ -73,7 +73,7 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-25" />
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26" />
   <script src="/app.js?v=2026-12-25b" defer></script>
 </head>
 <body>
@@ -113,7 +113,7 @@
             <li>Noise removal in 20 ms</li>
           </ul>
           <div class="actions">
-            <a class="btn btn-primary" href="/download/AtomicVoiceWebSetup.exe" download>Download for Windows</a>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Download for Windows</a>
             <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
           </div>
           <div class="release" id="meta">Loading the latest release…</div>
@@ -121,7 +121,7 @@
         <div class="hero-shot-wrap">
           <figure class="shot shot-hero">
             <img src="/shots/voice-eq.jpg" srcset="/shots/voice-eq-800.jpg 800w, /shots/voice-eq.jpg 1600w" sizes="(min-width: 1200px) 1100px, 94vw" width="1600" height="1000"
-                 alt="Atomic Voice on the Chain tab in Voice view: your voice drawn once for each step, from microphone through noise removal, gate, EQ, compressor and limiter to the output, with the EQ curve open below" />
+                 alt="Atomic Voice on the Chain tab in Voice view: your voice drawn as one continuous wave flowing from the microphone through noise removal, gate, EQ, de-esser, compressor and limiter to the output, with the EQ curve open below" />
           </figure>
         </div>
       </div>
@@ -256,7 +256,7 @@
             </div>
             <figure class="shot">
               <img src="/shots/booth.jpg" srcset="/shots/booth-800.jpg 800w, /shots/booth.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
-                   alt="The Booth tab: a large timer, the waveform of your voice, a level meter, and loudness readings with recording options on the right" />
+                   alt="The Booth tab: a large timer, the waveform of your voice, a level meter, and on the right a finished take, its loudness readings and the recording options" />
             </figure>
           </article>
 
@@ -315,52 +315,20 @@
         <p class="download-lede">Free for Windows 10 and 11, 64-bit. No account and no sign-in.</p>
         <div class="dl-grid">
           <article class="dl-card dl-main">
-            <p class="dl-tag">Recommended</p>
-            <h3>Web installer</h3>
-            <p>About 0.7 MB. It downloads the latest release from this site, checks its signature and fingerprint, and then starts the normal setup.</p>
-            <a class="btn btn-primary" href="/download/AtomicVoiceWebSetup.exe" download>Download the web installer</a>
-          </article>
-          <article class="dl-card">
-            <p class="dl-tag dl-tag-quiet">Offline</p>
-            <h3>Full installer</h3>
-            <p><span id="full-size">The whole app in one file</span>. Use it on a PC without internet, or if your network blocks the web installer.</p>
+            <p class="dl-tag">Windows installer</p>
+            <h3>AtomicVoiceSetup.exe</h3>
+            <p><span id="full-size">The whole app in one file</span>. Releases are published on GitHub, next to the source code.</p>
             <details class="dl-sha" id="full-sha" hidden>
               <summary>SHA-256 checksum</summary>
               <p class="sha"></p>
             </details>
-            <a class="btn btn-ghost" href="/download/AtomicVoiceSetup.exe" download>Download the full installer</a>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Get the latest release on GitHub</a>
           </article>
-        </div>
-        <p class="dl-foot">Until code signing is approved, Windows may say the app is from an unknown publisher. Choose <strong>More info</strong>, then <strong>Run anyway</strong>. <a href="#code-signing">Read the code signing policy</a>.</p>
-      </div>
-    </section>
-
-    <section class="policy" id="code-signing" aria-labelledby="sign-title">
-      <div class="wrap split">
-        <div class="copy">
-          <h2 id="sign-title">Code signing policy</h2>
-          <p>
-            Free code signing provided by <a href="https://signpath.io" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
-            certificate by <a href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
-          </p>
-          <p>
-            This applies once SignPath Foundation approves the project. Until then, releases are unsigned while awaiting approval.
-            Signed releases are built from the public source code on GitHub-hosted runners by the project's release workflow
-            (<code>.github/workflows/release.yml</code>), and every signing request is approved by hand.
-          </p>
-          <dl class="roles">
-            <div><dt>Committers and reviewers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
-            <div><dt>Approvers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
-          </dl>
-        </div>
-        <div class="copy">
-          <h3>Privacy</h3>
-          <p>
-            This program will not transfer any information to other networked systems unless specifically requested
-            by the user or the person installing or operating it. The only exception is the update check: when the app opens, and every 6 hours while it runs, it asks
-            voice.lucideeper.com whether a new version exists, sending no personal data. You can turn this off in
-            Settings &gt; General &gt; Check for updates automatically. See the <a href="/privacy.html">Privacy Policy</a>.
-          </p>
+          <ol class="steps dl-steps" aria-label="How to install">
+            <li>Open the latest release on GitHub.</li>
+            <li>Under <strong>Assets</strong>, download <strong>AtomicVoiceSetup.exe</strong>.</li>
+            <li>Run it and follow the setup. After that, new versions arrive inside the app.</li>
+          </ol>
         </div>
       </div>
     </section>
@@ -377,7 +345,6 @@
           <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
           <li><a href="/changelog.html">Changelog</a></li>
           <li><a href="/privacy.html">Privacy Policy</a></li>
-          <li><a href="/#code-signing">Code signing policy</a></li>
         </ul>
       </div>
       <p class="legal">

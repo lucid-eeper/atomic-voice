@@ -26,7 +26,6 @@
       "/changelog.json",
       "/download/*",
       "/chunks/*",
-      "/websetup/*",
       "/fonts/*",
       "/shots/*",
       "/.well-known/*",
