@@ -150,10 +150,9 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .shot-hero { margin-top: clamp(40px, 6vh, 64px); box-shadow: 0 32px 64px -28px rgba(0, 0, 0, 0.9); }
 
 /* Feature sections */
-.story, .setup, .changelog, .policy { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
-.policy { min-height: calc(100svh - 65px); display: grid; align-content: center; }
+.story, .setup, .changelog { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(40px, 5vw, 80px); align-items: center; }
-.copy h2 {
+.copy h2, .build-copy h2 {
   margin: 0 0 20px;
   font-size: clamp(30px, 3.2vw, 44px);
   line-height: 1.1;
@@ -194,11 +193,6 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .rel ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 16px; display: grid; gap: 6px; max-width: 72ch; }
 
 /* Code signing + privacy */
-.policy .split { align-items: start; }
-.roles { margin: 8px 0 0; display: grid; gap: 10px; }
-.roles div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.roles dt { color: var(--muted); min-width: 220px; }
-.roles dd { margin: 0; }
 
 /* Footer */
 .footer { border-top: 1px solid var(--line); padding: 48px 0 64px; }
@@ -265,11 +259,83 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 
 .story-on .setup { padding: 0; height: 260vh; }
 .story-on .setup-stage { position: sticky; top: 65px; height: calc(100vh - 65px); display: grid; align-content: center; }
-.story-on .steps li { opacity: 0.22; transform: translateX(24px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease), border-color 0.6s; }
+.story-on .steps li { opacity: 0.22; transform: translateY(8px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease), border-color 0.6s; }
 .story-on .steps li.on { opacity: 1; transform: none; }
 .story-on .steps li.now { border-color: var(--line-strong); background: var(--raised); }
 
 /* Entrance (once, on load) */
+.btn-primary { color: var(--bg); background: var(--ink); border: 1px solid var(--ink); }
+.btn-primary:hover { color: var(--bg); background: #fff; border-color: #fff; }
+
+/* Download */
+.download { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
+.download h2 { margin: 0; font-size: clamp(30px, 3.2vw, 44px); line-height: 1.1; letter-spacing: -0.025em; font-weight: 600; color: var(--ink); }
+.download-lede { margin: 14px 0 0; color: var(--ink-2); font-size: 17px; }
+.dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 40px; }
+.dl-card { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: clamp(24px, 3vw, 36px); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.dl-card h3 { margin: 0; font-size: 24px; letter-spacing: -0.01em; font-weight: 600; color: var(--ink); }
+.dl-card p { margin: 0; color: var(--ink-2); line-height: 1.6; }
+.dl-card .btn { margin-top: auto; }
+.dl-main { border-color: var(--line-strong); background: var(--raised); }
+.dl-tag { font-family: var(--mono); font-size: 12px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--teal) !important; }
+.dl-tag-quiet { color: var(--muted) !important; }
+.dl-sha summary { cursor: pointer; display: inline-flex; align-items: center; min-height: 44px; color: var(--ink-2); font-size: 14px; }
+.dl-foot { margin: 24px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 960px; }
+.dl-steps { align-self: center; margin: 0; }
+.story-on .dl-steps li { opacity: 1; transform: none; }
+@media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
+
+/* Inside the chain: 3D scene (build3d.js). Without WebGL or JavaScript it is a plain list. */
+.build { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
+.build-canvas { display: none; }
+.build-progress { display: none; }
+.build-count { font-family: var(--mono); font-size: 12px; font-weight: 500; letter-spacing: 0.08em; color: var(--muted); }
+.build-copy h2 { max-width: 16ch; margin-bottom: 0; }
+.build-ticks { display: none; }
+.build-steps { list-style: none; margin: 28px 0 0; padding: 0; display: grid; gap: 10px; max-width: 520px; color: var(--ink-2); font-size: 17px; line-height: 1.55; }
+.build-steps strong { color: var(--ink); font-weight: 600; }
+.build-3d .build-canvas { display: block; width: 100%; aspect-ratio: 16 / 10; margin-bottom: 36px; }
+.build-3d .build-steps li { transition: opacity 0.4s var(--ease); }
+.build-3d .build-steps li:not(.on) { opacity: 0.5; }
+.build.no-3d .build-canvas { display: none; }
+
+.build-pin .build { padding: 0; height: 560vh; }
+.build-pin .build-stage { position: sticky; top: 65px; height: calc(100vh - 65px); overflow: hidden; }
+.build-pin .build-canvas { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; margin: 0; }
+.build-pin .build-stage::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, var(--bg) 0%, rgba(11, 12, 14, 0.82) 26%, rgba(11, 12, 14, 0) 48%);
+}
+.build-pin .build-copy { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; justify-content: center; }
+.build-pin .build-copy > * { max-width: 400px; }
+.build-pin .build-progress { display: flex; align-items: center; gap: 16px; margin-top: 30px; }
+.build-pin .build-ticks { display: flex; gap: 6px; }
+.build-ticks span { width: 28px; height: 3px; border-radius: 2px; background: var(--line-strong); transition: background 0.4s var(--ease); }
+.build-ticks span.on { background: var(--teal); }
+.build-pin .build-steps { position: relative; display: block; min-height: 5.2em; margin-top: 22px; font-size: 19px; }
+.build-pin .build-steps li, .build-pin .build-steps li:not(.on) { position: absolute; inset: 0 0 auto 0; opacity: 0; transform: translateY(14px); transition: opacity 0.5s var(--ease), transform 0.6s var(--ease); }
+.build-pin .build-steps li.on { opacity: 1; transform: none; }
+.build-pin .build-copy h2, .build-pin .build-progress, .build-pin .build-stage::after { transition: opacity 0.6s var(--ease); }
+.build-pin .build.done .build-copy h2, .build-pin .build.done .build-progress, .build-pin .build.done .build-stage::after { opacity: 0; }
+.build-pin .build.no-3d { height: auto; padding: clamp(80px, 12vh, 140px) 0; }
+.build-pin .build.no-3d .build-stage { position: static; height: auto; }
+.build-pin .build.no-3d .build-stage::after { display: none; }
+.build-pin .build.no-3d .build-steps { min-height: 0; display: grid; }
+.build-pin .build.no-3d .build-steps li { position: static; opacity: 1; transform: none; }
+/* Not pinned (phones, reduced motion, no WebGL): on wide screens the heading and the list sit side by side. */
+@media (min-width: 900px) {
+  html:not(.build-pin) .build-copy, .build-pin .build.no-3d .build-copy {
+    display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 64px; align-items: start;
+  }
+  html.build-3d:not(.build-pin) .build-canvas { aspect-ratio: 2 / 1; }
+  html:not(.build-pin) .build-steps, .build-pin .build.no-3d .build-steps {
+    margin-top: 6px; max-width: none; grid-template-columns: 1fr 1fr; gap: 14px 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .build-3d .build-steps li:not(.on) { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .hero-text > * { animation: rise 0.9s var(--ease) both; }
   .shot-hero { animation: appear 1.2s var(--ease) both; }
@@ -293,14 +359,13 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
-  .nav-links li:not(:last-child) { display: none; }
+  .nav-links li:not(.nav-dl) { display: none; }
   .actions { flex-direction: column; align-items: stretch; }
   .btn { padding: 12px 18px; text-align: center; }
   .status { justify-content: center; text-align: left; min-height: 0; }
   .steps li { padding: 18px 18px 18px 62px; }
   .steps li::before { left: 18px; }
-  .roles dt { min-width: 0; }
-}
+  }
 
 /* Privacy page (privacy.html) */
 body > main.card, body > section.card {

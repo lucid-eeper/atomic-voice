@@ -10,13 +10,13 @@
   <link rel="canonical" href="https://voice.lucideeper.com/privacy.html" />
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26" />
 </head>
 <body>
   <main class="card">
     <div class="tag"><a class="link" href="/">ATOMIC VOICE</a> // PRIVACY POLICY</div>
     <h1>PRIVACY POLICY</h1>
-    <p>Last updated: 20 December 2026</p>
+    <p>Last updated: 26 December 2026</p>
     <p>
       Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC.
       There is no account and no sign-in, and the app collects no analytics.
@@ -28,6 +28,11 @@
     <ul class="features-list">
       <li><strong>Audio:</strong> microphone capture, noise suppression, EQ, dynamics, monitoring and recording all run on your PC. Atomic Voice never uploads your audio.</li>
       <li><strong>Speech recognition:</strong> the script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.</li>
+      <li><strong>Voice check:</strong> while you read the test lines, your voice is kept in memory only. When it is done, two short sound files (before and after) are saved in your Windows temporary folder so you can listen to them. They are deleted when you close the voice check, use its settings or quit the app; after a crash, the next start deletes them. What stays is the preset with your settings, not your voice.</li>
+      <li><strong>Script check:</strong> a take you recorded is compared with your script by an offline speech model on your PC. The list of findings is kept in memory only, and the take itself is not changed. Nothing is uploaded.</li>
+      <li><strong>Clean up in EDIT:</strong> long pauses, breaths and mouth clicks are found and changed on your PC. Your original file is not changed.</li>
+      <li><strong>Talking while muted:</strong> while your mic is muted, the app only checks whether someone is speaking, so it can warn you. Nothing is recorded, kept or sent.</li>
+      <li><strong>Presets for apps (only if you set one):</strong> once a second, the app checks which program is in front. It reads only that program's file name, not its window title or what is in it, and does not keep, log or send it. The apps you choose are saved in your settings.</li>
       <li><strong>Your files:</strong> scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC.</li>
       <li><strong>No telemetry:</strong> no usage statistics, crash reports, device IDs or personal details are collected or sent.</li>
       <li><strong>Mute shortcut:</strong> a normal key or key combination is registered with Windows' hotkey function. A mouse button or a modifier key on its own (such as Right Ctrl) needs a Windows keyboard or mouse hook instead. That hook only checks whether your chosen mute key or button is pressed; it never records, stores or sends any other key or click.</li>
@@ -66,7 +71,7 @@
     </p>
     <ul class="features-list">
       <li><strong>Update check</strong> when the app opens and every 6 hours while it runs (turn it off in Settings → Check for updates automatically) and when you press CHECK FOR UPDATES: <code>voice.lucideeper.com</code> (Cloudflare), or the backup address <code>atomic-voice.quietpost-7k2.workers.dev</code> (Cloudflare) if the main one cannot be reached. The version file must carry a valid signature, and the installer must match its SHA-256 hash and size.</li>
-      <li><strong>Voice Follow speech models</strong>, when you press Download: <code>github.com</code> (k2-fsa/sherpa-onnx releases), checked against a pinned SHA-256 hash.</li>
+      <li><strong>Speech models</strong> for Voice Follow and script check, when you press Download: <code>github.com</code> (k2-fsa/sherpa-onnx releases), checked against a pinned SHA-256 hash.</li>
       <li><strong>PDF add-on</strong>, when you install it: <code>github.com</code> (bblanchon/pdfium-binaries).</li>
       <li><strong>OCR add-on</strong>, when you install it: <code>huggingface.co</code> (PaddlePaddle PP-OCRv5 models).</li>
     </ul>
@@ -78,6 +83,10 @@
     <p>
       This site runs on Cloudflare. It sets no cookies and has no analytics or ads. Cloudflare may keep standard
       technical logs (such as IP address and request time) to run and protect the service.
+    </p>
+    <p>
+      The installer is not downloaded from this site. The download buttons open the releases page on
+      <code>github.com</code>, which GitHub runs under its own privacy policy.
     </p>
     <p>
       Changes to this policy appear here with a new date. Questions:

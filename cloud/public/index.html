@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Atomic Voice: free mic processor for Windows with AI noise removal</title>
   <meta name="description" content="Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers." />
-  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, audiobook recorder, ACX" />
+  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, push to talk, hold to talk, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, audiobook recorder, ACX, ACX MP3, audiobook script check, remove breaths and mouth clicks" />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#0b0c0e" />
   <link rel="canonical" href="https://voice.lucideeper.com/" />
@@ -21,14 +21,14 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://voice.lucideeper.com/" />
   <meta property="og:site_name" content="Atomic Voice" />
-  <meta property="og:image" content="https://voice.lucideeper.com/og-image.png" />
+  <meta property="og:image" content="https://voice.lucideeper.com/og-image.png?v=2" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="Atomic Voice: low-latency Windows mic processor" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Atomic Voice: free mic processor for Windows" />
-  <meta name="twitter:image" content="https://voice.lucideeper.com/og-image.png" />
+  <meta name="twitter:image" content="https://voice.lucideeper.com/og-image.png?v=2" />
   <meta name="twitter:description" content="Clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers." />
 
   <script type="application/ld+json">
@@ -39,10 +39,23 @@
     "operatingSystem": "Windows 10, Windows 11",
     "applicationCategory": "MultimediaApplication",
     "image": "https://voice.lucideeper.com/icon-512.png",
-    "screenshot": "https://voice.lucideeper.com/shots/eq-realistic.jpg",
+    "screenshot": "https://voice.lucideeper.com/shots/voice-eq.jpg",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://voice.lucideeper.com/",
     "description": "Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers.",
+    "downloadUrl": "https://github.com/lucid-eeper/atomic-voice/releases/latest",
+    "featureList": [
+      "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
+      "Voice check: settings measured for your voice, mic and room",
+      "12-band EQ, gate, de-esser, compressor and limiter",
+      "8 built-in voice effects including pitch correction",
+      "Virtual mic for Discord, OBS and Zoom",
+      "Mute shortcut and hold to talk from any app",
+      "Presets that switch on with the app you are using",
+      "Audiobook recorder that follows your voice, with script check, word notes and every chapter saved as an ACX MP3",
+      "Clean-up of long pauses, breaths and mouth clicks, and your effects applied to older recordings",
+      "Vocal booth for singing and voiceover"
+    ],
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -60,8 +73,8 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-21" />
-  <script src="/app.js?v=2026-12-21" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26" />
+  <script src="/app.js?v=2026-12-25b" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -77,6 +90,7 @@
         <ul class="nav-links">
           <li><a href="/#features">Features</a></li>
           <li><a href="/#setup">Setup</a></li>
+          <li class="nav-dl"><a href="/#download">Download</a></li>
           <li><a href="/changelog.html">Changelog</a></li>
           <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a></li>
         </ul>
@@ -99,19 +113,36 @@
             <li>Noise removal in 20 ms</li>
           </ul>
           <div class="actions">
-            <span class="status" role="status">
-              <span class="dot" aria-hidden="true"></span>
-              Public download paused while we wait for code signing
-            </span>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Download for Windows</a>
             <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
           </div>
           <div class="release" id="meta">Loading the latest release…</div>
         </div>
         <div class="hero-shot-wrap">
           <figure class="shot shot-hero">
-            <img src="/shots/eq-realistic.jpg" width="1600" height="1000"
-                 alt="Atomic Voice on the Chain tab: input, noise removal, gate, EQ, de-esser, compressor, limiter and output linked in two tidy rows, with the 12-band EQ curve open below" />
+            <img src="/shots/voice-eq.jpg" srcset="/shots/voice-eq-800.jpg 800w, /shots/voice-eq.jpg 1600w" sizes="(min-width: 1200px) 1100px, 94vw" width="1600" height="1000"
+                 alt="Atomic Voice on the Chain tab in Voice view: your voice drawn as one continuous wave flowing from the microphone through noise removal, gate, EQ, de-esser, compressor and limiter to the output, with the EQ curve open below" />
           </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="build" id="inside" aria-labelledby="build-title">
+      <div class="build-stage">
+        <canvas class="build-canvas" aria-hidden="true"></canvas>
+        <div class="wrap build-copy">
+          <h2 id="build-title">Watch your voice get cleaned up, one block at a time</h2>
+          <div class="build-progress" aria-hidden="true"><div class="build-ticks"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><span class="build-count">01 / 08</span></div>
+          <ol class="build-steps">
+            <li><strong>Your mic</strong> hears everything: your voice, the fan, the keyboard and the room.</li>
+            <li><strong>Noise removal</strong> takes out fans, traffic and room hum in 20 ms.</li>
+            <li><strong>The gate</strong> closes between words, so your pauses stay silent.</li>
+            <li><strong>The equaliser</strong> cuts the low rumble and shapes your tone with 12 bands.</li>
+            <li><strong>The de-esser</strong> softens sharp S and T sounds.</li>
+            <li><strong>The compressor</strong> brings loud and quiet words closer together.</li>
+            <li><strong>The limiter</strong> catches peaks before they clip.</li>
+            <li><strong>Out comes</strong> a clean voice for Discord, OBS, Zoom or your next recording.</li>
+          </ol>
         </div>
       </div>
     </section>
@@ -121,9 +152,11 @@
         <div class="wrap story-grid">
           <nav class="story-index" aria-label="Features">
             <a href="#step-noise" data-go="0">Noise removal</a>
-            <a href="#step-chain" data-go="1">Chain</a>
-            <a href="#step-book" data-go="2">Audiobook</a>
-            <a href="#step-booth" data-go="3">Booth</a>
+            <a href="#step-check" data-go="1">Voice check</a>
+            <a href="#step-chain" data-go="2">Chain</a>
+            <a href="#step-book" data-go="3">Audiobook</a>
+            <a href="#step-booth" data-go="4">Booth</a>
+            <a href="#step-calls" data-go="5">Calls</a>
           </nav>
 
           <article class="step" id="step-noise" aria-labelledby="f-noise">
@@ -145,8 +178,27 @@
               </p>
             </div>
             <figure class="shot">
-              <img src="/shots/chain-realistic.jpg" width="1600" height="1000" loading="lazy"
-                   alt="The Chain tab with the noise removal block selected, and its panel below: the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+              <img src="/shots/voice-denoise.jpg" srcset="/shots/voice-denoise-800.jpg 800w, /shots/voice-denoise.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and its panel below with the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-check" aria-labelledby="f-check">
+            <div class="copy">
+              <h2 id="f-check">Voice check sets the app up for your voice</h2>
+              <p>
+                Open it from the preset menu, stay quiet for three seconds, then read a few lines in your normal voice.
+                About fifteen seconds later, Atomic Voice suggests a setting for each block in your chain, with the reason next to it.
+              </p>
+              <ul class="list">
+                <li><strong>Before and after:</strong> hear your own recording both ways</li>
+                <li><strong>Nothing changes</strong> until you click Use these settings. They are saved as the preset My Voice, and one click takes you back</li>
+                <li><strong>Measured on your recording:</strong> it runs through your real chain, and each setting moves until the result is right</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/voice-check.jpg" srcset="/shots/voice-check-800.jpg 800w, /shots/voice-check.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The voice check result over the Chain tab: input gain, low cut, gate, EQ, de-esser, compressor and make-up gain, each with its old and new value and a short reason, and Before, After and Use these settings buttons" />
             </figure>
           </article>
 
@@ -154,8 +206,8 @@
             <div class="copy">
               <h2 id="f-chain">Your sound, built one block at a time</h2>
               <p>
-                Every step your voice goes through is a block on the Chain tab. Drag blocks to reorder them,
-                switch one off to compare, and save the result as a preset.
+                Every step your voice goes through is a block on the Chain tab. Voice view shows your voice after each one;
+                Boxes lets you drag blocks to reorder them. Switch one off to compare, and save the result as a preset.
               </p>
               <ul class="list">
                 <li><strong>12-band EQ</strong> with low and high cut, and a live view of your voice</li>
@@ -165,8 +217,8 @@
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/comp-realistic.jpg" width="1600" height="1000" loading="lazy"
-                   alt="The Chain tab: eight processing blocks wired in two tidy rows, a recorder block branching off after the limiter, and the compressor's curve and settings open below" />
+              <img src="/shots/boxes-comp.jpg" srcset="/shots/boxes-comp-800.jpg 800w, /shots/boxes-comp.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Chain tab in Boxes view: processing blocks wired in two tidy rows, a recording block branching off after the limiter, and the compressor's curve and settings in the panel on the right" />
             </figure>
           </article>
 
@@ -174,18 +226,19 @@
             <div class="copy">
               <h2 id="f-book">An audiobook studio that follows your voice</h2>
               <p>
-                Open your script and start reading. The page follows along word by word, every sentence gets its own take,
-                and a retake is one key away.
+                Open your script and start reading. The page follows along word by word, every sentence gets its own take
+                as a 24-bit or 32-bit float WAV, and a retake is one key away. When the book is done, it leaves as the files ACX asks for. All of it runs on your PC.
               </p>
               <ul class="list">
-                <li><strong>Raw and processed takes</strong> as 24-bit or 32-bit float WAV, lined up sample for sample in your editor</li>
-                <li><strong>LUFS and ACX checks</strong> with one-click ACX mastering</li>
-                <li><strong>Chapters</strong> found for you in text and PDF scripts</li>
+                <li><strong>Word notes:</strong> write down once how to say a name or a hard word, and the note stands above it in every book</li>
+                <li><strong>Script check</strong> lists words left out, added or read differently, and long pauses. Read it again records that sentence and brings you back to the list</li>
+                <li><strong>Clean up</strong> finds long pauses, breaths and mouth clicks and shows how many before it changes anything. <strong>Use chain</strong> runs an older recording through your effects as they are now</li>
+                <li><strong>Save the book:</strong> each chapter as its own ACX MP3 from the takes you kept, at 192 kbit/s and 44.1 kHz, plus a sample of up to five minutes. It lists sentences still missing, and Check compares a finished chapter with the script</li>
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/audiobook-realistic.jpg" width="1600" height="1000" loading="lazy"
-                   alt="The Audiobook tab: a chapter list, the script with the current word highlighted, and a recording panel with waveform, loudness meters and LUFS readings" />
+              <img src="/shots/audiobook.jpg" srcset="/shots/audiobook-800.jpg 800w, /shots/audiobook.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Audiobook tab: a chapter list with Word notes and Save the book below it, the script set in a book typeface, and a panel showing a take that meets all three ACX limits, with Save ACX MP3 and Check script buttons and the takes of the current sentence" />
             </figure>
           </article>
 
@@ -202,8 +255,27 @@
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/booth-realistic.jpg" width="1600" height="1000" loading="lazy"
-                   alt="The Booth tab: a large waveform of a vocal take, a frequency analyser below it, and input and output meters on the right" />
+              <img src="/shots/booth.jpg" srcset="/shots/booth-800.jpg 800w, /shots/booth.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Booth tab: a large timer, the waveform of your voice, a level meter, and on the right a finished take, its loudness readings and the recording options" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-calls" aria-labelledby="f-calls">
+            <div class="copy">
+              <h2 id="f-calls">Mute and hold to talk from any app</h2>
+              <p>
+                Set one shortcut and it works even when Atomic Voice is hidden: a key, a combination, or a side mouse button.
+                Turn on hold to talk and your mic opens only while you hold it.
+              </p>
+              <ul class="list">
+                <li><strong>A red MIC MUTED sign</strong> stays on top of your game or call, and clicks go through it</li>
+                <li><strong>Talking while muted?</strong> The sign turns white and says so. Nothing you say is kept</li>
+                <li><strong>Presets for apps:</strong> give your calls one preset and your stream another. It comes on when you go to that app, and your own sound comes back when you close it</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/hold-to-talk.jpg" srcset="/shots/hold-to-talk-800.jpg 800w, /shots/hold-to-talk.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="Settings, Mute and indicator: a mute shortcut of Ctrl+Shift+F9 with Hold to talk switched on, options for the muted indicator, and the bottom bar showing the mic as muted" />
             </figure>
           </article>
         </div>
@@ -237,32 +309,26 @@
       </div>
     </section>
 
-    <section class="policy" id="code-signing" aria-labelledby="sign-title">
-      <div class="wrap split">
-        <div class="copy">
-          <h2 id="sign-title">Code signing policy</h2>
-          <p>
-            Free code signing provided by <a href="https://signpath.io" target="_blank" rel="noopener noreferrer">SignPath.io</a>,
-            certificate by <a href="https://signpath.org" target="_blank" rel="noopener noreferrer">SignPath Foundation</a>.
-          </p>
-          <p>
-            This applies once SignPath Foundation approves the project. Until then, releases are unsigned while awaiting approval.
-            Signed releases are built from the public source code on GitHub-hosted runners by the project's release workflow
-            (<code>.github/workflows/release.yml</code>), and every signing request is approved by hand.
-          </p>
-          <dl class="roles">
-            <div><dt>Committers and reviewers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
-            <div><dt>Approvers</dt><dd><a href="https://github.com/lucid-eeper" target="_blank" rel="noopener noreferrer">lucid-eeper</a></dd></div>
-          </dl>
-        </div>
-        <div class="copy">
-          <h3>Privacy</h3>
-          <p>
-            This program will not transfer any information to other networked systems unless specifically requested
-            by the user or the person installing or operating it. The only exception is the update check: when the app opens, and every 6 hours while it runs, it asks
-            voice.lucideeper.com whether a new version exists, sending no personal data. You can turn this off in
-            Settings &gt; General &gt; Check for updates automatically. See the <a href="/privacy.html">Privacy Policy</a>.
-          </p>
+    <section class="download" id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <h2 id="download-title">Download Atomic Voice</h2>
+        <p class="download-lede">Free for Windows 10 and 11, 64-bit. No account and no sign-in.</p>
+        <div class="dl-grid">
+          <article class="dl-card dl-main">
+            <p class="dl-tag">Windows installer</p>
+            <h3>AtomicVoiceSetup.exe</h3>
+            <p><span id="full-size">The whole app in one file</span>. Releases are published on GitHub, next to the source code.</p>
+            <details class="dl-sha" id="full-sha" hidden>
+              <summary>SHA-256 checksum</summary>
+              <p class="sha"></p>
+            </details>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Get the latest release on GitHub</a>
+          </article>
+          <ol class="steps dl-steps" aria-label="How to install">
+            <li>Open the latest release on GitHub.</li>
+            <li>Under <strong>Assets</strong>, download <strong>AtomicVoiceSetup.exe</strong>.</li>
+            <li>Run it and follow the setup. After that, new versions arrive inside the app.</li>
+          </ol>
         </div>
       </div>
     </section>
@@ -279,7 +345,6 @@
           <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
           <li><a href="/changelog.html">Changelog</a></li>
           <li><a href="/privacy.html">Privacy Policy</a></li>
-          <li><a href="/#code-signing">Code signing policy</a></li>
         </ul>
       </div>
       <p class="legal">
