@@ -326,6 +326,19 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .build-pin .build.no-3d .build-stage::after { display: none; }
 .build-pin .build.no-3d .build-steps { min-height: 0; display: grid; }
 .build-pin .build.no-3d .build-steps li { position: static; opacity: 1; transform: none; }
+/* Not pinned (phones, reduced motion, no WebGL): on wide screens the heading and the list sit side by side. */
+@media (min-width: 900px) {
+  html:not(.build-pin) .build-copy, .build-pin .build.no-3d .build-copy {
+    display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 64px; align-items: start;
+  }
+  html.build-3d:not(.build-pin) .build-canvas { aspect-ratio: 2 / 1; }
+  html:not(.build-pin) .build-steps, .build-pin .build.no-3d .build-steps {
+    margin-top: 6px; max-width: none; grid-template-columns: 1fr 1fr; gap: 14px 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .build-3d .build-steps li:not(.on) { opacity: 1; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .hero-text > * { animation: rise 0.9s var(--ease) both; }
