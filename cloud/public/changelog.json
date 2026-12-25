@@ -188,11 +188,11 @@
     },
     {
         "version":  "v0.2.14",
-        "title":  "Task Manager Name Fix \u0026 SignPath CI Readiness",
+        "title":  "Task Manager Name Fix \u0026 Automated Builds",
         "items":  [
                       "Fixed Task Manager display name encoding to clean Atomic Voice",
                       "Added AUTO-UPD toggle to opt out of startup update checks",
-                      "Added PRIVACY.md, SignPath Code Signing Policy, and GitHub Actions release workflow"
+                      "Added PRIVACY.md and GitHub Actions release workflow"
                   ]
     },
     {
