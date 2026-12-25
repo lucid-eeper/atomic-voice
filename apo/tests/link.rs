@@ -345,3 +345,18 @@ fn answers_that_trail_the_reading_land_where_they_belong() {
     let flipped: Vec<f32> = tone(300 * N - wait, 100 * N).iter().map(|v| -v).collect();
     same(&r.out[300 * N..], &flipped);
 }
+
+/// The app's first answer is often slow. That alone must not cost 10 ms for the next minute.
+#[test]
+fn one_slow_first_answer_does_not_add_waiting() {
+    let mut r = Rig::new();
+    r.call();
+    r.app.poll(&r.block, mode::ON);
+    let mut x = [0f32; N];
+    assert!(r.app.read(&r.block, &mut x));
+    r.call(); // This call came before the first answer was ready.
+    r.app.write(&r.block, &x);
+    r.call(); // The second answer is late.
+    r.run(50, Some(mode::ON));
+    assert_eq!(r.wait(), N);
+}

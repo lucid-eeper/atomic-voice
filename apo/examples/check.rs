@@ -181,6 +181,14 @@ mod win {
         }
     }
 
+    /// The last calls carried the app's voice, at the delay the plugin says. That may be more
+    /// than one block: on a busy PC a late answer makes it wait longer, as it should.
+    fn voice(p: &Plugin, calls: usize) {
+        let shared = Shared::open().unwrap();
+        let (wait, late) = (shared.block().wait.load(Relaxed) as usize, shared.block().late.load(Relaxed));
+        assert!(p.is(calls, wait, -1.0), "voice not found at {wait}, {late} late; found at {:?}", (0..6).map(|k| k * N).find(|&d| p.is(calls, d, -1.0)));
+    }
+
     fn tone(at: usize, n: usize) -> Vec<f32> {
         // A slow sweep, so that no other moment looks the same.
         (at..at + n).map(|i| { let t = i as f64 / RATE as f64; (0.5 * (std::f64::consts::TAU * (200.0 + 7.0 * t) * t).sin()) as f32 }).collect()
@@ -279,10 +287,11 @@ mod win {
             p.run(1);
             second.run(1);
         }
-        assert!(second.is(100, N, -1.0) && p.is(100, 0, 1.0));
+        voice(&second, 20);
+        assert!(p.is(100, 0, 1.0));
         second.unlock();
         p.run(150);
-        assert!(p.is(100, N, -1.0));
+        voice(&p, 20);
         ok("a newer stream takes the voice over, and hands it back when it ends");
         drop(app);
         let app = App::start("muted");
@@ -304,8 +313,7 @@ mod win {
             p.run(1);
         }
         p.run(150);
-        let wait = Shared::open().unwrap().block().wait.load(Relaxed) as usize;
-        assert!(p.is(20, wait, -1.0));
+        voice(&p, 20);
         ok("200 streams in a row: still linked");
         drop(app);
         p.unlock();

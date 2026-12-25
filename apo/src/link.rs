@@ -44,6 +44,8 @@ pub struct PluginEnd {
     muted: bool,
     /// The app has answered in time at least once since it came.
     joined: bool,
+    /// Samples for which the first answer has been late, since the wait last changed.
+    slow: u64,
     calm: u64,
     late: u64,
     mono: Vec<f32>,
@@ -103,6 +105,7 @@ impl PluginEnd {
             seen_beat: false,
             muted: false,
             joined: false,
+            slow: 0,
             calm: 0,
             late: 0,
             mono: vec![0.0; period],
@@ -137,6 +140,7 @@ impl PluginEnd {
         self.beat_at = 0;
         self.seen_beat = false;
         self.joined = false;
+        self.slow = 0;
         self.calm = 0;
         self.late = 0;
         self.plain = !self.muted;
@@ -292,6 +296,14 @@ impl PluginEnd {
             self.calm = 0;
             if self.joined {
                 self.late += n as u64;
+            } else {
+                // A slow start is normal and nobody hears it: the plain mic is still playing.
+                // Wait longer only for an app that keeps being late.
+                self.slow += n as u64;
+                if self.slow < self.rate as u64 / 10 {
+                    return;
+                }
+                self.slow = 0;
             }
             block.late.store(self.late, Relaxed);
             let most = (self.rate * MAX_WAIT_MS / 1000) as usize;
