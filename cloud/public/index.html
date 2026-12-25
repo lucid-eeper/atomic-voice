@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Atomic Voice: free mic processor for Windows with AI noise removal</title>
   <meta name="description" content="Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers." />
-  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, audiobook recorder, ACX" />
+  <meta name="keywords" content="Atomic Voice, Windows mic processor, noise suppression, push to talk, hold to talk, DeepFilterNet3, RTX noise suppression, virtual audio cable, 12-band EQ, low latency ASIO mic, mic filter for voice chat, audiobook recorder, ACX, ACX MP3, audiobook script check" />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#0b0c0e" />
   <link rel="canonical" href="https://voice.lucideeper.com/" />
@@ -43,6 +43,17 @@
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://voice.lucideeper.com/",
     "description": "Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers.",
+    "downloadUrl": "https://voice.lucideeper.com/download/AtomicVoiceWebSetup.exe",
+    "featureList": [
+      "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
+      "Voice check: settings measured for your voice, mic and room",
+      "12-band EQ, gate, de-esser, compressor and limiter",
+      "8 built-in voice effects including pitch correction",
+      "Virtual mic for Discord, OBS and Zoom",
+      "Mute shortcut and hold to talk from any app",
+      "Audiobook recorder that follows your voice, with script check and ACX-ready MP3",
+      "Vocal booth for singing and voiceover"
+    ],
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -60,8 +71,8 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-21" />
-  <script src="/app.js?v=2026-12-21" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-25" />
+  <script src="/app.js?v=2026-12-25" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -107,7 +118,7 @@
         </div>
         <div class="hero-shot-wrap">
           <figure class="shot shot-hero">
-            <img src="/shots/voice-eq.jpg" width="1600" height="1000"
+            <img src="/shots/voice-eq.jpg" srcset="/shots/voice-eq-800.jpg 800w, /shots/voice-eq.jpg 1600w" sizes="(min-width: 1200px) 1100px, 94vw" width="1600" height="1000"
                  alt="Atomic Voice on the Chain tab in Voice view: your voice drawn once for each step, from microphone through noise removal, gate, EQ, compressor and limiter to the output, with the EQ curve open below" />
           </figure>
         </div>
@@ -165,7 +176,7 @@
               </p>
             </div>
             <figure class="shot">
-              <img src="/shots/voice-denoise.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/voice-denoise.jpg" srcset="/shots/voice-denoise-800.jpg 800w, /shots/voice-denoise.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and its panel below with the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
             </figure>
           </article>
@@ -174,17 +185,17 @@
             <div class="copy">
               <h2 id="f-check">Voice check sets the app up for your voice</h2>
               <p>
-                Stay quiet for three seconds, then read two short lines. Atomic Voice measures your voice, your mic and your room,
-                and suggests a setting for each block in your chain, with the reason next to it.
+                Open it from the preset menu, stay quiet for three seconds, then read a few lines in your normal voice.
+                About fifteen seconds later, Atomic Voice suggests a setting for each block in your chain, with the reason next to it.
               </p>
               <ul class="list">
                 <li><strong>Before and after:</strong> hear your own recording both ways</li>
-                <li><strong>Nothing changes</strong> until you click Use these settings</li>
+                <li><strong>Nothing changes</strong> until you click Use these settings. They are saved as the preset My Voice, and one click takes you back</li>
                 <li><strong>Measured on your recording:</strong> it runs through your real chain, and each setting moves until the result is right</li>
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/voice-check.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/voice-check.jpg" srcset="/shots/voice-check-800.jpg 800w, /shots/voice-check.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The voice check result over the Chain tab: input gain, low cut, gate, EQ, de-esser, compressor and make-up gain, each with its old and new value and a short reason, and Before, After and Use these settings buttons" />
             </figure>
           </article>
@@ -204,7 +215,7 @@
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/boxes-comp.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/boxes-comp.jpg" srcset="/shots/boxes-comp-800.jpg 800w, /shots/boxes-comp.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The Chain tab in Boxes view: processing blocks wired in two tidy rows, a recording block branching off after the limiter, and the compressor's curve and settings in the panel on the right" />
             </figure>
           </article>
@@ -218,12 +229,12 @@
               </p>
               <ul class="list">
                 <li><strong>ACX-ready MP3:</strong> 192 kbit/s, 44.1 kHz, levels and room tone set, then measured again</li>
-                <li><strong>Script check</strong> listens to a take and lists words left out, added or read differently. It runs on your PC</li>
+                <li><strong>Script check</strong> listens to a take and lists words left out, added or read differently, and long pauses. It runs on your PC with a free speech model</li>
                 <li><strong>Raw and processed takes</strong> as 24-bit or 32-bit float WAV, with chapters found in text and PDF scripts</li>
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/audiobook.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/audiobook.jpg" srcset="/shots/audiobook-800.jpg 800w, /shots/audiobook.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The Audiobook tab: a chapter list, the script set in a book typeface, and a panel showing a take that meets all three ACX limits, with Make ACX master, Save ACX MP3 and Check script buttons and the takes of the current sentence" />
             </figure>
           </article>
@@ -241,7 +252,7 @@
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/booth.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/booth.jpg" srcset="/shots/booth-800.jpg 800w, /shots/booth.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The Booth tab: a large timer, the waveform of your voice, a level meter, and loudness readings with recording options on the right" />
             </figure>
           </article>
@@ -259,7 +270,7 @@
               </ul>
             </div>
             <figure class="shot">
-              <img src="/shots/hold-to-talk.jpg" width="1600" height="1000" loading="lazy"
+              <img src="/shots/hold-to-talk.jpg" srcset="/shots/hold-to-talk-800.jpg 800w, /shots/hold-to-talk.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="Settings, Mute and indicator: a mute shortcut of Ctrl+Shift+F9 with Hold to talk switched on, options for the muted indicator, and the bottom bar showing the mic as muted" />
             </figure>
           </article>
