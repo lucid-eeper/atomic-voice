@@ -1261,7 +1261,6 @@ fn extract_rtf(rtf: &str) -> String {
                             "rdblquote" => put(&mut out, '”'),
                             "bullet" => put(&mut out, '•'),
                             "u" => {
-                                stand_ins = 0;
                                 let unit = num.unwrap_or(0) as u16;
                                 if !skip {
                                     match (half.take(), unit) {
