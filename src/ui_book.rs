@@ -828,7 +828,7 @@ impl VoiceApp {
         let half = ((x1 - x0 - 8.0) * 0.5).floor();
         let b = Rect::from_min_size(Pos2::new(x0, r.top() + 4.0), egui::vec2(half, 36.0));
         if btn(ui, pal, "acx_mp3", b, None, "SAVE ACX MP3", 13.0, Look::Outline, src.is_some() && !busy)
-            .on_hover_text(if src.is_some() { "Saves the MP3 to upload: ACX loudness and peaks, room tone at both ends, 192 kbit/s. Your take stays as it is." } else { "Record a take first" })
+            .on_hover_text(if src.is_some() { "Saves the MP3 to upload: ACX loudness and peaks, room tone at both ends and in dead silent pauses, 192 kbit/s. Your take stays as it is." } else { "Record a take first" })
             .clicked()
         {
             if let (Some(t), Some(src)) = (&take, src.clone()) {

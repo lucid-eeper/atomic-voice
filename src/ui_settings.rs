@@ -839,6 +839,7 @@ impl VoiceApp {
             }
             2 => {
                 body(ui, "Other apps, like Discord, Zoom, OBS and games, hear Atomic Voice through a virtual audio cable. Pick its playback side here, usually called \"CABLE Input\". Then, in those apps, choose its recording side, usually \"CABLE Output\", as your microphone.");
+                body(ui, "Turn off noise removal, echo removal and automatic volume in those apps, such as Krisp in Discord. Two noise removers at once can make a voice sound robotic.");
                 if let Some(d) = device_list(ui, pal, "guide_cable", &self.outputs.clone(), &self.s.output_device.clone(), "No output found") {
                     self.s.output_device = d;
                 }

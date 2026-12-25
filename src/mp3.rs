@@ -47,6 +47,35 @@ impl Sound for WavSound<'_> {
     }
 }
 
+/// A recording whose pauses are below this has no room in it any more (strong noise removal, the
+/// gate). ACX asks for room tone, and narrators report files turned down for dead silence.
+const DEAD_DB: f32 = -85.0;
+/// The room tone such a file gets: far under the voice and under the -60 dB ACX allows.
+const ROOM_DB: f32 = -75.0;
+
+/// A soft, dark hiss like that of a quiet room, `ROOM_DB` loud.
+struct Room {
+    seed: u32,
+    low: f32,
+}
+
+impl Room {
+    fn new() -> Self {
+        Room { seed: 0x9E37_79B9, low: 0.0 }
+    }
+
+    fn next(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        let white = self.seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        // One-pole low-pass; its output is sqrt(K / (2 - K)) of the white noise's 1 / sqrt(3).
+        const K: f32 = 0.1;
+        self.low += K * (white - self.low);
+        self.low * 10f32.powf(ROOM_DB / 20.0) * (3.0 * (2.0 - K) / K).sqrt()
+    }
+}
+
 /// What to do with the start and end so there is the right amount of room tone.
 #[derive(Clone, Debug, PartialEq)]
 struct Ends {
@@ -58,6 +87,8 @@ struct Ends {
     tail: u64,
     /// A quiet piece of the recording, the tone that is added.
     tone: Vec<f32>,
+    /// The pauses are dead silent.
+    dead: bool,
 }
 
 /// Find the first and last word from the level every 10 ms, and plan the room tone.
@@ -136,7 +167,7 @@ fn plan_ends(sound: &dyn Sound) -> Result<Ends> {
         pos = end;
         Ok(())
     })?;
-    Ok(Ends { from, to, head: head_want - (first - from), tail: tail_want.saturating_sub(to - last), tone })
+    Ok(Ends { from, to, head: head_want - (first - from), tail: tail_want.saturating_sub(to - last), tone, dead: floor < DEAD_DB })
 }
 
 /// A sound with its ends set: room tone, the used part, room tone.
@@ -291,7 +322,7 @@ pub fn export_acx(sound: &dyn Sound, out: &Path, progress: &dyn Fn(f32) -> bool)
         if !progress(0.2) {
             bail!("cancelled");
         }
-        encode(&framed, &lev, &tmp, total, &|p| progress(0.2 + 0.6 * p))?;
+        encode(&framed, &lev, &tmp, total, ends.dead, &|p| progress(0.2 + 0.6 * p))?;
         let l = measure(&tmp)?;
         let over = l.peak_db - -3.1;
         let done = over <= 0.0;
@@ -317,7 +348,8 @@ impl Drop for Cleanup<'_> {
     }
 }
 
-fn encode(sound: &dyn Sound, lev: &Leveler, out: &Path, total: u64, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+fn encode(sound: &dyn Sound, lev: &Leveler, out: &Path, total: u64, dead: bool, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+    let mut room = dead.then(Room::new);
     let mut enc = win::Encoder::create(out, MP3_RATE, KBPS)?;
     let mut rs = Resampler::new(sound.rate(), MP3_RATE);
     let mut lim = lev.start();
@@ -330,6 +362,9 @@ fn encode(sound: &dyn Sound, lev: &Leveler, out: &Path, total: u64, progress: &d
         seed as f32 / u32::MAX as f32
     };
     let mut to_pcm = |low: &mut Vec<f32>, enc: &mut win::Encoder| -> Result<()> {
+        if let Some(r) = room.as_mut() {
+            low.iter_mut().for_each(|v| *v += r.next());
+        }
         pcm.clear();
         // Triangular dither: rounding to 16 bits then sounds like faint even hiss.
         pcm.extend(low.drain(..).map(|v| (v * 32767.0 + noise() - noise()).round().clamp(-32768.0, 32767.0) as i16));
@@ -679,6 +714,31 @@ mod tests {
             assert!((-78.0..-70.0).contains(&head) && (-78.0..-70.0).contains(&tail), "{head} {tail}");
         }
         assert!(plan_ends(&Mem(vec![0.0; 96_000], rate)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dead_silent_pauses_get_a_room() {
+        let dir = std::env::temp_dir().join(format!("voice-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("room.mp3");
+        // One second of tone, one of nothing at all: what a hard gate leaves.
+        let x: Vec<f32> = (0..12 * 48_000).map(|i| if (i / 48_000) % 2 == 0 { 0.0 } else { (i as f32 * 0.03).sin() * 0.1 }).collect();
+        let sound = Mem(x, 48_000);
+        let ends = plan_ends(&sound).unwrap();
+        assert!(ends.dead);
+        // Without it the MP3 is as empty as the recording.
+        let framed = Framed { sound: &sound, ends: &ends };
+        let lev = Leveler::plan(-3.6, &mut |sink| framed.play(sink)).unwrap();
+        encode(&framed, &lev, &out, 1, false, &|_| true).unwrap();
+        let before = measure(&out).unwrap().noise_floor_db;
+        let l = export_acx(&sound, &out, &|_| true).unwrap();
+        println!("pauses {before:.1} -> {:.1} dB", l.noise_floor_db);
+        assert!(before < -90.0, "{before}");
+        assert!((-78.0..-72.0).contains(&l.noise_floor_db) && l.acx().all_ok(), "{l:?}");
+        // A recording with a room of its own is left alone.
+        assert!(!plan_ends(&Mem(talk(48_000, 12.0, 0.2, 11.8), 48_000)).unwrap().dead);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(windows)]

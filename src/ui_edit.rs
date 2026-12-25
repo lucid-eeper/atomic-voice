@@ -598,7 +598,7 @@ impl VoiceApp {
                 act = id;
             }
         }
-        let tip = if has { "Saves the edited sound as the MP3 to upload to ACX: its loudness and peaks, room tone at both ends, 192 kbit/s. The original stays as it is." } else { "Open a file first" };
+        let tip = if has { "Saves the edited sound as the MP3 to upload to ACX: its loudness and peaks, room tone at both ends and in dead silent pauses, 192 kbit/s. The original stays as it is." } else { "Open a file first" };
         if btn(ui, pal, "mp3", r_mp3, None, mp3, 13.0, Look::Outline, has && !busy && total > 0).on_hover_text(tip).clicked() {
             act = "mp3";
         }

@@ -23,6 +23,8 @@
 - Clearer sound in calls and recordings of the virtual mic: the step that keeps two devices in time no longer dulls the treble (it lost up to 3 dB at 16 kHz, and the amount kept changing). The headphone monitor gets the same fix, and skipping ahead after a hiccup no longer clicks.
 - The compressor no longer adds a slight roughness to low voices. Your settings sound as loud as before.
 - Safer takes: a recording is saved every second, so if the app crashes you lose at most about the last second. If the disk fills up or the drive is unplugged, recording stops at once and tells you.
+- ACX MP3s no longer have dead silent pauses. Strong noise removal can leave nothing at all between the words, and narrators report files turned down for that. Such a file now gets a room tone too faint to hear.
+- The setup guide says to turn off noise removal in Discord and other apps: two at once can make a voice sound robotic.
 - Very long recordings are safe: a WAV file can hold about 8 hours (6 in 32-bit). Before that the app ends the take and goes straight on in the next one. Until now such a file seemed to be only minutes long.
 - Loading your own preset now also brings back the high cut and the gate's range, hold and release.
 - A take that ends at the bottom of a page no longer counts as a take of the first sentence on the next page, which could replace a good one with silence.
