@@ -189,11 +189,13 @@ impl TakeBook {
     fn prune_missing(&mut self) {
         // A damaged list must not point past the files it has.
         let n = self.files.len();
-        if self.marks.iter().any(|m| m.file >= n) {
+        let good = |m: &Mark| m.file < n && m.start >= 0.0 && m.end >= m.start;
+        self.keepers.retain(|_, m| *m < self.marks.len());
+        if !self.marks.iter().all(good) {
             let old = std::mem::take(&mut self.marks);
             let mut new_idx = vec![None; old.len()];
             for (i, m) in old.into_iter().enumerate() {
-                if m.file < n {
+                if good(&m) {
                     new_idx[i] = Some(self.marks.len());
                     self.marks.push(m);
                 }
@@ -427,10 +429,13 @@ mod tests {
         tb.add_take("ext".into(), Path::new(&free).join("takes").join("a.wav"), &[(3, 0.0, 1.0)]);
         tb.add_take("deleted".into(), std::env::temp_dir().join("av-no-such-take.wav"), &[(4, 0.0, 1.0)]);
         tb.marks.push(Mark { sentence: 9, file: 77, start: 0.0, end: 1.0 });
+        tb.marks.push(Mark { sentence: 9, file: 0, start: 5.0, end: 1.0 });
+        tb.keepers.insert(9, 99);
         tb.prune_missing();
         assert_eq!(tb.files.len(), 1);
         assert_eq!(tb.files[0].name, "ext");
         assert_eq!(tb.marks.len(), 1);
+        assert!(tb.keepers.is_empty());
         assert_eq!(tb.marks[0].sentence, 3);
     }
 

@@ -345,8 +345,8 @@ impl VoiceApp {
             match r {
                 Ok(src) => {
                     let restore = self.ed.restore.take().filter(|s| s.path == path);
-                    self.ed.tl = restore.as_ref().map(|s| s.timeline.clone()).unwrap_or_else(|| Timeline::whole(src.frames));
-                    self.ed.cursor = restore.as_ref().map(|s| s.cursor).unwrap_or(0);
+                    self.ed.tl = restore.as_ref().map(|s| s.timeline.clone()).filter(|t| t.fits(src.frames)).unwrap_or_else(|| Timeline::whole(src.frames));
+                    self.ed.cursor = restore.as_ref().map_or(0, |s| s.cursor.min(self.ed.tl.len()));
                     self.ed.undo.clear();
                     self.ed.redo.clear();
                     self.ed.sel = None;

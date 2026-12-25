@@ -417,6 +417,11 @@ impl Timeline {
         Timeline { clips: if frames > 0 { vec![Clip { start: 0, len: frames, g0: 1.0, g1: 1.0 }] } else { Vec::new() }, fixes: Vec::new() }
     }
 
+    /// Every clip is inside a file of `frames` frames (a saved edit can be damaged).
+    pub fn fits(&self, frames: u64) -> bool {
+        self.clips.iter().all(|c| c.len > 0 && c.start.checked_add(c.len).is_some_and(|end| end <= frames) && c.g0.is_finite() && c.g1.is_finite())
+    }
+
     pub fn len(&self) -> u64 {
         self.clips.iter().map(|c| c.len).sum()
     }
@@ -897,6 +902,8 @@ mod tests {
     #[test]
     fn timeline_cut_paste_delete_and_undo_by_snapshot() {
         let mut tl = Timeline::whole(1000);
+        assert!(tl.fits(1000) && !tl.fits(999));
+        assert!(!Timeline { clips: vec![Clip { start: u64::MAX, len: 5, g0: 1.0, g1: 1.0 }], fixes: vec![] }.fits(1000));
         let before = tl.clone();
         let piece = tl.copy(100, 200);
         assert_eq!(piece, vec![Clip { start: 100, len: 100, g0: 1.0, g1: 1.0 }]);
