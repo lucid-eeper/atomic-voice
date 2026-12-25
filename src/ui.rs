@@ -472,7 +472,13 @@ impl VoiceApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let saved: Option<Settings> = cc.storage.and_then(|st| eframe::get_value(st, SETTINGS_KEY));
         let first_run = saved.is_none();
-        let mut s: Settings = saved.unwrap_or_default();
+        if let Some(t) = cc.storage.filter(|_| first_run).and_then(|st| st.get_string(SETTINGS_KEY)) {
+            // Settings of another version or damaged ones: they are about to be replaced.
+            if let Some(d) = play::app_data_dir() {
+                let _ = std::fs::write(d.join("settings-unreadable.txt"), t);
+            }
+        }
+        let mut s: Settings = saved.unwrap_or_default().repaired();
         if first_run {
             // New installs start with only Chain; Audiobook and Booth are opened from the + tab.
             // Existing users keep the tabs they had (missing fields default to open).
@@ -3560,6 +3566,9 @@ pub fn run() -> eframe::Result {
     let storage_file = std::env::var_os("AV_TEST_PROFILE")
         .map(|d| PathBuf::from(d).join("app.ron"))
         .or_else(|| eframe::storage_dir("Atomic Voice").map(|d| d.join("app.ron")));
+    if let Some(p) = &storage_file {
+        crate::settings::keep_copy(p);
+    }
     #[cfg(windows)]
     {
         // RTX noise removal needs the GPU at full clock; see nvprofile.rs.

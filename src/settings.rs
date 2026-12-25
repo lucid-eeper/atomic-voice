@@ -427,6 +427,61 @@ pub struct Settings {
     pub nv_profile_consent: Option<bool>,
 }
 
+/// Before the settings are read: if the file was cut off or emptied (the power went while it was
+/// written), take the copy from the last start; if it is whole, it becomes the copy.
+pub fn keep_copy(file: &std::path::Path) {
+    let copy = file.with_extension("ron.bak");
+    let whole = |p: &std::path::Path| std::fs::read_to_string(p).is_ok_and(|t| t.trim().starts_with('{') && t.trim().ends_with('}') && t.contains(':'));
+    let (from, to) = if whole(file) {
+        (file, copy.as_path())
+    } else if whole(&copy) {
+        (copy.as_path(), file)
+    } else {
+        return;
+    };
+    let part = file.with_extension("ron.part");
+    if std::fs::copy(from, &part).is_ok() {
+        let _ = std::fs::rename(&part, to);
+    }
+}
+
+/// JSON has no infinity: such numbers are `null` in it. Puts what `standard` has in their place,
+/// true if there were any.
+fn fill_gaps(v: &mut serde_json::Value, standard: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (&mut *v, standard) {
+        (Value::Null, d) if !d.is_null() => {
+            *v = d.clone();
+            true
+        }
+        (Value::Object(m), Value::Object(d)) => m.iter_mut().fold(false, |any, (k, v)| fill_gaps(v, d.get(k).unwrap_or(&Value::Null)) | any),
+        (Value::Array(a), Value::Array(d)) if a.len() == d.len() => a.iter_mut().zip(d).fold(false, |any, (v, d)| fill_gaps(v, d) | any),
+        (Value::Array(a), _) => {
+            // Lists of the person's own things (presets, boxes): one with such a number goes. A
+            // place or a size is unknown as a whole.
+            let before = a.len();
+            a.retain(|v| !gap(v));
+            let lost = a.len() < before;
+            if lost && standard.is_null() {
+                *v = Value::Null;
+            }
+            lost
+        }
+        _ => false,
+    }
+}
+
+/// A list of numbers with a `null` in it, at any depth. (Elsewhere `null` can mean "not chosen".)
+fn gap(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.iter().any(gap),
+        Value::Object(m) => m.iter().any(|(k, v)| if v.is_null() { !matches!(k.as_str(), "fx2") } else { gap(v) }),
+        _ => false,
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let p = Params::default();
@@ -757,6 +812,21 @@ impl Settings {
     }
 
     /// Seed the 3 starter presets into `custom_presets` once so users can edit, rename, or delete them.
+    /// Numbers that are none (a damaged file) get their standard value; one of them would make
+    /// the sound or the window disappear, and they would be saved again and again.
+    pub fn repaired(self) -> Self {
+        let standard = Settings::default();
+        let (Ok(mut v), Ok(d)) = (serde_json::to_value(&self), serde_json::to_value(&standard)) else { return self };
+        if !fill_gaps(&mut v, &d) {
+            return self;
+        }
+        match serde_json::from_value::<Settings>(v) {
+            // The script is not written with the rest.
+            Ok(s) => Settings { reader_text: self.reader_text, ..s },
+            Err(_) => standard,
+        }
+    }
+
     pub fn ensure_presets_seeded(&mut self) {
         if self.presets_seeded {
             return;
@@ -981,6 +1051,44 @@ fn one_f32() -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn settings_cut_off_by_a_power_cut_come_back() {
+        let dir = std::env::temp_dir().join(format!("av-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("app.ron");
+        let read = || std::fs::read_to_string(&f).unwrap_or_default();
+        keep_copy(&f); // a new PC: nothing there
+        assert!(!f.exists());
+        let good = "{\n    \"voice-settings\": \"(theme:Dark)\",\n}";
+        std::fs::write(&f, good).unwrap();
+        keep_copy(&f);
+        for bad in ["", "{\n    \"voice-set", "\0\0\0\0\0\0"] {
+            std::fs::write(&f, bad).unwrap();
+            keep_copy(&f);
+            assert_eq!(read(), good);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numbers_that_are_none_get_their_standard_value() {
+        let mut s = Settings { theme: Theme::Light, input_gain_db: f32::INFINITY, win_pos: Some([f32::NAN, 1.0]), reader_text: "book".into(), ..Settings::default() };
+        s.ensure_presets_seeded();
+        let presets = s.custom_presets.len();
+        s.custom_presets[0].comp_ratio = f32::NAN;
+        s.eq_gain_db[1] = f32::NEG_INFINITY;
+        let r = s.repaired();
+        assert!(r.theme == Theme::Light && r.win_pos.is_none() && r.reader_text == "book");
+        assert_eq!((r.input_gain_db, r.eq_gain_db[1]), (Settings::default().input_gain_db, Settings::default().eq_gain_db[1]));
+        assert_eq!(r.custom_presets.len(), presets - 1);
+        // Nothing else is touched, a choice left open least of all.
+        let mut fine = Settings::default();
+        fine.ensure_presets_seeded();
+        let before = serde_json::to_string(&fine).unwrap();
+        assert!(!fill_gaps(&mut serde_json::to_value(&fine).unwrap(), &serde_json::to_value(Settings::default()).unwrap()));
+        assert_eq!(serde_json::to_string(&fine.repaired()).unwrap(), before);
+    }
 
     #[test]
     fn older_settings_keep_workspace_tabs_open() {

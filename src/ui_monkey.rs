@@ -182,6 +182,76 @@ fn check(r: &mut Rig) {
     assert_eq!(serde_json::to_string(&back).unwrap(), text, "settings change when read again");
 }
 
+/// Something in the settings becomes something no app would write.
+fn spoil(v: &mut serde_json::Value, d: &mut Dice, path: &mut String) {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) if !m.is_empty() => {
+            let k = m.keys().nth(d.below(m.len())).unwrap().clone();
+            *path += &format!(".{k}");
+            spoil(&mut m[&k], d, path);
+        }
+        Value::Array(a) if !a.is_empty() => {
+            let k = d.below(a.len());
+            *path += &format!("[{k}]");
+            match d.below(8) {
+                0 => a.clear(),
+                1 => a.truncate(k),
+                2 => a.resize(300, a[k].clone()),
+                _ => spoil(&mut a[k], d, path),
+            }
+        }
+        Value::Number(n) => {
+            *v = if n.is_f64() {
+                serde_json::json!(d.one(&[0.0, -1.0, 1e-30, 0.5, 100.0, 1e9, -1e9, 1e30, -1e30, 1e300, -1e300]))
+            } else {
+                serde_json::json!(d.one(&[0i64, 1, 5, 99, 65_536, i32::MAX as i64, u32::MAX as i64, i64::MAX]))
+            };
+            *path += &format!(" = {v}");
+        }
+        Value::Bool(b) => {
+            *b = !*b;
+            *path += " flipped";
+        }
+        Value::String(t) => {
+            *t = d.one(&WORDS).to_string();
+            *path += &format!(" = {t:?}");
+        }
+        // Missing ones: mostly places and sizes.
+        _ => {
+            let x = d.one(&[0.0, -1e9, 1e30, 1e300]);
+            *v = serde_json::json!([x, x]);
+            *path += &format!(" = {v}");
+        }
+    }
+}
+
+#[test]
+fn strange_settings_break_nothing() {
+    crate::hands::keep_off();
+    let (first, count, steps) = (number("AV_SEED", 1), number("AV_SEEDS", 10), number("AV_STEPS", 12));
+    let (mut failed, mut read) = (Vec::new(), 0);
+    let mut plain = Settings { ws_audiobook: true, ws_booth: true, ws_edit: true, ..Settings::default() };
+    plain.ensure_presets_seeded();
+    let plain = serde_json::to_value(plain).unwrap();
+    for seed in first..first + count {
+        let mut d = Dice((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (mut v, mut what) = (plain.clone(), String::new());
+        for _ in 0..1 + d.below(4) {
+            spoil(&mut v, &mut d, &mut what);
+        }
+        // What cannot be read at all is the business of `settings::load`.
+        let Ok(s) = serde_json::from_value::<Settings>(v).map(Settings::repaired) else { continue };
+        read += 1;
+        if let Err(e) = run_with(seed as u64, steps, s) {
+            eprintln!("{what}\n{e}\n");
+            failed.push(seed);
+        }
+    }
+    eprintln!("{read} of {count} could be read");
+    assert!(failed.is_empty(), "seeds {failed:?} failed");
+}
+
 fn run(seed: u64, steps: usize) -> Result<(), String> {
     let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let s = Settings {
@@ -191,6 +261,11 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         chain_view: d.one(&[ChainView::Voice, ChainView::Boxes]),
         ..Settings::default()
     };
+    run_with(d.next(), steps, s)
+}
+
+fn run_with(seed: u64, steps: usize, s: Settings) -> Result<(), String> {
+    let mut d = Dice(seed | 1);
     let mut last = Vec::new();
     let res = catch_unwind(AssertUnwindSafe(|| {
         let mut r = Rig::with(s);
