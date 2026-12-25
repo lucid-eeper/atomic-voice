@@ -141,7 +141,7 @@
           link.href = '/changelog.html';
           line.appendChild(link);
           line.appendChild(document.createTextNode(' · '));
-          const off = el('a', null, 'Offline installer');
+          const off = el('a', null, 'How to install');
           off.href = '#download';
           line.appendChild(off);
           meta.appendChild(line);
