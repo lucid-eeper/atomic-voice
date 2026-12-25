@@ -287,6 +287,7 @@ impl VoiceApp {
             None if matches!(t.as_str(), "tidy" | "tidied" | "redo") => {} // opens with the file, see `tick_edit`
             None if t == "words" => self.open_words(),
             None if t == "book" => self.open_bookout(),
+            None if t == "apps" => self.go_to_tool(settings_ui::GoTool::Apps),
             _ => self.open_voice_check(),
         }
     }
