@@ -1,15 +1,15 @@
 {
-    "version":  "0.2.32",
-    "sha256":  "726fa1bfd9dce3fa198b011a920de5730e068b59450e4527fe2a93c38419efc0",
-    "size":  59072411,
+    "version":  "0.3.0",
+    "sha256":  "1fff9e12b8a07e64bbb8b15f7872d53043d5b57f59a981e4e815763410752a5b",
+    "size":  59661949,
     "chunks":  [
-                   "v0.2.32-part00",
-                   "v0.2.32-part01",
-                   "v0.2.32-part02",
-                   "v0.2.32-part03"
+                   "v0.3.0-part00",
+                   "v0.3.0-part01",
+                   "v0.3.0-part02",
+                   "v0.3.0-part03"
                ],
     "url":  "https://voice.lucideeper.com/download/AtomicVoiceSetup.exe",
-    "notes":  "Your voice no longer goes silent until you restart audio, RTX noise removal asks before adding its NVIDIA setting, the headphone monitor is capped at -1 dBFS, and a new Licences row lists every library in the app. AI Voice is paused in public builds while its legal requirements are reviewed.",
-    "sig":  "9872202a3a42d131a9d9efcd80250bcff03011e91063f8bc737c6507d18ca37db57f578ec754549d5e908dc24c2cdd781b68c2b4005254529d819f4549468c01",
-    "released_at":  "2026-12-20T17:25:30.4018616Z"
+    "notes":  "A new look: watch your voice travel through every effect, click one to change it, or wire it yourself in Boxes; VOICE CHECK sets up the app for your voice, your mic and your room; Noise removal hears a quiet or loud mic at its best level, mic gain goes up to +40 dB, and switching noise removal no longer interrupts your voice; AUDIOBOOK can check a take against your script, read a sentence again, keep notes for hard words and save every chapter as an MP3 for ACX; EDIT can clean up pauses, breaths and clicks, and run a finished recording through your effects; Hold to talk, a warning when you talk while muted, and presets that follow your apps; Safer takes: saved every second, and the take list follows your save folder; Clearer sound, fewer short dropouts, and far less memory when the app stays open for days",
+    "sig":  "9703fbcd3965263947e54d65fe7e263c6ed76e1da0256d75a488c8dbb9f93bb3acd3b46bdd9c13603ac37569461ca21dd4d3f87cd19050c2acf3385b19fd370e",
+    "released_at":  "2026-12-25T18:06:13.2174753Z"
 }

@@ -1,5 +1,19 @@
 [
     {
+        "version":  "v0.3.0",
+        "title":  "A New Look for Your Voice",
+        "items":  [
+                      "A new look: watch your voice travel through every effect, click one to change it, or wire it yourself in Boxes",
+                      "VOICE CHECK sets up the app for your voice, your mic and your room",
+                      "Noise removal hears a quiet or loud mic at its best level, mic gain goes up to +40 dB, and switching noise removal no longer interrupts your voice",
+                      "AUDIOBOOK can check a take against your script, read a sentence again, keep notes for hard words and save every chapter as an MP3 for ACX",
+                      "EDIT can clean up pauses, breaths and clicks, and run a finished recording through your effects",
+                      "Hold to talk, a warning when you talk while muted, and presets that follow your apps",
+                      "Safer takes: saved every second, and the take list follows your save folder",
+                      "Clearer sound, fewer short dropouts, and far less memory when the app stays open for days"
+                  ]
+    },
+    {
         "version":  "v0.2.32",
         "title":  "Steadier Mic \u0026 Hearing Safety",
         "items":  [
