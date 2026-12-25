@@ -1,0 +1,290 @@
+//! Loads the built plugin the way Windows' audio engine does and checks it, with a second
+//! process as the app. Opens no audio device and changes nothing on the PC.
+//!
+//!     cargo run --release --example check -- target/release/atomic_voice_apo.dll
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Windows only");
+}
+
+#[cfg(windows)]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--app") => win::app(&args[2]),
+        Some(dll) => win::host(dll),
+        None => eprintln!("usage: check <atomic_voice_apo.dll>"),
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use atomic_voice_apo::block::mode;
+    use atomic_voice_apo::link::AppEnd;
+    use atomic_voice_apo::shared::Shared;
+    use atomic_voice_apo::CLSID;
+    use std::ffi::c_void;
+    use std::mem::ManuallyDrop;
+    use std::process::{Child, Command};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
+    use windows::core::{implement, IUnknown, Interface, Result, BOOL, GUID, HRESULT, HSTRING, PCSTR};
+    use windows::Win32::Foundation::{CLASS_E_NOAGGREGATION, E_NOTIMPL};
+    use windows::Win32::Media::Audio::Apo::*;
+    use windows::Win32::Media::Audio::WAVEFORMATEX;
+    use windows::Win32::System::Com::{CoTaskMemFree, IClassFactory};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    const RATE: usize = 48_000;
+    const N: usize = 480;
+
+    /// The app: answers with the voice upside down, so it can be told from the plain mic.
+    pub fn app(how: &str) {
+        let m = if how == "muted" { mode::MUTED } else { mode::ON };
+        let shared = loop {
+            match Shared::open() {
+                Ok(s) => break s,
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        let mut end = AppEnd::default();
+        let mut x = [0f32; N];
+        loop {
+            shared.wait(50);
+            end.poll(shared.block(), m);
+            while end.read(shared.block(), &mut x) {
+                x.iter_mut().for_each(|v| *v = -*v);
+                end.write(shared.block(), &x);
+            }
+        }
+    }
+
+    #[implement(IAudioMediaType)]
+    struct Media(UNCOMPRESSEDAUDIOFORMAT);
+
+    impl IAudioMediaType_Impl for Media_Impl {
+        fn IsCompressedFormat(&self) -> Result<BOOL> {
+            Ok(false.into())
+        }
+        fn IsEqual(&self, _: windows::core::Ref<IAudioMediaType>) -> Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetAudioFormat(&self) -> *mut WAVEFORMATEX {
+            std::ptr::null_mut()
+        }
+        fn GetUncompressedAudioFormat(&self, out: *mut UNCOMPRESSEDAUDIOFORMAT) -> Result<()> {
+            unsafe { *out = self.0 };
+            Ok(())
+        }
+    }
+
+    fn media(rate: usize, channels: u32, bits: u32) -> IAudioMediaType {
+        Media(UNCOMPRESSEDAUDIOFORMAT {
+            guidFormatType: GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71),
+            dwSamplesPerFrame: channels,
+            dwBytesPerSampleContainer: bits / 8,
+            dwValidBitsPerSample: bits,
+            fFramesPerSecond: rate as f32,
+            dwChannelMask: 0,
+        })
+        .into()
+    }
+
+    struct Plugin {
+        apo: IAudioProcessingObject,
+        rt: IAudioProcessingObjectRT,
+        config: IAudioProcessingObjectConfiguration,
+        /// Released last: the plugin counts on its outer object.
+        _inner: IUnknown,
+        _outer: IUnknown,
+        at: usize,
+        out: Vec<f32>,
+        slowest: Duration,
+    }
+
+    impl Plugin {
+        fn new(factory: &IClassFactory) -> Plugin {
+            unsafe {
+                let outer: IUnknown = media(RATE, 1, 32).cast().unwrap();
+                // Inside another object only its bare identity may be asked for.
+                let refused: Result<IAudioProcessingObject> = factory.CreateInstance(&outer);
+                assert_eq!(refused.err().unwrap().code(), CLASS_E_NOAGGREGATION);
+                let inner: IUnknown = factory.CreateInstance(&outer).unwrap();
+                let apo: IAudioProcessingObject = inner.cast().unwrap();
+                // A public interface must answer with the outer object's identity.
+                assert_eq!(apo.cast::<IUnknown>().unwrap(), outer);
+                assert!(inner.cast::<IAudioSystemEffects>().is_ok());
+                let init = 0u32;
+                apo.Initialize(std::slice::from_raw_parts((&init as *const u32).cast(), 4)).unwrap();
+                Plugin {
+                    rt: inner.cast().unwrap(),
+                    config: inner.cast().unwrap(),
+                    apo,
+                    _inner: inner,
+                    _outer: outer,
+                    at: 0,
+                    out: vec![],
+                    slowest: Duration::ZERO,
+                }
+            }
+        }
+
+        fn lock(&mut self, rate: usize, period: usize) {
+            let d = APO_CONNECTION_DESCRIPTOR {
+                u32MaxFrameCount: period as u32,
+                pFormat: ManuallyDrop::new(Some(media(rate, 1, 32))),
+                ..Default::default()
+            };
+            let list = [&d as *const _];
+            unsafe { self.config.LockForProcess(&list, &list) }.unwrap();
+            drop(ManuallyDrop::into_inner(d.pFormat));
+            self.at = 0;
+            self.out.clear();
+        }
+
+        fn unlock(&mut self) {
+            unsafe { self.config.UnlockForProcess() }.unwrap();
+        }
+
+        /// Calls at the pace of a real microphone.
+        fn run(&mut self, calls: usize) {
+            let start = Instant::now();
+            for k in 0..calls {
+                let mut b = tone(self.at, N);
+                let mut p = APO_CONNECTION_PROPERTY {
+                    pBuffer: b.as_mut_ptr() as usize,
+                    u32ValidFrameCount: N as u32,
+                    u32BufferFlags: BUFFER_VALID,
+                    u32Signature: 0,
+                };
+                let t = Instant::now();
+                let mut out = &mut p as *mut _;
+                let input = out as *const _;
+                unsafe { self.rt.APOProcess(1, &input, 1, &mut out) };
+                self.slowest = self.slowest.max(t.elapsed());
+                assert_eq!(p.u32ValidFrameCount, N as u32);
+                self.at += N;
+                self.out.extend(b);
+                let due = start + Duration::from_millis(10 * (k as u64 + 1));
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            }
+        }
+
+        /// The last `calls` blocks compared with the mic `delay` samples earlier, times `sign`.
+        fn is(&self, calls: usize, delay: usize, sign: f32) -> bool {
+            let from = self.at - calls * N;
+            self.out[from..].iter().zip(tone(from - delay, calls * N)).all(|(a, b)| (a - b * sign).abs() < 1e-5)
+        }
+    }
+
+    fn tone(at: usize, n: usize) -> Vec<f32> {
+        // A slow sweep, so that no other moment looks the same.
+        (at..at + n).map(|i| { let t = i as f64 / RATE as f64; (0.5 * (std::f64::consts::TAU * (200.0 + 7.0 * t) * t).sin()) as f32 }).collect()
+    }
+
+    struct App(Child);
+
+    impl App {
+        fn start(how: &str) -> App {
+            App(Command::new(std::env::current_exe().unwrap()).args(["--app", how]).spawn().unwrap())
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn ok(what: &str) {
+        println!("ok   {what}");
+    }
+
+    pub fn host(dll: &str) {
+        type GetClass = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+        let path = std::fs::canonicalize(dll).unwrap();
+        let factory: IClassFactory = unsafe {
+            let lib = LoadLibraryW(&HSTRING::from(path.as_os_str())).unwrap();
+            let get: GetClass = std::mem::transmute(GetProcAddress(lib, PCSTR(c"DllGetClassObject".as_ptr().cast())).unwrap());
+            let mut out = std::ptr::null_mut();
+            get(&CLSID, &IClassFactory::IID, &mut out).ok().unwrap();
+            IClassFactory::from_raw(out)
+        };
+        let mut p = Plugin::new(&factory);
+        ok("made inside another object, as Windows does");
+
+        unsafe {
+            let r = p.apo.GetRegistrationProperties().unwrap();
+            assert_eq!((*r).clsid, CLSID);
+            CoTaskMemFree(Some(r as *const c_void));
+            assert!(p.apo.IsInputFormatSupported(None, &media(RATE, 2, 32)).is_ok());
+            assert!(p.apo.IsInputFormatSupported(None, &media(RATE, 1, 16)).is_err());
+            assert!(p.apo.IsInputFormatSupported(&media(44_100, 1, 32), &media(RATE, 1, 32)).is_err());
+            assert!(p.config.UnlockForProcess().is_err());
+        }
+        ok("formats and wrong calls are answered properly");
+
+        p.lock(RATE, N);
+        p.run(100);
+        assert!(p.out == tone(0, 100 * N));
+        ok("no app: the mic passes bit for bit");
+
+        let app = App::start("on");
+        p.run(300);
+        let wait = Shared::open().unwrap().block().wait.load(Relaxed) as usize;
+        assert!(p.is(20, wait, -1.0), "voice not found at {wait}");
+        ok(&format!("the app's voice arrives {} ms later", wait * 1000 / RATE));
+
+        let before = Shared::open().unwrap().block().late.load(Relaxed);
+        p.run(1500);
+        let late = Shared::open().unwrap().block().late.load(Relaxed) - before;
+        println!("     15 s at the pace of a mic: {late} late samples, slowest call {} us", p.slowest.as_micros());
+
+        drop(app);
+        p.run(120);
+        assert!(p.is(20, 0, 1.0));
+        ok("app killed: the plain mic is back without delay");
+
+        let app = App::start("on");
+        p.run(150);
+        assert!(!p.is(20, 0, 1.0));
+        drop(app);
+        ok("app started again: joined in the running stream");
+
+        let app = App::start("muted");
+        p.run(150);
+        drop(app);
+        p.run(150);
+        assert!(p.out[p.at - 100 * N..].iter().all(|v| *v == 0.0));
+        p.unlock();
+        p.lock(RATE, N);
+        p.run(20);
+        assert!(p.out.iter().all(|v| *v == 0.0));
+        ok("app killed while muted: silent, also in the next stream");
+
+        let app = App::start("on");
+        p.run(150);
+        let mut second = Plugin::new(&factory);
+        second.lock(RATE, N);
+        second.run(20);
+        assert!(second.out == tone(0, 20 * N));
+        second.unlock();
+        drop(second);
+        ok("a second stream at the same time stays plain");
+
+        for _ in 0..200 {
+            p.unlock();
+            p.lock(RATE, N);
+            p.run(1);
+        }
+        p.run(150);
+        let wait = Shared::open().unwrap().block().wait.load(Relaxed) as usize;
+        assert!(p.is(20, wait, -1.0));
+        ok("200 streams in a row: still linked");
+        drop(app);
+        p.unlock();
+        println!("all passed");
+    }
+}

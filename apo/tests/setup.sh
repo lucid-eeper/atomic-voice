@@ -1,0 +1,66 @@
+#!/bin/sh
+# Tests install and remove of mic-setup on made-up microphones in a throw-away Wine registry.
+# Usage: tests/setup.sh <folder with mic-setup.exe and atomic_voice_apo.dll> <wine command...>
+set -u
+D=$1; shift
+W="$*"
+S="$W $D/mic-setup.exe"
+K='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture'
+FX='{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}'
+MODES='{d3993a3f-99c2-4402-b5ec-a92a0367664b},7'
+RAW='{8943b373-388c-4395-b557-bc6dbaffafdb},2'
+OFF='{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5'
+ME='C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94'
+OTHER='{A07032BF-3499-4A07-BDFA-FE0523773D7F}'
+fails=0
+reg() { $W reg "$@" >/dev/null 2>&1; }
+show() { $W reg query "$K\\$1" /s 2>/dev/null | tr -d '\r'; }
+says() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+mic() { reg add "$K\\$1" /v DeviceState /t REG_DWORD /d 1 /f; reg add "$K\\$1\\FxProperties" /f; reg add "$K\\$1\\Properties" /v "$RAW" /t REG_BINARY /d "$2" /f; }
+A='{00000000-0000-0000-0000-00000000000a}' # nothing on it, no raw stream
+B='{00000000-0000-0000-0000-00000000000b}' # maker's list of effects, raw stream
+C='{00000000-0000-0000-0000-00000000000c}' # someone else in our place
+E='{00000000-0000-0000-0000-00000000000e}' # enhancements off
+F='{00000000-0000-0000-0000-00000000000f}' # no effect list at all
+YES=0b00000001000000ffff0000
+NO=0b0000000100000000000000
+mic "$A" $NO; mic "$B" $YES; mic "$C" $NO; mic "$E" $NO
+reg add "$K\\$B\\FxProperties" /v "$FX,15" /t REG_MULTI_SZ /d "$OTHER" /f
+reg add "$K\\$B\\FxProperties" /v "$MODES" /t REG_MULTI_SZ /d '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}' /f
+reg add "$K\\$C\\FxProperties" /v "$FX,7" /t REG_SZ /d "$OTHER" /f
+reg add "$K\\$E\\FxProperties" /v "$OFF" /t REG_DWORD /d 1 /f
+reg add "$K\\$F" /v DeviceState /t REG_DWORD /d 1 /f
+
+for m in "$A" "$B"; do
+  before=$(show "$m")
+  $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+  during=$(show "$m")
+  says "$m: attached" 'printf "%s\n" "$during" | grep -qi "$ME"'
+  says "$m: registered" '$W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}\\InprocServer32" 2>/dev/null | grep -q atomic_voice_apo.dll'
+  $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+  says "$m: a second install is refused" 'test $? -ne 0 && test "$(show "$m")" = "$during"'
+  if [ "$m" = "$B" ]; then
+    says "$m: the maker's effect stays, first in the list" 'printf "%s\n" "$during" | grep -qi "$OTHER.*$ME"'
+    says "$m: offered a raw stream before" 'printf "%s\n" "$before" | grep -qi "0100000[0-9]*FFFF"'
+    says "$m: no raw stream offered any more" '! printf "%s\n" "$during" | grep -qi "0100000[0-9]*FFFF"'
+  fi
+  $S remove --registry-only >/dev/null
+  says "$m: removed without a trace" 'test "$(show "$m")" = "$before"'
+  says "$m: registration gone" '! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1'
+done
+
+for m in "$C" "$E" "$F" '{../../x}'; do
+  before=$(show "$m")
+  $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+  says "$m: refused and untouched" 'test $? -ne 0 && test "$(show "$m")" = "$before"'
+done
+
+# The driver rewrites its list while we are installed: keep the driver's, take out only ours.
+$S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+reg add "$K\\$B\\FxProperties" /v "$FX,15" /t REG_MULTI_SZ /d "$OTHER\\0{C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94}\\0{11111111-1111-1111-1111-111111111111}" /f
+$S remove --registry-only >/dev/null
+says "driver changed its list meanwhile: only ours is taken out" 'show "$B" | grep -qi "$OTHER.*11111111" && ! show "$B" | grep -qi "$ME"'
+$S remove --registry-only >/dev/null
+says "removing twice is harmless" 'test $? -eq 0'
+[ $fails -eq 0 ] && echo "all passed"
+exit $fails

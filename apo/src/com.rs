@@ -1,0 +1,504 @@
+//! The plugin as Windows sees it: a COM object the audio engine creates, sets up and calls.
+//!
+//! The engine makes its effects *aggregated*: the object lives inside one of the engine's own,
+//! and its public interfaces hand all questions about identity to that outer object. The
+//! `implement` macro of windows-rs cannot do that, so the tables are written out here.
+//!
+//! The engine never calls the set-up functions while `APOProcess` runs, and `APOProcess` must not
+//! allocate, lock or wait. No panic may leave this file: it would end Windows' audio engine.
+
+use crate::link::PluginEnd;
+use crate::shared::Shared;
+use std::cell::UnsafeCell;
+use std::ffi::c_void;
+use std::mem::offset_of;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr::{null_mut, NonNull};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use windows::Win32::Media::Audio::Apo::*;
+use windows::Win32::System::Com::{CoTaskMemAlloc, IClassFactory, IClassFactory_Impl};
+use windows_core::{implement, IUnknown, IUnknown_Vtbl, Interface, Ref, BOOL, GUID, HRESULT};
+
+/// `{C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94}`. Never change it: installed PCs refer to it.
+pub const CLSID: GUID = GUID::from_u128(0xC2C6A4F1_6E0B_4D0C_9A53_7D1E5B8F2A94);
+
+const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71);
+
+/// The shared memory, kept for as long as the engine keeps this DLL: a mute must outlast streams.
+static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+/// One stream at a time talks to the app. Others pass the mic on untouched.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+fn shared() -> Option<Arc<Shared>> {
+    let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Shared::create().ok().map(Arc::new);
+    }
+    slot.clone()
+}
+
+struct Linked {
+    shared: Arc<Shared>,
+    /// Only `None` while being dropped.
+    end: Option<PluginEnd>,
+}
+
+impl Linked {
+    fn new(rate: u32, period: usize) -> Option<Linked> {
+        let shared = shared()?;
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let end = PluginEnd::new(shared.block(), rate, period);
+        if end.is_none() {
+            BUSY.store(false, Ordering::Release);
+            return None;
+        }
+        shared.wake();
+        Some(Linked { shared, end })
+    }
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        if let Some(end) = self.end.take() {
+            end.end(self.shared.block());
+        }
+        self.shared.wake();
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+struct State {
+    initialized: bool,
+    locked: bool,
+    channels: usize,
+    rate: u32,
+    max_frames: usize,
+    linked: Option<Linked>,
+}
+
+#[repr(C)]
+struct Object {
+    apo: *const IAudioProcessingObject_Vtbl,
+    rt: *const IAudioProcessingObjectRT_Vtbl,
+    config: *const IAudioProcessingObjectConfiguration_Vtbl,
+    effects: *const IAudioSystemEffects_Vtbl,
+    /// The object's own identity, used by whoever owns it.
+    inner: *const IUnknown_Vtbl,
+    refs: AtomicU32,
+    /// Who answers for identity: the engine's object, or `inner` when there is none. Not
+    /// counted, as COM asks for.
+    outer: *mut c_void,
+    state: UnsafeCell<State>,
+}
+
+const APO: usize = offset_of!(Object, apo);
+const RT: usize = offset_of!(Object, rt);
+const CONFIG: usize = offset_of!(Object, config);
+const EFFECTS: usize = offset_of!(Object, effects);
+const INNER: usize = offset_of!(Object, inner);
+
+/// SAFETY: `this` is a pointer to the interface at offset `AT` of a live `Object`.
+unsafe fn object<'a, const AT: usize>(this: *mut c_void) -> &'a Object {
+    &*(this as *const u8).sub(AT).cast::<Object>()
+}
+
+/// SAFETY: as `object`, and the engine makes no two calls on one object at the same time.
+#[allow(clippy::mut_from_ref)]
+unsafe fn state<'a, const AT: usize>(this: *mut c_void) -> &'a mut State {
+    &mut *object::<AT>(this).state.get()
+}
+
+/// SAFETY: `unknown` is a live COM interface pointer.
+unsafe fn table<'a>(unknown: *mut c_void) -> &'a IUnknown_Vtbl {
+    &**unknown.cast::<*const IUnknown_Vtbl>()
+}
+
+unsafe extern "system" fn outer_query<const AT: usize>(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    let outer = object::<AT>(this).outer;
+    (table(outer).QueryInterface)(outer, iid, out)
+}
+
+unsafe extern "system" fn outer_add_ref<const AT: usize>(this: *mut c_void) -> u32 {
+    let outer = object::<AT>(this).outer;
+    (table(outer).AddRef)(outer)
+}
+
+unsafe extern "system" fn outer_release<const AT: usize>(this: *mut c_void) -> u32 {
+    let outer = object::<AT>(this).outer;
+    (table(outer).Release)(outer)
+}
+
+const fn outward<const AT: usize>() -> IUnknown_Vtbl {
+    IUnknown_Vtbl { QueryInterface: outer_query::<AT>, AddRef: outer_add_ref::<AT>, Release: outer_release::<AT> }
+}
+
+unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if iid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let iid = *iid;
+    let at = if iid == IUnknown::IID {
+        INNER
+    } else if iid == IAudioProcessingObject::IID {
+        APO
+    } else if iid == IAudioProcessingObjectRT::IID {
+        RT
+    } else if iid == IAudioProcessingObjectConfiguration::IID {
+        CONFIG
+    } else if iid == IAudioSystemEffects::IID {
+        EFFECTS
+    } else {
+        return E_NOINTERFACE;
+    };
+    let found = this.cast::<u8>().sub(INNER).add(at).cast::<c_void>();
+    // Through the interface itself, so that the public ones count on the outer object.
+    (table(found).AddRef)(found);
+    *out = found;
+    S_OK
+}
+
+unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+    object::<INNER>(this).refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+    let left = object::<INNER>(this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if left == 0 {
+        let whole = this.cast::<u8>().sub(INNER).cast::<Object>();
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(whole))));
+    }
+    left
+}
+
+static INNER_TABLE: IUnknown_Vtbl = IUnknown_Vtbl { QueryInterface: query, AddRef: add_ref, Release: release };
+
+// --- IAudioProcessingObject ---------------------------------------------------------------
+
+unsafe extern "system" fn reset(_this: *mut c_void) -> HRESULT {
+    S_OK
+}
+
+unsafe extern "system" fn get_latency(this: *mut c_void, time: *mut i64) -> HRESULT {
+    if time.is_null() {
+        return E_POINTER;
+    }
+    let s = state::<APO>(this);
+    *time = match &s.linked {
+        Some(l) if s.rate > 0 => l.shared.block().wait.load(Ordering::Relaxed) as i64 * 10_000_000 / s.rate as i64,
+        _ => 0,
+    };
+    S_OK
+}
+
+fn wide(text: &str) -> [u16; 256] {
+    let mut out = [0; 256];
+    for (o, c) in out[..255].iter_mut().zip(text.encode_utf16()) {
+        *o = c;
+    }
+    out
+}
+
+unsafe extern "system" fn get_registration(_this: *mut c_void, out: *mut *mut APO_REG_PROPERTIES) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = CoTaskMemAlloc(size_of::<APO_REG_PROPERTIES>()).cast();
+    if (*out).is_null() {
+        return E_OUTOFMEMORY;
+    }
+    // The installer writes the same values to the registry.
+    (*out).write(APO_REG_PROPERTIES {
+        clsid: CLSID,
+        Flags: APO_FLAG(APO_FLAG_DEFAULT.0 | APO_FLAG_INPLACE.0),
+        szFriendlyName: wide("Atomic Voice microphone"),
+        szCopyrightInfo: wide("Atomic Voice contributors, MIT OR Apache-2.0"),
+        u32MajorVersion: 1,
+        u32MinorVersion: 0,
+        u32MinInputConnections: 1,
+        u32MaxInputConnections: 1,
+        u32MinOutputConnections: 1,
+        u32MaxOutputConnections: 1,
+        u32MaxInstances: u32::MAX,
+        u32NumAPOInterfaces: 1,
+        iidAPOInterfaceList: [IAudioProcessingObject::IID],
+    });
+    S_OK
+}
+
+unsafe extern "system" fn initialize(this: *mut c_void, _size: u32, _data: *const u8) -> HRESULT {
+    let s = state::<APO>(this);
+    if s.initialized {
+        return APOERR_ALREADY_INITIALIZED;
+    }
+    s.initialized = true;
+    S_OK
+}
+
+fn format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
+    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+    // SAFETY: `f` is valid for writing.
+    unsafe { media.GetUncompressedAudioFormat(&mut f) }.ok()?;
+    // Windows runs effects in 32-bit float. Anything else is not ours to touch.
+    (f.guidFormatType == FLOAT
+        && f.dwBytesPerSampleContainer == 4
+        && f.dwValidBitsPerSample == 32
+        && (1..=32).contains(&f.dwSamplesPerFrame)
+        && (8_000.0..=384_000.0).contains(&f.fFramesPerSecond))
+    .then_some(f)
+}
+
+fn same_shape(a: &UNCOMPRESSEDAUDIOFORMAT, b: &UNCOMPRESSEDAUDIOFORMAT) -> bool {
+    a.dwSamplesPerFrame == b.dwSamplesPerFrame && a.fFramesPerSecond == b.fFramesPerSecond
+}
+
+/// The same question for both directions: this effect changes neither rate nor channels.
+unsafe extern "system" fn is_supported(_this: *mut c_void, opposite: *mut c_void, wanted: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let Some(wanted) = IAudioMediaType::from_raw_borrowed(&wanted) else { return E_POINTER };
+    let Some(f) = format(wanted) else { return APOERR_FORMAT_NOT_SUPPORTED };
+    if let Some(other) = IAudioMediaType::from_raw_borrowed(&opposite) {
+        if !format(other).is_some_and(|o| same_shape(&o, &f)) {
+            return APOERR_FORMAT_NOT_SUPPORTED;
+        }
+    }
+    *out = wanted.clone().into_raw();
+    S_OK
+}
+
+unsafe extern "system" fn get_channels(this: *mut c_void, out: *mut u32) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    let s = state::<APO>(this);
+    if !s.locked {
+        return APOERR_NOT_INITIALIZED;
+    }
+    *out = s.channels as u32;
+    S_OK
+}
+
+static APO_TABLE: IAudioProcessingObject_Vtbl = IAudioProcessingObject_Vtbl {
+    base__: outward::<APO>(),
+    Reset: reset,
+    GetLatency: get_latency,
+    GetRegistrationProperties: get_registration,
+    Initialize: initialize,
+    IsInputFormatSupported: is_supported,
+    IsOutputFormatSupported: is_supported,
+    GetInputChannelCount: get_channels,
+};
+
+// --- IAudioProcessingObjectConfiguration ----------------------------------------------------
+
+/// SAFETY: `list` holds one valid descriptor, as the engine promises.
+unsafe fn connection(count: u32, list: *const *const APO_CONNECTION_DESCRIPTOR) -> Result<(UNCOMPRESSEDAUDIOFORMAT, usize), HRESULT> {
+    if count != 1 || list.is_null() || (*list).is_null() {
+        return Err(APOERR_NUM_CONNECTIONS_INVALID);
+    }
+    let d = &**list;
+    let f = (*d.pFormat).as_ref().and_then(format).ok_or(APOERR_INVALID_CONNECTION_FORMAT)?;
+    Ok((f, d.u32MaxFrameCount as usize))
+}
+
+unsafe fn lock_stream(
+    s: &mut State,
+    n_in: u32,
+    inputs: *const *const APO_CONNECTION_DESCRIPTOR,
+    n_out: u32,
+    outputs: *const *const APO_CONNECTION_DESCRIPTOR,
+) -> Result<(), HRESULT> {
+    if !s.initialized {
+        return Err(APOERR_NOT_INITIALIZED);
+    }
+    if s.locked {
+        return Err(APOERR_APO_LOCKED);
+    }
+    let (fi, frames_in) = connection(n_in, inputs)?;
+    let (fo, frames_out) = connection(n_out, outputs)?;
+    if !same_shape(&fi, &fo) {
+        return Err(APOERR_INVALID_CONNECTION_FORMAT);
+    }
+    if frames_out < frames_in {
+        return Err(APOERR_INVALID_OUTPUT_MAXFRAMECOUNT);
+    }
+    s.channels = fi.dwSamplesPerFrame as usize;
+    s.rate = fi.fFramesPerSecond as u32;
+    s.max_frames = frames_in;
+    // Without a link (unusual format, no memory) the mic still works, just plain.
+    s.linked = Linked::new(s.rate, frames_in);
+    s.locked = true;
+    Ok(())
+}
+
+unsafe extern "system" fn lock(
+    this: *mut c_void,
+    n_in: u32,
+    inputs: *const *const APO_CONNECTION_DESCRIPTOR,
+    n_out: u32,
+    outputs: *const *const APO_CONNECTION_DESCRIPTOR,
+) -> HRESULT {
+    let s = state::<CONFIG>(this);
+    match catch_unwind(AssertUnwindSafe(|| lock_stream(s, n_in, inputs, n_out, outputs))) {
+        Ok(Ok(())) => S_OK,
+        Ok(Err(e)) => e,
+        Err(_) => E_FAIL,
+    }
+}
+
+unsafe extern "system" fn unlock(this: *mut c_void) -> HRESULT {
+    let s = state::<CONFIG>(this);
+    if !s.locked {
+        return APOERR_ALREADY_UNLOCKED;
+    }
+    s.locked = false;
+    let _ = catch_unwind(AssertUnwindSafe(|| s.linked = None));
+    S_OK
+}
+
+static CONFIG_TABLE: IAudioProcessingObjectConfiguration_Vtbl =
+    IAudioProcessingObjectConfiguration_Vtbl { base__: outward::<CONFIG>(), LockForProcess: lock, UnlockForProcess: unlock };
+
+// --- IAudioProcessingObjectRT ---------------------------------------------------------------
+
+unsafe extern "system" fn process(
+    this: *mut c_void,
+    n_in: u32,
+    inputs: *const *const APO_CONNECTION_PROPERTY,
+    n_out: u32,
+    outputs: *mut *mut APO_CONNECTION_PROPERTY,
+) {
+    if n_in != 1 || n_out != 1 || inputs.is_null() || outputs.is_null() {
+        return;
+    }
+    let (Some(input), Some(mut output)) = (NonNull::new((*inputs).cast_mut()), NonNull::new(*outputs)) else { return };
+    // Read first: input and output may be the same descriptor.
+    let (source, frames, flags) = {
+        let i = input.as_ref();
+        (i.pBuffer as *const f32, i.u32ValidFrameCount, i.u32BufferFlags)
+    };
+    let s = state::<RT>(this);
+    let target = output.as_ref().pBuffer as *mut f32;
+    if !s.locked || target.is_null() {
+        return;
+    }
+    let frames = (frames as usize).min(s.max_frames);
+    let samples = frames * s.channels;
+    if flags != BUFFER_VALID || source.is_null() {
+        std::ptr::write_bytes(target, 0, samples);
+    } else if !std::ptr::eq(source, target) {
+        std::ptr::copy(source, target, samples);
+    }
+    let mut linked = false;
+    if let Some(Linked { shared, end: Some(end) }) = &mut s.linked {
+        let sound = std::slice::from_raw_parts_mut(target, samples);
+        let channels = s.channels;
+        linked = catch_unwind(AssertUnwindSafe(|| end.process_frames(shared.block(), sound, channels))).is_ok();
+        shared.wake();
+        if !linked {
+            // A bug, not a reason to take the PC's sound down: silence now, plain mic from here on.
+            sound.fill(0.0);
+            // Freed later by `unlock`; freeing here could block.
+            std::mem::forget(end_link(&mut s.linked));
+        }
+    }
+    let o = output.as_mut();
+    o.u32ValidFrameCount = frames as u32;
+    // Silence stays marked as silence only when nothing could have been added to it.
+    o.u32BufferFlags = if linked || flags == BUFFER_VALID { BUFFER_VALID } else { BUFFER_SILENT };
+}
+
+/// Take the link out after a panic. BUSY stays set, so no later stream trusts it again.
+fn end_link(slot: &mut Option<Linked>) -> Option<Linked> {
+    slot.take()
+}
+
+unsafe extern "system" fn same_frames(_this: *mut c_void, frames: u32) -> u32 {
+    frames
+}
+
+static RT_TABLE: IAudioProcessingObjectRT_Vtbl = IAudioProcessingObjectRT_Vtbl {
+    base__: outward::<RT>(),
+    APOProcess: process,
+    CalcInputFrames: same_frames,
+    CalcOutputFrames: same_frames,
+};
+
+static EFFECTS_TABLE: IAudioSystemEffects_Vtbl = IAudioSystemEffects_Vtbl { base__: outward::<EFFECTS>() };
+
+// --- Creation -------------------------------------------------------------------------------
+
+/// Make one plugin, inside `outer` if that is not null.
+///
+/// # Safety
+/// `iid` and `out` are valid; `outer` is null or a live `IUnknown`.
+pub unsafe fn create_instance(outer: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if iid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if !outer.is_null() && *iid != IUnknown::IID {
+        return CLASS_E_NOAGGREGATION;
+    }
+    let object = Box::into_raw(Box::new(Object {
+        apo: &APO_TABLE,
+        rt: &RT_TABLE,
+        config: &CONFIG_TABLE,
+        effects: &EFFECTS_TABLE,
+        inner: &INNER_TABLE,
+        refs: AtomicU32::new(1),
+        outer,
+        state: UnsafeCell::new(State::default()),
+    }));
+    let inner = object.cast::<u8>().add(INNER).cast::<c_void>();
+    if outer.is_null() {
+        (*object).outer = inner;
+    }
+    let result = query(inner, iid, out);
+    release(inner);
+    result
+}
+
+#[implement(IClassFactory)]
+struct Factory;
+
+impl IClassFactory_Impl for Factory_Impl {
+    fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> windows_core::Result<()> {
+        let outer = outer.as_ref().map_or(null_mut(), |o| o.as_raw());
+        // SAFETY: COM's promise for this call.
+        unsafe { create_instance(outer, iid, out) }.ok()
+    }
+
+    fn LockServer(&self, _lock: BOOL) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// # Safety
+/// Called by COM.
+#[no_mangle]
+pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if class.is_null() || iid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if *class != CLSID {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    let factory: IClassFactory = Factory.into();
+    factory.query(iid, out)
+}
+
+/// Stay loaded: the shared memory carries a mute from one stream to the next.
+#[no_mangle]
+pub extern "system" fn DllCanUnloadNow() -> HRESULT {
+    S_FALSE
+}
