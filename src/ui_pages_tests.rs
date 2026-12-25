@@ -569,3 +569,37 @@ fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
     press(&mut r, "undo");
     assert_eq!(r.app.ed.tl, whole);
 }
+
+#[test]
+fn every_tool_opens_from_the_plus_menu() {
+    use settings_ui::GoTool;
+    let mut r = rig(AppPage::Chain);
+    // No file and no take: those only go to the right page. (The book is the sample.)
+    for t in GoTool::ALL {
+        r.app.go_to_tool(t);
+        r.rest();
+        assert!(r.app.page == t.page(), "{t:?}");
+        let book = matches!(t, GoTool::WordNotes | GoTool::SaveBook);
+        assert_eq!(r.app.tool.is_some(), book || t == GoTool::VoiceCheck, "{t:?}");
+        r.app.tool = None;
+    }
+    open_test_book(&mut r);
+    let f = open_test_sound(&mut r, "plus.wav");
+    for t in [GoTool::CleanUp, GoTool::UseChain, GoTool::WordNotes, GoTool::SaveBook] {
+        // From another tool on another page.
+        r.app.go_to_tool(GoTool::VoiceCheck);
+        r.rest();
+        r.app.go_to_tool(t);
+        r.rest();
+        assert!(r.app.page == t.page() && r.app.tool.is_some(), "{t:?}");
+    }
+    r.app.tool = None;
+    r.rest();
+    // All pages open: the + is still there and opens the list.
+    assert_eq!(r.app.open_tabs().len(), 4);
+    let plus = r.app.add_anchor.center();
+    r.click(plus);
+    r.rest();
+    assert!(r.app.add_menu_open);
+    let _ = std::fs::remove_file(f);
+}

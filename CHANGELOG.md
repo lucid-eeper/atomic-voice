@@ -1,6 +1,8 @@
 # Atomic Voice — Changelog
 
 ## Unreleased
+- Leaving the app open for days takes far less memory. With an NVIDIA graphics card it could reach gigabytes after a day or more. The settings file is also no longer written again every 30 seconds when nothing changed.
+- The + beside the page tabs lists every tool, with a line on what each one does, and takes you to it.
 - VOICE CHECK, in the preset menu: read a few lines, and the app works out the input gain, low cut, gate, EQ, de-esser, compressor and loudness for your voice, your mic and your room. Listen to yourself before and after, then choose. It is saved as the preset MY VOICE, and one click takes you back.
 - AUDIOBOOK: CHECK SCRIPT listens to a take and lists every word that was missed, added, read differently or said twice, and long pauses. Click a line to hear that place, or open it in EDIT. READ IT AGAIN takes you to that sentence, counts down, records it and brings you back to the list. With Follow on, it stops by itself when you have read it. It runs on your PC with a speech model from Settings.
 - EDIT: CLEAN UP finds long pauses, breaths and mouth clicks in a recording. It shows how many there are before it changes anything. Pauses get as short as you say, breaths get softer, and clicks are repaired from the sound around them. Use it on the whole file or on a selection. One undo brings everything back.

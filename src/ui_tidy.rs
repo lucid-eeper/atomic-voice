@@ -60,7 +60,7 @@ fn count(n: usize, one: &str) -> String {
 
 impl VoiceApp {
     pub(super) fn open_tidy(&mut self) {
-        let Some(src) = self.ed.src.clone() else { return };
+        let Some(src) = self.ed.src.clone().filter(|_| !self.ed.tl.is_empty()) else { return };
         self.stop_playback();
         self.tool = Some(tools::Tool::Tidy(Tidy {
             job: Some(tidy::scan(src, self.ed.tl.clone())),

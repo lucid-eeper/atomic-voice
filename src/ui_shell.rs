@@ -464,12 +464,11 @@ impl VoiceApp {
         // Tabs, centred in the window unless that would run into the name
         let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
         let tabs = self.open_tabs();
-        let can_add = tabs.len() < 4;
         let room = right - chip.right() - 28.0;
         let mut size = 13.0;
         let mut pad = 18.0;
         let total = |size: f32, pad: f32| {
-            tabs.iter().map(|pg| (measure_mono_text_w(ui, tab_label(*pg), size) + pad * 2.0).round() - 2.0).sum::<f32>() + if can_add { 34.0 } else { 2.0 }
+            tabs.iter().map(|pg| (measure_mono_text_w(ui, tab_label(*pg), size) + pad * 2.0).round() - 2.0).sum::<f32>() + 34.0
         };
         while total(size, pad) > room && size > 9.5 {
             size -= 0.5;
@@ -515,17 +514,12 @@ impl VoiceApp {
         if let Some(r) = active_rect {
             p.rect_stroke(r, 0.0, Stroke::new(2.0, pal.ink), egui::StrokeKind::Inside);
         }
-        if can_add {
-            let r = snap_rect(Rect::from_min_size(Pos2::new(tx, mid - 17.0), egui::vec2(34.0, 34.0)));
-            let resp = btn(ui, pal, "add_tab", r, Some(Ic::Plus), "", 12.0, Look::Outline, true).on_hover_text("Open Booth, Audiobook or Edit");
-            tx += 34.0;
-            if resp.clicked() {
-                self.add_menu_open = !self.add_menu_open;
-            }
-            self.add_anchor = r;
-        } else {
-            self.add_menu_open = false;
+        let r = snap_rect(Rect::from_min_size(Pos2::new(tx, mid - 17.0), egui::vec2(34.0, 34.0)));
+        tx += 34.0;
+        if btn(ui, pal, "add_tab", r, Some(Ic::Plus), "", 12.0, Look::Outline, true).on_hover_text("More pages and tools").clicked() {
+            self.add_menu_open = !self.add_menu_open;
         }
+        self.add_anchor = r;
         if let Some(pg) = close {
             self.close_workspace(pg);
         }

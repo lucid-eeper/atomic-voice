@@ -743,4 +743,82 @@ mod tests {
             }
         }
     }
+
+    /// Private memory of this process, bytes.
+    #[cfg(windows)]
+    fn private_bytes() -> usize {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            cb: u32,
+            faults: u32,
+            sizes: [usize; 9],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(p: isize, c: *mut Counters, cb: u32) -> i32;
+        }
+        let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+        // PrivateUsage, the last one.
+        c.sizes[8]
+    }
+
+    /// Does a mode need more and more memory? `AV_NS=<mode number>`, `AV_FRAMES`, 500 frames a
+    /// second so a running copy of the app keeps its share of the GPU.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn memory_over_time() {
+        let get = |k: &str, d: u32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (mode, frames) = (NsMode::from_u32(get("AV_NS", 4)), get("AV_FRAMES", 20_000));
+        let mut ns = Suppressor::new(mode != NsMode::Light, mode, 100.0, 0.0, 1.0).unwrap();
+        let mut out = [0f32; FRAME];
+        let (mut seed, mut start) = (1u32, 0);
+        for i in 0..frames {
+            let x: [f32; FRAME] = std::array::from_fn(|k| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((i as usize * FRAME + k) as f32 * 0.02).sin() * 0.1 + ((seed >> 16) as f32 / 65_536.0 - 0.5) * 0.02
+            });
+            ns.process(mode, &x, &mut out, 100.0, 0.0, 1.0, 1.0);
+            if i == 2_000 {
+                start = private_bytes();
+            }
+            if i > 2_000 && i % 3_000 == 0 {
+                let d = private_bytes() as f64 - start as f64;
+                println!("{mode:?} rtx {} frame {i}: {:.1} MB, {:+.0} bytes a frame", ns.has_rtx(), private_bytes() as f64 / 1e6, d / (i - 2_000) as f64);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// What a new thread and a look at the audio devices leave behind, with a mode loaded.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn memory_per_thread() {
+        let mode = NsMode::from_u32(std::env::var("AV_NS").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
+        let mut ns = Suppressor::new(mode != NsMode::Light, mode, 100.0, 0.0, 1.0).unwrap();
+        let (x, mut out) = ([0.01f32; FRAME], [0f32; FRAME]);
+        (0..200).for_each(|_| { ns.process(mode, &x, &mut out, 100.0, 0.0, 1.0, 1.0); });
+        let look = || {
+            let host = crate::devices::host(crate::devices::Backend::Wasapi).unwrap();
+            (crate::devices::names(&host, true), crate::devices::names(&host, false))
+        };
+        let kept = std::cell::Cell::new(0);
+        let run = |name: &str, f: &dyn Fn()| {
+            (0..30).for_each(|_| f());
+            let a = private_bytes();
+            (0..200).for_each(|_| f());
+            let per = (private_bytes() as f64 - a as f64) / 200.0 / 1024.0;
+            kept.set(kept.get() + 1);
+            println!("{mode:?} {name}: {per:+.1} KB each");
+        };
+        run("empty thread", &|| std::thread::spawn(|| ()).join().unwrap());
+        run("devices, same thread", &|| { look(); });
+        run("devices, new thread", &|| { std::thread::spawn(look).join().unwrap(); });
+        run("asio list, new thread", &|| { std::thread::spawn(crate::devices::asio_drivers).join().unwrap(); });
+        assert_eq!(kept.get(), 4);
+    }
 }

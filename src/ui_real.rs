@@ -204,6 +204,7 @@ impl VoiceApp {
             Ok("hear") => Some((shell::Menu::HearOn, Rect::from_min_size(Pos2::new(770.0, 600.0), egui::vec2(140.0, 36.0)))),
             _ => None,
         };
+        self.add_menu_open = std::env::var("AV_MENU").as_deref() == Ok("add");
         if std::env::var_os("AV_ALL_TABS").is_some() {
             (self.s.ws_audiobook, self.s.ws_booth, self.s.ws_edit) = (true, true, true);
         }

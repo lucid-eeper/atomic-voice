@@ -481,7 +481,12 @@ impl VoiceApp {
             }
         });
         #[cfg(windows)]
-        settings_group(ui, pal, w, |ui, rw| self.apps_settings_ui(ui, pal, rw));
+        {
+            if std::mem::take(&mut self.show_apps) {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
+            settings_group(ui, pal, w, |ui, rw| self.apps_settings_ui(ui, pal, rw));
+        }
         self.add_app_ui(ui.ctx(), pal);
     }
 
@@ -907,27 +912,76 @@ impl VoiceApp {
         }
     }
 
-    /// The + tab's drop-down: one row per closed tab.
+    /// Goes to where a tool lives and opens it if what it works on is there.
+    pub(super) fn go_to_tool(&mut self, t: GoTool) {
+        // The bars stay in reach while a tool is open: that one closes, not the new one.
+        if self.tool.is_some() {
+            self.close_tool();
+        }
+        self.tool_page = None;
+        self.open_workspace(t.page());
+        match t {
+            GoTool::VoiceCheck => self.open_voice_check(),
+            GoTool::Apps => {
+                self.settings_section = SettingsSection::Audio;
+                self.show_apps = true;
+            }
+            GoTool::CleanUp => self.open_tidy(),
+            GoTool::UseChain => self.open_redo(),
+            // Needs a take, picked on the page itself.
+            GoTool::CheckScript => {}
+            GoTool::WordNotes => self.open_words(),
+            GoTool::SaveBook => self.open_bookout(),
+        }
+    }
+
+    /// The + tab's drop-down: one row per closed tab, then every tool.
     pub(super) fn add_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         let mut pick = None;
+        let mut tool = None;
+        let max_h = (ctx.content_rect().bottom() - self.add_anchor.bottom() - 30.0).max(120.0);
         let area = egui::Area::new(egui::Id::unique("add_ws_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(Pos2::new(self.add_anchor.left(), self.add_anchor.bottom() + 6.0))
             .show(ctx, |ui| {
                 egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(4)).show(ui, |ui| {
-                    ui.set_width(320.0);
+                    ui.set_width(400.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (pg, note) in [
-                        (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
-                        (AppPage::Audiobook, "Read a book aloud on a page that follows your voice, with ACX checks."),
-                        (AppPage::Edit, "Cut, fade and save any audio file."),
-                    ] {
-                        if !self.workspace_is_open(pg) && menu_row(ui, pal, tab_label(pg), note, false) {
-                            pick = Some(pg);
+                    egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
+                        let mut closed = false;
+                        for (pg, note) in [
+                            (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
+                            (AppPage::Audiobook, "Read a book aloud on a page that follows your voice, with ACX checks."),
+                            (AppPage::Edit, "Cut, fade and save any audio file."),
+                        ] {
+                            if !self.workspace_is_open(pg) {
+                                closed = true;
+                                if menu_row(ui, pal, tab_label(pg), note, false) {
+                                    pick = Some(pg);
+                                }
+                            }
                         }
-                    }
+                        if closed {
+                            menu_rule(ui, pal);
+                        }
+                        // Nothing may take the page away from a take that is being recorded.
+                        if self.rec_now().is_some() {
+                            let _ = menu_row(ui, pal, "Tools", "They are here again when you stop recording.", false);
+                            return;
+                        }
+                        for t in GoTool::ALL {
+                            if menu_row(ui, pal, t.name(), t.note(), false) {
+                                tool = Some(t);
+                            }
+                        }
+                    });
                 });
             });
+        if let Some(t) = tool {
+            self.go_to_tool(t);
+            self.add_menu_open = false;
+            return;
+        }
         if let Some(pg) = pick {
             self.open_workspace(pg);
             self.add_menu_open = false;
@@ -937,6 +991,56 @@ impl VoiceApp {
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && !self.add_anchor.contains(p)));
         if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.add_menu_open = false;
+        }
+    }
+}
+
+/// The tools of all pages, for the + menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum GoTool {
+    VoiceCheck,
+    Apps,
+    CleanUp,
+    UseChain,
+    CheckScript,
+    WordNotes,
+    SaveBook,
+}
+
+impl GoTool {
+    pub(super) const ALL: [GoTool; 7] =
+        [GoTool::VoiceCheck, GoTool::Apps, GoTool::CleanUp, GoTool::UseChain, GoTool::CheckScript, GoTool::WordNotes, GoTool::SaveBook];
+
+    pub(super) fn page(self) -> AppPage {
+        match self {
+            GoTool::VoiceCheck => AppPage::Chain,
+            GoTool::Apps => AppPage::Workspaces,
+            GoTool::CleanUp | GoTool::UseChain => AppPage::Edit,
+            GoTool::CheckScript | GoTool::WordNotes | GoTool::SaveBook => AppPage::Audiobook,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            GoTool::VoiceCheck => "Voice check",
+            GoTool::Apps => "Presets for your apps",
+            GoTool::CleanUp => "Clean up a recording",
+            GoTool::UseChain => "Use your chain on a recording",
+            GoTool::CheckScript => "Check a take against the book",
+            GoTool::WordNotes => "Word notes",
+            GoTool::SaveBook => "Save the book",
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            GoTool::VoiceCheck => "Read a few lines, get settings for your voice.",
+            GoTool::Apps => "Another sound for each app, switched for you.",
+            GoTool::CleanUp => "Breaths, clicks, long pauses. Open a file first.",
+            GoTool::UseChain => "Your effects on a finished file. Open a file first.",
+            GoTool::CheckScript => "Record a take, then press CHECK SCRIPT beside it.",
+            GoTool::WordNotes => "How to say names and hard words. Open a book first.",
+            GoTool::SaveBook => "Every chapter as an MP3 for ACX. Open a book first.",
         }
     }
 }

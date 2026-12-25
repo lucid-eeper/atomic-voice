@@ -346,6 +346,8 @@ pub struct VoiceApp {
     /// Top-bar menu (theme, updates, workspaces) and the button it hangs from.
     /// The + tab's list of closed workspaces.
     add_menu_open: bool,
+    /// Settings scrolls to PRESETS FOR APPS once.
+    show_apps: bool,
     /// Tab was used last, not the mouse.
     key_focus: bool,
     /// Device choice of the last failed start, so changing anything retries.
@@ -441,8 +443,7 @@ pub struct VoiceApp {
     update_launched: bool,
 
     // Background device hot-plug & auto-reconnect
-    dev_poll_rx: Option<Receiver<(Vec<String>, Vec<String>, Vec<String>)>>,
-    last_dev_poll: std::time::Instant,
+    dev_poll: crate::audio_watch::DevicePoll,
     last_cb_count: u64,
     last_cb_advance: std::time::Instant,
     auto_reconnect: bool,
@@ -456,7 +457,6 @@ pub struct VoiceApp {
     /// When audio was last restarted because noise removal stalled.
     proc_restart_at: Option<std::time::Instant>,
     /// Device-change counter from Windows last seen by the device list poll.
-    dev_epoch_seen: u64,
     /// Zoom factor last handed to egui, to tell a Ctrl +/- change from a settings change.
     applied_zoom: f32,
     /// What the troubleshooting log last wrote (settings, devices, audio state).
@@ -645,6 +645,7 @@ impl VoiceApp {
             minimize_once: std::env::args().any(|a| a == "--minimized"),
             window_restored: false,
             add_menu_open: false,
+            show_apps: false,
             key_focus: false,
             failed_choice: None,
             flex_cfg: None,
@@ -724,8 +725,7 @@ impl VoiceApp {
             rvc_models: crate::rvc::scan_voice_models(&crate::rvc::voices_dir()),
             updater: crate::updater::Updater::new(),
             update_launched: false,
-            dev_poll_rx: None,
-            last_dev_poll: std::time::Instant::now(),
+            dev_poll: Default::default(),
             last_cb_count: 0,
             last_cb_advance: std::time::Instant::now(),
             auto_reconnect: false,
@@ -735,7 +735,6 @@ impl VoiceApp {
             reconnect_epoch: 0,
             last_update_check: std::time::Instant::now(),
             proc_restart_at: None,
-            dev_epoch_seen: 0,
             applied_zoom: 0.0,
             logw: ui_log::LogWatch::default(),
         }
@@ -1226,39 +1225,8 @@ impl VoiceApp {
     }
 
     fn poll_hotplug_devices(&mut self) {
-        if let Some(rx) = &self.dev_poll_rx {
-            match rx.try_recv() {
-                Ok((inputs, outputs, asio)) => {
-                    self.dev_poll_rx = None;
-                    self.apply_device_list(inputs, outputs, asio, true);
-                }
-                // The poll found no devices and sent nothing: clear it so polling continues.
-                Err(crossbeam_channel::TryRecvError::Disconnected) => self.dev_poll_rx = None,
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
-            }
-        }
-        // Windows reports device changes as they happen; the slow poll is only a fallback.
-        let epoch = crate::audio_watch::device_epoch();
-        if self.dev_poll_rx.is_none()
-            && (epoch != self.dev_epoch_seen || self.last_dev_poll.elapsed() >= Duration::from_secs(5))
-        {
-            self.dev_epoch_seen = epoch;
-            self.last_dev_poll = std::time::Instant::now();
-            let (tx, rx) = bounded(1);
-            self.dev_poll_rx = Some(rx);
-            let _ = std::thread::Builder::new()
-                .name("voice-dev-poll".into())
-                .spawn(move || {
-                    let (inputs, outputs) = if let Ok(host) = devices::host(Backend::Wasapi) {
-                        (devices::names(&host, true), devices::names(&host, false))
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    let asio = devices::asio_drivers();
-                    if !inputs.is_empty() || !outputs.is_empty() || !asio.is_empty() {
-                        let _ = tx.send((inputs, outputs, asio));
-                    }
-                });
+        if let Some((inputs, outputs, asio)) = self.dev_poll.tick() {
+            self.apply_device_list(inputs, outputs, asio, true);
         }
     }
 
@@ -2203,6 +2171,12 @@ impl eframe::App for VoiceApp {
             self.s.reader_word_idx = self.reader_follower.cursor;
         }
         eframe::set_value(storage, SETTINGS_KEY, &self.settings_to_save());
+    }
+
+    /// Scroll places and the like are written down on quitting only: their order changes with
+    /// every save, so the settings file was written again every 30 s with nothing new in it.
+    fn persist_egui_memory(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
