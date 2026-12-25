@@ -1,6 +1,6 @@
 # Atomic Voice — Changelog
 
-## Unreleased
+## v0.3.0 — A New Look for Your Voice
 - Leaving the app open for days takes far less memory. With an NVIDIA graphics card it could reach gigabytes after a day or more. The settings file is also no longer written again every 30 seconds when nothing changed.
 - Fewer short dropouts in the virtual mic: the small safety cushion the app adds after one now stays as long as it is needed, not just a few minutes.
 - Easier on the eyes: the live waves and level graphs now glide. They used to jump across the screen in uneven steps, up to 10 pixels at a time. They now follow a steady clock and are drawn at every refresh of your screen, at any refresh rate and display scaling, also while you work in another window. They also travel at half the old speed: Settings > Appearance > Wave speed makes them slower or faster. The play line in Booth and Edit moves the same way.
@@ -209,10 +209,10 @@
 - Preserved your selected mic and output devices while temporarily unplugged so they automatically match again when reconnected.
 - Added a disconnect watchdog (WASAPI error + callback stall detection) that automatically reconnects when your device is plugged back in.
 
-## v0.2.14 — Task Manager Name Fix & SignPath CI Readiness
+## v0.2.14 — Task Manager Name Fix & Automated Builds
 - Fixed Task Manager display name encoding to clean `Atomic Voice`.
 - Added `AUTO-UPD` toggle in the `OUTPUT` node to opt out of startup update checks.
-- Added `PRIVACY.md`, SignPath Code Signing Policy in `README.md`, and `.github/workflows/release.yml` CI release pipeline.
+- Added `PRIVACY.md` and `.github/workflows/release.yml` CI release pipeline.
 
 ## v0.2.13 — Renamed Executable to AtomicVoice.exe
 - Renamed the app executable from `voice.exe` to `AtomicVoice.exe`.

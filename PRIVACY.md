@@ -1,6 +1,6 @@
 # Privacy Policy — Atomic Voice
 
-_Last updated: 25 December 2026_
+_Last updated: 26 December 2026_
 
 Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC. There is no account and no sign-in, and the app collects no analytics.
 
@@ -38,13 +38,15 @@ Atomic Voice only goes online in the cases below. Each one is a plain HTTPS down
 | When | Server | What is downloaded |
 |---|---|---|
 | Update check when the app opens and every 6 hours while it runs (can be turned off), and when you press **CHECK FOR UPDATES** | `voice.lucideeper.com` (Cloudflare); if that address cannot be reached, the backup address `atomic-voice.quietpost-7k2.workers.dev` (also Cloudflare) | Version number, release notes and the installer. The version file must carry a valid signature, and the installer must match its SHA-256 hash and size |
-| You press Download for a Voice Follow speech model | `github.com` (k2-fsa/sherpa-onnx releases) | The speech model, checked against a pinned SHA-256 hash |
+| You press Download for a speech model (Voice Follow, script check) | `github.com` (k2-fsa/sherpa-onnx releases) | The speech model, checked against a pinned SHA-256 hash |
 | You install the PDF add-on | `github.com` (bblanchon/pdfium-binaries) | The PDFium library |
 | You install the OCR add-on | `huggingface.co` (PaddlePaddle) | The PP-OCRv5 text recognition models |
 
 Those servers are run by their owners (Cloudflare, GitHub/Microsoft, Hugging Face) under their own privacy policies. Atomic Voice does not control them.
 
 **Turning off update checks:** Settings → **Check for updates automatically**. The troubleshooting log is never sent with an update check or any other download.
+
+Installers for a first install are on GitHub (`github.com/lucid-eeper/atomic-voice/releases`).
 
 ## The website
 `voice.lucideeper.com` runs on Cloudflare. It sets no cookies and has no analytics or ads. Cloudflare may keep standard technical logs (such as IP address and request time) to run and protect the service.

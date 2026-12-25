@@ -1,19 +1,22 @@
 # Atomic Voice
 
-Low-latency Windows microphone processor with a Blueprint-style signal router, NVIDIA RTX & DeepFilterNet3 noise suppression, 12-band parametric EQ, and Studio audiobook/singing recorder.
+A free Windows app that cleans up your microphone in real time and sends it to Discord, OBS and other apps. It also records audiobooks, voiceovers and singing.
 
-**Download Installer:** <https://voice.lucideeper.com>
+**Download:** <https://github.com/lucid-eeper/atomic-voice/releases/latest>
+
+**Website:** <https://voice.lucideeper.com>
 
 ## Features
 
-- **Blueprint Signal Graph (`01 // PATCH`)**: Drag, connect, reorder, bypass, or cut wires between `INPUT`, `HPF`, `DENOISE`, `GATE`, `EQ`, `DE-ESS`, `COMP`, `LIMITER`, `VOICE FX`, `STUDIO REC`, and `OUTPUT` with zoom, pan, undo/redo, and multi-select shortcuts (`Ctrl+Z/C/V/X/D`).
-- **Noise Suppression**:
-  - **Light**: RNNoise (~20 ms)
-  - **Fast / Best**: Embedded DeepFilterNet3 (CPU, zero setup)
-  - **RTX / RTX+ECHO / DE-ECHO**: Native NVIDIA Audio Effects SDK (`NVAudioEffects.dll`) for RTX GPUs
-  - **Keyboard Shield**: Neural impulsive-click attenuation
-- **12-Band Parametric EQ & Dynamics**: Live pre/post-EQ spectrogram, integrated HPF/LPF, band soloing, full logarithmic decade & dB axes, plus live **Frequency Activity Strip** under Gate, Compressor, and De-Esser.
-- **Studio Recorder & Script Reader (`02 // STUDIO`)**: 24-bit / 32-bit float aligned raw + processed WAV takes, LUFS & ACX compliance checks, and live spoken-word script/audiobook following.
+- **Chain (`01 // CHAIN`)**: See your voice travel through every effect. Click one to change it on a live picture, or switch to Boxes to wire the signal yourself.
+- **Noise removal**:
+  - **Light**: RNNoise (about 20 ms)
+  - **Fast / Best**: DeepFilterNet3, built in, runs on the processor
+  - **RTX / RTX+ECHO / DE-ECHO**: NVIDIA Audio Effects SDK on RTX graphics cards
+- **Effects**: 12-band EQ, gate, compressor, de-esser, limiter, auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction.
+- **Voice check**: Read a few lines, and the app works out the settings for your voice, mic and room.
+- **Audiobook (`02 // AUDIOBOOK`)**: Follows your script as you read, checks a take for missed or changed words, and saves every chapter as an MP3 for ACX.
+- **Booth (`03 // BOOTH`)**: 24-bit or 32-bit float takes, raw and finished side by side, with loudness.
 - **Low-Latency Routing**: WASAPI Shared, Low-Latency, Exclusive (including Exclusive VB-Cable output), and native Windows ASIO support, plus adaptive clock-drift resampling.
 - **Auto-Updating & System Tray**: Single-instance lock, close-to-tray with zero-idle CPU/RAM trim, and built-in SHA-256 verified updates.
 
@@ -50,7 +53,6 @@ cargo build --release --features asio
 - **AI Voice:** AI Voice (RVC voice conversion) is paused in public builds while its legal requirements are reviewed. It exists only in developer builds made with `cargo build --release --features ai-voice`. Those builds ship no voice models; whoever loads a voice model is responsible for having the rights and consent for it and for following the law (including disclosure and impersonation laws).
 - **Non-Affiliation:** Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by NVIDIA, Steinberg, VB-Audio, Discord, the OBS Project, Amazon (ACX), Focusrite, or Shure.
 
-## Privacy & Code Signing Policy
+## Privacy
 
 - **Privacy:** Atomic Voice processes all audio locally with zero telemetry. See [PRIVACY.md](PRIVACY.md) for details (including the few downloads the app makes and how to turn off update checks in Settings).
-- **Code Signing Policy:** Current releases are unsigned while awaiting [SignPath Foundation](https://signpath.org/) approval; once approved, free code signing will be provided by [SignPath.io](https://signpath.io/) with a certificate by SignPath Foundation. Release binaries are built from public source on GitHub-hosted runners via `.github/workflows/release.yml`. Maintainer, Reviewer & Approver: `lucid-eeper`. Full policy: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).

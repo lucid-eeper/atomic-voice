@@ -2,7 +2,9 @@ param(
     [string]$Version = "",
     [string]$Title = "Release Update",
     [string]$Notes = "Latest Atomic Voice release",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # A finished AtomicVoiceSetup.exe (the one from the GitHub release), so the site and GitHub serve the same file.
+    [string]$Installer = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,19 +41,25 @@ if (-not $SkipBuild) {
     }
 }
 
-Write-Host "[2/5] Compiling Inno Setup installer..." -ForegroundColor Yellow
-$iscc = @(
-    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-    "C:\Program Files\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($Installer -ne "") {
+    New-Item -ItemType Directory -Force (Join-Path $Root "dist") | Out-Null
+    Copy-Item -Force $Installer (Join-Path $Root "dist\AtomicVoiceSetup.exe")
+    Write-Host "[2/5] Using the finished installer $Installer" -ForegroundColor Yellow
+} else {
+    Write-Host "[2/5] Compiling Inno Setup installer..." -ForegroundColor Yellow
+    $iscc = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-if (-not $iscc) {
-    throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
+    if (-not $iscc) {
+        throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
+    }
+
+    & $iscc "/DMyAppVersion=$Version" (Join-Path $Root "installer\AtomicVoice.iss")
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 }
-
-& $iscc "/DMyAppVersion=$Version" (Join-Path $Root "installer\AtomicVoice.iss")
-if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
 $setupExe = Join-Path $Root "dist\AtomicVoiceSetup.exe"
 if (-not (Test-Path $setupExe)) { throw "Missing $setupExe" }
