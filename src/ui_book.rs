@@ -4,11 +4,11 @@
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
 use super::booth::{clock_text, short_time, square_btn, switch_row, take_label, text_btn};
-use super::chainui::{paint_wave_back, WaveInk};
+use super::chainui::WaveInk;
 use super::play::app_data_dir;
 use super::shell::*;
 use super::*;
-use super::steady::{Place, DOT};
+use super::steady::{Place, Side, DOT};
 use crate::stages::{Column, TRACK_OUT};
 
 /// Text sizes of the book.
@@ -693,13 +693,9 @@ impl VoiceApp {
             let on = self.rec_now().is_some() && !self.s.muted;
             let ink = if on { WaveInk::new(pal, false) } else { WaveInk::idle(pal) };
             let p = p.with_clip_rect(inner.intersect(ui.clip_rect()));
-            if self.steady() {
-                let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
-                let at = Place { id: ("book", 0), x0: inner.left(), x1: inner.right(), mid, half: inner.height() * 0.46, cell: DOT };
-                self.steady_wave(&p, &st.stages, col, at, pal.dim(), |_| ink);
-            } else {
-                paint_wave_back(&p, &st.stages, self.wave_head(&st.stages), TRACK_OUT, inner.left(), inner.right(), inner.right(), mid, inner.height() * 0.46, &ink, self.dots());
-            }
+            let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
+            let at = Place { id: ("book", 0), x0: inner.left(), x1: inner.right(), mid, half: inner.height() * 0.46, cell: DOT, zoom: 1.0, newest: Side::Right };
+            self.live_wave(&p, &st.stages, col, at, pal.dim(), (ink, ink, 0), |_| ink);
         } else {
             chainui::dotted_line(&p, inner.left(), inner.right(), mid, pal.faint());
         }

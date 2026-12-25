@@ -103,7 +103,7 @@ impl VoiceApp {
         vec![
             ("theme", format!("{:?}", s.theme)),
             ("voice pictures", format!("{:?}", s.voice_pictures)),
-            ("wave movement", format!("{:?}", s.wave_motion)),
+            ("wave movement", format!("{:?} {:?}", s.wave_movement, s.wave_speed)),
             ("app size", format!("{:.0}%", s.ui_scale * 100.0)),
             ("input mode", format!("{:?}", s.input_mode)),
             ("mic channel", s.input_channel.to_string()),

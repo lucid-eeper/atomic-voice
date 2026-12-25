@@ -6,7 +6,7 @@
 
 use super::chainui::*;
 use super::shell::*;
-use super::steady::Place;
+use super::steady::{Place, Side};
 use super::*;
 use crate::chain::{box_h, box_space, fit_view, snap_to_grid, BOX_H, BOX_W, GRID, ZOOM};
 
@@ -388,12 +388,8 @@ impl VoiceApp {
                 match (&stats, place.or((n.kind == BlueprintKind::Input).then_some(0)).and_then(|i| cols.get(i))) {
                     (Some(st), Some(c)) => {
                         let cell = (3.0 * z).max(2.0);
-                        if self.steady() {
-                            let at = Place { id: ("box", n.id as usize), x0, x1, mid, half, cell };
-                            self.steady_wave(p, &st.stages, *c, at, pal.dim(), |_| ink);
-                        } else {
-                            paint_wave(p, &st.stages, self.wave_head(&st.stages), *c, x0, x1, x0, z, mid, half, &ink, self.dots(), cell);
-                        }
+                        let at = Place { id: ("box", n.id as usize), x0, x1, mid, half, cell, zoom: z, newest: Side::Left };
+                        self.live_wave(p, &st.stages, *c, at, pal.dim(), (ink, ink, 0), |_| ink);
                         if !on {
                             p.rect_filled(Rect::from_min_max(Pos2::new(x0, mid - half), Pos2::new(x1, mid + half)), 0.0, alpha(pal.recessed, 0.6));
                         }

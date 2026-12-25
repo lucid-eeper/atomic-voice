@@ -101,7 +101,7 @@ impl RealState {
 
     /// `AV_PACE_LOG=<file>` (with `AV_PACE_IDLE=1` as if another window had the focus): one line per frame, its time and the newest row of the wave, to
     /// see how evenly the pictures move.
-    fn log_pace(&self, shown: i64) {
+    fn log_pace(&self, shown: f64) {
         use std::io::Write;
         use std::sync::OnceLock;
         static FILE: OnceLock<Option<(std::sync::Mutex<std::fs::File>, std::time::Instant)>> = OnceLock::new();
@@ -111,12 +111,12 @@ impl RealState {
         });
         if let (Some((f, since)), Some(d), Ok(_)) = (file, &self.demo, std::env::var("AV_TEST_PROFILE")) {
             if let Ok(mut f) = f.lock() {
-                let _ = writeln!(f, "{:.6} {} {shown}", since.elapsed().as_secs_f64(), d.stats.stages.head());
+                let _ = writeln!(f, "{:.6} {} {shown:.3}", since.elapsed().as_secs_f64(), d.stats.stages.head());
             }
         }
     }
 
-    pub fn log_frame(&mut self, cpu_s: Option<f32>, page: &'static str, shown: i64) {
+    pub fn log_frame(&mut self, cpu_s: Option<f32>, page: &'static str, shown: f64) {
         self.log_pace(shown);
         if let (Some(log), Some(s)) = (self.frame_log.as_mut(), cpu_s) {
             log.add(s, page);
@@ -211,8 +211,9 @@ impl VoiceApp {
             Ok("blueprint") => self.s.voice_pictures = VoicePictures::Dots,
             _ => {}
         }
-        if std::env::var_os("AV_SCROLL").is_some() {
-            self.s.wave_motion = crate::settings::WaveMotion::Scrolling;
+        // AV_STEADY=1: waves that stay in place.
+        if std::env::var_os("AV_STEADY").is_some() {
+            self.s.wave_movement = crate::settings::WaveMotion::Steady;
         }
         // AV_NS=<n>: start in this noise mode (the RTX ones ask about the driver setting).
         if let Some(n) = std::env::var("AV_NS").ok().and_then(|v| v.parse().ok()) {

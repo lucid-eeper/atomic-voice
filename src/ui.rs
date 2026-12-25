@@ -298,6 +298,7 @@ pub struct VoiceApp {
     spawn_menu_pos: Option<Pos2>,
     anim_t: f32,
     motion: std::cell::RefCell<steady::Motion>,
+    levels_kept: std::cell::RefCell<steady::Levels>,
     last_frame: std::time::Instant,
     visual_accum: f32,
     is_fullscreen: bool,
@@ -325,7 +326,6 @@ pub struct VoiceApp {
     deess_gr_db: f32,
     /// Live readouts of the built-in effects and their last 8 s (see `ui_fx.rs`).
     fx_live: [f32; crate::engine::FX_LIVE_N],
-    fx_hist: std::collections::VecDeque<[f32; crate::engine::FX_LIVE_N]>,
     comp_gr_db: f32,
     lim_gr_db: f32,
     clip_hold_until: f32,
@@ -608,6 +608,7 @@ impl VoiceApp {
             spawn_menu_pos: None,
             anim_t: 0.0,
             motion: Default::default(),
+            levels_kept: Default::default(),
             last_frame: std::time::Instant::now(),
             visual_accum: 0.0,
             is_fullscreen: false,
@@ -632,7 +633,6 @@ impl VoiceApp {
             kb_guard_gain: 1.0,
             deess_gr_db: 0.0,
             fx_live: [0.0; crate::engine::FX_LIVE_N],
-            fx_hist: std::collections::VecDeque::with_capacity(fxui::FX_HIST),
             comp_gr_db: 0.0,
             lim_gr_db: 0.0,
             clip_hold_until: -10.0,
@@ -2481,7 +2481,7 @@ impl VoiceApp {
         self.sync_book_fonts(&ctx);
         let speed = if self.s.wheel_speed.is_finite() { self.s.wheel_speed.clamp(0.1, 5.0) } else { 1.0 };
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_SPEED_ID), speed));
-        let shown = self.live_stats().map_or(0, |s| self.wave_head(&s.stages));
+        let shown = self.wave_at();
         self.rv.log_frame(_frame.info().cpu_usage, self.page.tab_name(), shown);
         if self.window_restored {
             self.track_window_geometry(&ctx);
@@ -2701,7 +2701,7 @@ impl VoiceApp {
             // The pace log is for a test copy, which never has the focus.
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true)) || real::pace_logged();
             let busy = self.punch_roll_until.is_some() || self.master_rx.is_some();
-            ctx.request_repaint_after(self.frame_gap(focused || busy));
+            self.next_frame(&ctx, focused, busy);
         }
 
         self.anim_t += dt;

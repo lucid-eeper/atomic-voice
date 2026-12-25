@@ -91,11 +91,20 @@ pub enum VoicePictures {
 /// How the live waves move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WaveMotion {
-    /// The wave stays in place and a line crosses it, drawing the new sound.
-    #[default]
-    Steady,
     /// The whole wave travels.
+    #[default]
     Scrolling,
+    /// The wave stays in place and a line crosses it, drawing the new sound.
+    Steady,
+}
+
+/// How fast a scrolling wave travels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WaveSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
 }
 
 /// The two ways to look at the chain.
@@ -365,7 +374,8 @@ pub struct Settings {
 
     pub patch_inspector_h: f32,
     pub voice_pictures: VoicePictures,
-    pub wave_motion: WaveMotion,
+    pub wave_movement: WaveMotion,
+    pub wave_speed: WaveSpeed,
     pub chain_view: ChainView,
     /// Height of the effect editor on the CHAIN page; 0 = follow the window.
     pub chain_editor_h: f32,
@@ -523,7 +533,8 @@ impl Settings {
             reader_follow_voice: true,
             patch_inspector_h: 286.0,
             voice_pictures: VoicePictures::default(),
-            wave_motion: WaveMotion::default(),
+            wave_movement: WaveMotion::default(),
+            wave_speed: WaveSpeed::default(),
             chain_view: ChainView::default(),
             chain_editor_h: 0.0,
             chain_details: true,

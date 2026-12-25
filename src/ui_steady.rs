@@ -1,15 +1,18 @@
 //! How the live waves move.
 //!
-//! **Steady** (the start setting): a wave stays where it is and a line crosses it from left to
-//! right, drawing the new sound over the old one, so there is nothing for the eye to chase.
-//! **Scrolling**: the whole wave travels, at an even speed and more often than the rest of the
-//! window is drawn. When Windows is set to show fewer animations, waves are always steady.
+//! **Scrolling** (the start setting): the whole wave travels. Its place follows the clock, not
+//! the arrival of sound, and the picture is drawn at every refresh of the screen, moved by parts
+//! of a pixel, so it glides at any refresh rate. The wave itself is painted once into a picture
+//! that wraps around; a frame only adds the few columns of pixels that are new.
+//! **Steady**: a wave stays where it is and a line crosses it from left to right, drawing the
+//! new sound over the old one. When Windows is set to show fewer animations, waves are always
+//! steady.
 //!
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
-use super::chainui::{wave_dots, wave_step, WaveInk, CELL};
+use super::chainui::{dot_pixels, wave_dots, wave_pixels, wave_step, WaveInk, CELL};
 use super::*;
-use crate::settings::WaveMotion;
+use crate::settings::{WaveMotion, WaveSpeed};
 use crate::stages::{slice, Column, Slice, StageHistory, ROWS, ROWS_PER_SEC};
 use std::collections::HashMap;
 
@@ -69,32 +72,137 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct Motion {
     kept: HashMap<(&'static str, usize), Kept>,
+    strips: HashMap<(&'static str, usize), Strip>,
     /// Newest row to show while scrolling: runs evenly, although sound arrives in blocks.
-    at: f64,
+    at: Glide,
+    /// Rows behind the newest sound at which everything drawn is settled, and the same for the
+    /// frame being drawn.
+    behind: i64,
+    needs: i64,
+    /// What is being played (tag, segment) and the seconds heard of it.
+    play: Option<(usize, usize, Glide)>,
+    /// Rows at which clicks were smoothed over.
+    pub clicks: VecDeque<i64>,
+    /// Some of the window can be seen, and when that was looked at.
+    seen: Option<(std::time::Instant, bool)>,
+    /// Average time between frames; far below any screen's when the driver does not wait.
+    pace: f64,
     /// Windows is set to show fewer animations.
     pub calm: bool,
     looked: Option<std::time::Instant>,
 }
 
-impl Motion {
-    /// One frame of the even clock, `dt` seconds after the last one.
-    fn run(&mut self, dt: f64, head: i64) {
-        // A little behind, so a block that comes late does not stop it.
-        let want = head as f64 - 4.0;
-        self.at += dt * ROWS_PER_SEC as f64;
-        let off = want - self.at;
-        if off.abs() > 36.0 {
-            self.at = want;
-        } else {
-            self.at += off * (dt * 2.0).min(1.0);
-        }
-        self.at = self.at.clamp(0.0, head as f64);
+/// A value that runs on evenly while what it follows arrives in blocks.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Glide(f64);
+
+impl Glide {
+    /// `dt` seconds later: goes on at `rate`, drawn gently to `want`; at once when it is more
+    /// than `jump` away.
+    fn run(&mut self, dt: f64, rate: f64, want: f64, jump: f64) {
+        self.0 += dt * rate;
+        let off = want - self.0;
+        self.0 = if off.abs() > jump { want } else { self.0 + off * (dt * 1.5).min(1.0) };
     }
 }
 
-fn piece_of(h: &StageHistory, col: Column, piece: i64, per: i64) -> Option<Slice> {
+impl Motion {
+    pub fn click(&mut self, row: i64) {
+        if self.clicks.back().is_some_and(|r| *r > row) {
+            self.clicks.clear(); // the audio was started again
+        }
+        if self.clicks.len() >= 64 {
+            self.clicks.pop_front();
+        }
+        self.clicks.push_back(row);
+    }
+}
+
+/// A scrolling wave as a picture that wraps around. Column `k % w` shows the sound of piece `k`.
+struct Strip {
+    of: StripOf,
+    tex: egui::TextureHandle,
+    head: i64,
+    /// The first piece that is not painted yet.
+    next: i64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct StripOf {
+    history: usize,
+    size: [usize; 2],
+    /// Rows for each pixel.
+    rows: f64,
+    col: Column,
+    dots: bool,
+    ink: (WaveInk, WaveInk, i64),
+}
+
+type LevelsOf = (usize, BlueprintKind, Column, i64, [u32; 3]);
+
+/// The steps of the level graph that are finished.
+#[derive(Default)]
+pub(super) struct Levels {
+    of: Option<LevelsOf>,
+    steps: Vec<Option<(i64, (f32, f32, f32))>>,
+}
+
+impl Levels {
+    pub fn keep(&mut self, of: LevelsOf, n: i64) {
+        if self.of != Some(of) || self.steps.len() != n as usize {
+            *self = Levels { of: Some(of), steps: vec![None; n as usize] };
+        }
+    }
+
+    pub fn get(&mut self, k: i64, work: impl FnOnce() -> Option<(f32, f32, f32)>, done: bool) -> Option<(f32, f32, f32)> {
+        let slot = k.rem_euclid(self.steps.len().max(1) as i64) as usize;
+        if let Some(Some((i, v))) = self.steps.get(slot) {
+            if *i == k {
+                return Some(*v);
+            }
+        }
+        let v = work()?;
+        if done {
+            self.steps[slot] = Some((k, v));
+        }
+        Some(v)
+    }
+}
+
+/// True when some of the window at `r` (pixels on the desktop) is not covered by another one.
+#[cfg(windows)]
+fn can_be_seen(r: Rect) -> bool {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point(i32, i32);
+    #[link(name = "user32")]
+    extern "system" {
+        fn WindowFromPoint(p: Point) -> isize;
+        fn MonitorFromPoint(p: Point, flags: u32) -> isize;
+        fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
+    }
+    let me = std::process::id();
+    (0..25).any(|i| {
+        let (fx, fy) = ((i % 5) as f32 * 0.24 + 0.02, (i / 5) as f32 * 0.24 + 0.02);
+        let p = Point((r.left() + r.width() * fx) as i32, (r.top() + r.height() * fy) as i32);
+        let mut pid = 0;
+        // Safety: plain questions about the desktop; `pid` outlives the call.
+        unsafe {
+            GetWindowThreadProcessId(WindowFromPoint(p), &mut pid);
+            pid == me && MonitorFromPoint(p, 0) != 0
+        }
+    })
+}
+
+#[cfg(not(windows))]
+fn can_be_seen(_: Rect) -> bool {
+    true
+}
+
+/// The sound of some rows as one slice.
+fn join(h: &StageHistory, col: Column, rows: std::ops::Range<i64>) -> Option<Slice> {
     let mut out: Option<Slice> = None;
-    for q in (piece * per..(piece + 1) * per).filter_map(|r| slice(h, col, r)) {
+    for q in rows.filter_map(|r| slice(h, col, r)) {
         let a = out.get_or_insert(q);
         *a = Slice { lo: a.lo.min(q.lo), hi: a.hi.max(q.hi), rms: a.rms.max(q.rms), cut_lo: a.cut_lo.min(q.cut_lo), cut_hi: a.cut_hi.max(q.cut_hi) };
     }
@@ -119,7 +227,14 @@ fn windows_is_calm() -> bool {
     false
 }
 
-/// Where a steady wave is drawn.
+/// Where the newest sound comes in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Right,
+}
+
+/// Where a wave is drawn.
 pub(super) struct Place {
     /// Which picture this is, so its finished part can be kept.
     pub id: (&'static str, usize),
@@ -129,25 +244,57 @@ pub(super) struct Place {
     pub half: f32,
     /// Size of a dot in the Dots style.
     pub cell: f32,
+    /// Size of the picture around it; a bigger one shows the same sound.
+    pub zoom: f32,
+    pub newest: Side,
 }
 
 impl VoiceApp {
     /// Waves stay in place.
     pub(super) fn steady(&self) -> bool {
-        self.s.wave_motion == WaveMotion::Steady || self.motion.borrow().calm
+        self.s.wave_movement == WaveMotion::Steady || self.motion.borrow().calm
     }
 
-    /// Newest row a scrolling picture shows.
-    pub(super) fn wave_head(&self, h: &StageHistory) -> i64 {
-        let head = h.head() as i64;
-        (self.motion.borrow().at as i64).min(head)
+    /// The row a scrolling picture shows at its newest edge.
+    pub(super) fn wave_at(&self) -> f64 {
+        self.motion.borrow().at.0
     }
 
-    /// Once per frame: the even clock and the Windows setting.
+    /// Rows of sound for each point of a scrolling wave.
+    pub(super) fn rows_per_point(&self) -> f32 {
+        match self.s.wave_speed {
+            WaveSpeed::Slow => 4.0,
+            WaveSpeed::Normal => 2.0,
+            WaveSpeed::Fast => 1.0,
+        }
+    }
+
+    /// What is playing, with the time running evenly.
+    pub(super) fn heard_now(&self) -> Option<(usize, usize, f64)> {
+        let now = self.player.current()?;
+        match self.motion.borrow().play {
+            Some((tag, seg, t)) if (tag, seg) == (now.0, now.1) => Some((tag, seg, t.0.max(0.0))),
+            _ => Some(now),
+        }
+    }
+
+    /// Once per frame: the even clocks and the Windows setting.
     pub(super) fn tick_motion(&mut self, ctx: &egui::Context, dt: f64) {
-        let head = self.live_stats().map_or(0, |s| s.stages.head() as i64);
+        let head = self.live_stats().map(|s| s.stages.head() as i64);
+        let heard = self.player.current();
         let m = self.motion.get_mut();
-        m.run(dt, head);
+        m.pace += (dt.min(0.05) - m.pace) * 0.05;
+        if let Some(head) = head {
+            m.behind = std::mem::take(&mut m.needs).max(SETTLE);
+            // Some room, so a block that comes late does not stop it.
+            const ROOM: i64 = 8;
+            m.at.run(dt, ROWS_PER_SEC as f64, (head - m.behind - ROOM).max(0) as f64, 48.0);
+        }
+        m.play = heard.map(|(tag, seg, t)| {
+            let mut g = m.play.filter(|p| (p.0, p.1) == (tag, seg)).map_or(Glide(t), |p| p.2);
+            g.run(dt, 1.0, t, 0.2);
+            (tag, seg, g)
+        });
         if m.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             m.looked = Some(std::time::Instant::now());
             let calm = windows_is_calm() || (std::env::var_os("AV_CALM").is_some() && std::env::var_os("AV_TEST_PROFILE").is_some());
@@ -189,7 +336,7 @@ impl VoiceApp {
             let s = match kept.places[i as usize] {
                 Some((k, s)) if k == piece => s,
                 _ => {
-                    let s = piece_of(h, col, piece, lap.per);
+                    let s = join(h, col, piece * lap.per..(piece + 1) * lap.per);
                     if head >= (piece + 1) * lap.per + settle {
                         kept.places[i as usize] = Some((piece, s));
                     }
@@ -209,14 +356,137 @@ impl VoiceApp {
         p.add(m);
     }
 
-    /// How long until the window is drawn again while sound is running.
-    pub(super) fn frame_gap(&self, focused: bool) -> Duration {
-        let waves = matches!(self.page, AppPage::Chain | AppPage::Booth | AppPage::Audiobook);
-        if waves && !self.steady() {
-            // A wave that travels needs small, even steps, also beside another window.
-            Duration::from_millis(if focused { 16 } else { 33 })
+    /// Draws a wave the way the setting says. `inks` is what the colours that `ink` gives for a
+    /// row depend on; when it changes, the picture is painted again.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn live_wave(&self, p: &egui::Painter, h: &StageHistory, col: Column, at: Place, line: Color32, inks: (WaveInk, WaveInk, i64), ink: impl Fn(i64) -> WaveInk) {
+        if self.steady() {
+            self.steady_wave(p, h, col, at, line, ink);
         } else {
-            Duration::from_millis(if focused { 33 } else { 100 })
+            self.gliding_wave(p, h, col, at, inks, ink);
+        }
+    }
+
+    fn gliding_wave(&self, p: &egui::Painter, h: &StageHistory, col: Column, at: Place, inks: (WaveInk, WaveInk, i64), ink: impl Fn(i64) -> WaveInk) {
+        let ppp = p.pixels_per_point();
+        let (x0, x1) = ((at.x0 * ppp).round(), (at.x1 * ppp).round());
+        if x1 <= x0 || at.half <= 0.0 {
+            return;
+        }
+        let dots = self.dots();
+        let cell = ((at.cell * ppp).round() as i64).max(2);
+        let half = at.half * ppp;
+        let tall = half.ceil() as usize + 2;
+        let rows = self.rows_per_point() as f64 / (at.zoom * ppp) as f64;
+        let of = StripOf { history: h as *const StageHistory as usize, size: [(x1 - x0) as usize + 8, tall * 2], rows, col, dots, ink: inks };
+        let [w, tall2] = of.size;
+        let head = h.head() as i64;
+        // A dot is painted when all of its sound is there.
+        let whole = if dots { (cell as f64 * rows).ceil() as i64 } else { 0 };
+        let settle = SETTLE + col.lag + col.clean.map_or(0, |c| c.1) + whole + (2.0 * rows).ceil() as i64;
+        let mut motion = self.motion.borrow_mut();
+        motion.needs = motion.needs.max(settle);
+        let newest = motion.at.0;
+        let strip = motion.strips.entry(at.id).or_insert_with(|| Strip {
+            of: StripOf { size: [0, 0], ..of },
+            tex: p.ctx().load_texture("wave", egui::ColorImage::filled([1, 1], Color32::TRANSPARENT), egui::TextureOptions::LINEAR_REPEAT),
+            head,
+            next: 0,
+        });
+        // Pieces of which nothing changes any more.
+        let end = ((head - settle).max(0) as f64 / rows) as i64;
+        if strip.of != of || head < strip.head || end - strip.next >= w as i64 {
+            if strip.of.size != of.size || head < strip.head {
+                strip.tex.set(egui::ColorImage::filled(of.size, Color32::TRANSPARENT), egui::TextureOptions::LINEAR_REPEAT);
+            }
+            strip.of = of;
+            strip.next = (end - w as i64).max(0);
+        }
+        strip.head = head;
+        let mut kept: Option<(i64, Option<Slice>)> = None;
+        while strip.next < end {
+            // Up to where the picture wraps around.
+            let x = strip.next as usize % w;
+            let n = (w - x).min((end - strip.next) as usize);
+            let mut img = vec![Color32::TRANSPARENT; n * tall2];
+            let mut one = vec![Color32::TRANSPARENT; tall2];
+            for i in 0..n {
+                let k = strip.next + i as i64;
+                let (cx, wide) = if dots { (k.div_euclid(cell), cell) } else { (k, 1) };
+                let from = ((cx * wide) as f64 * rows) as i64;
+                if kept.is_none_or(|q| q.0 != cx) {
+                    let to = (((cx + 1) * wide) as f64 * rows) as i64;
+                    kept = Some((cx, join(h, col, from..to.max(from + 1))));
+                }
+                let Some((_, Some(s))) = &kept else { continue };
+                one.fill(Color32::TRANSPARENT);
+                let gap = (ppp.round() as i64).clamp(1, cell - 1);
+                if !dots {
+                    wave_pixels(&mut one, tall as f32, half, 0.5 * ppp, s, &ink(from));
+                } else if k.rem_euclid(cell) < cell - gap {
+                    dot_pixels(&mut one, cx, cell as usize, gap as usize, tall, half, s, &ink(from));
+                }
+                for (y, c) in one.iter().enumerate() {
+                    img[y * n + i] = *c;
+                }
+            }
+            strip.tex.set_partial([x, 0], egui::ColorImage::new([n, tall2], img), egui::TextureOptions::LINEAR_REPEAT);
+            strip.next += n as i64;
+        }
+        // Where the newest edge stands in the picture, in pixels and parts of them.
+        let edge = (newest / rows).min((end - 1).max(0) as f64).rem_euclid(w as f64) as f32;
+        let (wide, across) = (w as f32, x1 - x0);
+        let (u0, u1) = match at.newest {
+            Side::Left => (edge / wide, (edge - across) / wide),
+            Side::Right => ((edge - across) / wide, edge / wide),
+        };
+        let mid = (at.mid * ppp).round();
+        let r = Rect::from_min_max(Pos2::new(x0, mid - tall as f32), Pos2::new(x1, mid + tall as f32));
+        p.image(strip.tex.id(), r / ppp, Rect::from_min_max(Pos2::new(u0, 0.0), Pos2::new(u1, 1.0)), Color32::WHITE);
+    }
+
+    /// Some of the window can be seen on a screen.
+    pub(super) fn in_sight(&self, ctx: &egui::Context) -> bool {
+        let (focused, minimized, r) = ctx.input(|i| (i.viewport().focused, i.viewport().minimized, i.viewport().inner_rect));
+        if minimized == Some(true) {
+            return false;
+        }
+        if focused != Some(false) || real::pace_logged() {
+            return true;
+        }
+        let mut m = self.motion.borrow_mut();
+        if let Some((_, seen)) = m.seen.filter(|s| s.0.elapsed() < Duration::from_millis(250)) {
+            return seen;
+        }
+        let seen = r.is_none_or(|r| can_be_seen(r * ctx.pixels_per_point()));
+        m.seen = Some((std::time::Instant::now(), seen));
+        seen
+    }
+
+    /// Draws again at the next refresh of the screen, whatever its rate.
+    pub(super) fn each_refresh(&self, ctx: &egui::Context) {
+        // Testing aid: `AV_PACE_HZ=<n>` draws as often as a screen of that rate would ask for.
+        if real::pace_logged() {
+            if let Some(hz) = std::env::var("AV_PACE_HZ").ok().and_then(|v| v.parse::<f32>().ok()) {
+                ctx.request_repaint_after(Duration::from_secs_f32(1.0 / hz));
+                return;
+            }
+        }
+        // A driver told not to wait for the screen would draw thousands of frames a second.
+        if self.motion.borrow().pace < 1.0 / 400.0 {
+            ctx.request_repaint_after(Duration::from_millis(4));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// When the window is drawn again while sound is running.
+    pub(super) fn next_frame(&self, ctx: &egui::Context, focused: bool, busy: bool) {
+        let waves = matches!(self.page, AppPage::Chain | AppPage::Booth | AppPage::Audiobook);
+        if waves && !self.steady() && self.live_stats().is_some() && self.in_sight(ctx) {
+            self.each_refresh(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(if focused || busy { 33 } else { 100 }));
         }
     }
 }
@@ -259,26 +529,52 @@ mod tests {
         assert_eq!(lap.piece(lap.per, 1), None);
     }
 
-    #[test]
-    fn scrolling_runs_evenly_although_sound_comes_in_blocks() {
-        let mut m = Motion::default();
-        let (mut t, mut last, mut off) = (0.0f64, 0.0, (0.0f64, 0.0f64));
-        for i in 0..3000 {
-            // 60 frames a second, a little early or late; sound in blocks of 10 ms.
-            let dt = 1.0 / 60.0 + if i % 3 == 0 { 0.001 } else { -0.0005 };
+    /// Runs the clock of a scrolling wave at a screen's refresh times, with sound in blocks of
+    /// 10 ms of which some are late, and gives the largest difference from even movement in
+    /// pixels, and the size of a usual step.
+    fn glide(screen: impl Fn(usize) -> f64, pixels_per_row: f64, late: f64) -> (f64, f64) {
+        let (mut g, mut t, mut worst, mut last, mut blocks) = (Glide::default(), 0.0f64, 0.0f64, 0.0, 0.0f64);
+        let (mut steps, mut n) = (0.0, 0.0);
+        for i in 0..4000 {
+            let dt = screen(i);
             t += dt;
-            let head = ((t * 100.0).floor() * 2.4) as i64;
-            m.run(dt, head);
-            if i > 600 {
-                let step = m.at - last;
-                off = (off.0.min(step - dt * 240.0), off.1.max(step - dt * 240.0));
-                assert!(head as f64 - m.at < 9.0, "{} behind", head as f64 - m.at);
+            // Every seventh block comes late.
+            while blocks * 0.01 + if blocks as u64 % 7 == 0 { late } else { 0.0 } <= t {
+                blocks += 1.0;
             }
-            last = m.at;
+            g.run(dt, 240.0, blocks * 2.4 - 22.0, 48.0);
+            if t > 4.0 {
+                let step = (g.0 - last) * pixels_per_row;
+                worst = worst.max((step - dt * 240.0 * pixels_per_row).abs());
+                (steps, n) = (steps + step, n + 1.0);
+                assert!(g.0 < blocks * 2.4 - 14.0, "it never waits for sound");
+            }
+            last = g.0;
         }
-        assert!(off.0 > -0.25 && off.1 < 0.25, "{off:?}");
-        // After a stop it is there at once.
-        m.run(0.016, 100_000);
-        assert_eq!(m.at, 99_996.0);
+        (worst, steps / n)
+    }
+
+    #[test]
+    fn scrolling_is_even_on_every_screen() {
+        // At the normal speed, 100 to 200 % display scaling.
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let px = ppp / 2.0;
+            for hz in [60.0, 75.0, 90.0, 120.0, 144.0, 165.0, 240.0, 360.0] {
+                let (worst, step) = glide(|_| 1.0 / hz, px, 0.008);
+                assert!(worst < 0.12, "{hz} Hz, {ppp}: {worst} px off");
+                assert!((step - 240.0 * px / hz).abs() < 0.02, "{hz} Hz: {step}");
+            }
+            // A variable refresh rate, 48 to 240 Hz, and a window moved from 240 to 60 Hz.
+            let free = |i: usize| 1.0 / (144.0 + 96.0 * (i as f64 * 0.7).sin() * (i as f64 * 0.013).cos());
+            assert!(glide(free, px, 0.008).0 < 0.2);
+            assert!(glide(|i| if i < 2000 { 1.0 / 240.0 } else { 1.0 / 60.0 }, px, 0.008).0 < 0.12);
+        }
+    }
+
+    #[test]
+    fn a_stop_is_caught_up_with_at_once() {
+        let mut g = Glide::default();
+        g.run(0.016, 240.0, 100_000.0, 48.0);
+        assert_eq!(g.0, 100_000.0);
     }
 }

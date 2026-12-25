@@ -5,9 +5,6 @@
 use super::*;
 use crate::engine::FX_LIVE_N;
 
-/// Points of history kept for the traces (30 per second = 8 s).
-pub(super) const FX_HIST: usize = 240;
-
 pub(super) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 pub(super) fn is_native_fx(kind: BlueprintKind) -> bool {
@@ -34,17 +31,17 @@ pub(super) fn note_name(hz: f32) -> String {
 }
 
 impl VoiceApp {
-    /// Read the engine's live values once per visual step and keep a short history.
+    /// Read the engine's live values once per visual step and note where clicks were smoothed over.
     pub(super) fn fx_live_step(&mut self, stats: &crate::engine::Stats) {
         let mut v = [0.0f32; FX_LIVE_N];
         for (i, slot) in v.iter_mut().enumerate() {
             *slot = stats.fx_live[i].get();
         }
-        self.fx_live = v;
-        if self.fx_hist.len() >= FX_HIST {
-            self.fx_hist.pop_front();
+        let fixed = v[crate::engine::FX_LIVE_CLICKS];
+        if fixed > self.fx_live[crate::engine::FX_LIVE_CLICKS] {
+            self.motion.get_mut().click(stats.stages.head() as i64);
         }
-        self.fx_hist.push_back(v);
+        self.fx_live = v;
     }
 
     pub(super) fn native_fx_on(&self, kind: BlueprintKind) -> bool {

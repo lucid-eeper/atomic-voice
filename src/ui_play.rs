@@ -152,7 +152,11 @@ impl VoiceApp {
             return;
         }
         // Keep the progress moving smoothly while something plays.
-        ctx.request_repaint_after(Duration::from_millis(50));
+        if matches!(self.page, AppPage::Booth | AppPage::Edit) && self.in_sight(ctx) {
+            self.each_refresh(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         if !self.play_follow {
             return;
         }

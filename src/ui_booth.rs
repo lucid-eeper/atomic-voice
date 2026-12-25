@@ -4,12 +4,12 @@
 //!
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
-use super::chainui::{paint_wave_back, WaveInk, MARKS};
+use super::chainui::{WaveInk, MARKS};
 use super::shell::*;
 use super::*;
 use std::time::Instant;
 use crate::playback::{Segment, NO_TAG};
-use super::steady::{Place, DOT};
+use super::steady::{Place, Side, DOT};
 use crate::stages::{db_text, meter_pos, wave_height, Column, TRACK_OUT};
 use crate::takepic::TakePic;
 use std::collections::HashMap;
@@ -282,7 +282,7 @@ impl VoiceApp {
 
     /// The take from this session's list that plays now, and the second it is at.
     pub(super) fn playing_take(&self) -> Option<(usize, f64)> {
-        let (tag, _, t) = self.player.current()?;
+        let (tag, _, t) = self.heard_now()?;
         (tag >= play::FILE_TAG_BASE && tag != NO_TAG).then(|| (tag - play::FILE_TAG_BASE, self.tk.from + t))
     }
 
@@ -562,7 +562,7 @@ impl VoiceApp {
             let done = (t as f32 / pic.seconds.max(0.01)).clamp(0.0, 1.0);
             paint_take(&p, &pic, r, &WaveInk::new(pal, false), Some((&idle, done)), if self.dots() { 4.0 } else { 1.0 });
             let x = r.left() + done * r.width();
-            p.rect_filled(Rect::from_center_size(Pos2::new(x.round(), mid), egui::vec2(2.0, half * 2.0)), 0.0, pal.ink);
+            p.rect_filled(Rect::from_center_size(Pos2::new(x, mid), egui::vec2(2.0, half * 2.0)), 0.0, pal.ink);
             let resp = ui.interact(r, ui.scope_id().with("take_seek"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if let (true, Some(q)) = (resp.clicked(), resp.interact_pointer_pos()) {
                 self.play_take(i, ((q.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64 * pic.seconds as f64);
@@ -575,20 +575,9 @@ impl VoiceApp {
                 Some((a, b)) => (a as i64, b.map_or(i64::MAX, |b| b as i64)),
                 None => (i64::MAX, i64::MAX),
             };
-            if self.steady() {
-                let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
-                let at = Place { id: ("booth", 0), x0: wave.left(), x1: wave.right(), mid, half, cell: DOT };
-                self.steady_wave(&p, h, col, at, pal.ink, |row| if row >= from && row < to { voice } else { idle });
-            } else {
-                let head = self.wave_head(h);
-                let x_of = |row: i64| (wave.right() - head.saturating_sub(row) as f32).clamp(wave.left(), wave.right());
-                let (xa, xb) = (x_of(from), x_of(to));
-                for (a, b, ink) in [(wave.left(), xa, &idle), (xa, xb, &voice), (xb, wave.right(), &idle)] {
-                    if b > a {
-                        paint_wave_back(&p, h, head, TRACK_OUT, a, b, wave.right(), mid, half, ink, self.dots());
-                    }
-                }
-            }
+            let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
+            let at = Place { id: ("booth", 0), x0: wave.left(), x1: wave.right(), mid, half, cell: DOT, zoom: 1.0, newest: Side::Right };
+            self.live_wave(&p, h, col, at, pal.ink, (voice, idle, from), |row| if row >= from && row < to { voice } else { idle });
         } else {
             chainui::dotted_line(&p, wave.left(), wave.right(), mid, pal.faint());
         }

@@ -4,11 +4,11 @@
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
 use super::shell::*;
-use super::steady::Place;
+use super::steady::{Place, Side};
 use super::*;
 use crate::settings::{ChainView, VoicePictures};
 use crate::spectrum::Analyser;
-use crate::stages::{db_text, slice, to_db, wave_height, Column, Slice, StageHistory};
+use crate::stages::{db_text, to_db, wave_height, Column, Slice};
 
 pub(super) const TOOLS_H: f32 = 56.0;
 /// Room on the right of the wave and the graphs for dB numbers.
@@ -134,7 +134,7 @@ pub(super) fn signed_db(v: f32) -> String {
 }
 
 /// Colours of a wave: the voice (Dots uses all three), its core, and what is taken away.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct WaveInk {
     v: [Color32; 3],
     peak: Color32,
@@ -225,75 +225,41 @@ pub(super) fn wave_dots(m: &mut egui::Mesh, x: f32, cx: i64, cell: f32, mid: f32
     flush(&mut run, n);
 }
 
-/// Draws the wave of one effect between `x0` and `x1`, newest sound at `newest` and older to
-/// the right, one row per point.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_wave(p: &egui::Painter, h: &StageHistory, head: i64, col: Column, x0: f32, x1: f32, newest: f32, scale: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool, cell: f32) {
-    let mut m = egui::Mesh::default();
-    if dots {
-        let per = ((cell / scale).round() as i64).max(1);
-        // Whole steps, so the pattern moves with the sound instead of flickering.
-        let first = head / per;
-        let n0 = ((x0 - newest) / cell).ceil() as i64;
-        let n1 = ((x1 - newest) / cell).floor() as i64;
-        for n in n0..n1 {
-            let end = (first - n) * per - 1;
-            let mut s: Option<Slice> = None;
-            for r in end - per + 1..=end {
-                if let Some(q) = slice(h, col, r) {
-                    let a = s.get_or_insert(q);
-                    *a = Slice { lo: a.lo.min(q.lo), hi: a.hi.max(q.hi), rms: a.rms.max(q.rms), cut_lo: a.cut_lo.min(q.cut_lo), cut_hi: a.cut_hi.max(q.cut_hi) };
-                }
-            }
-            if let Some(s) = s {
-                wave_dots(&mut m, newest + n as f32 * cell, first - n, cell, mid, half, &s, ink);
-            }
+/// One column of pixels of the wave, `mid` and `half` in pixels from the top of `out`.
+pub(super) fn wave_pixels(out: &mut [Color32], mid: f32, half: f32, thin: f32, s: &Slice, ink: &WaveInk) {
+    let up = |v: f32| (wave_height(to_db(v)) * half).max(thin);
+    let mut bar = |hi: f32, lo: f32, col: Color32| {
+        let (a, b) = ((mid - hi).max(0.0), (mid + lo).min(out.len() as f32));
+        for y in a as usize..(b.ceil() as usize).min(out.len()) {
+            // The ends cover a part of their pixel.
+            let part = (b.min(y as f32 + 1.0) - a.max(y as f32)).clamp(0.0, 1.0);
+            out[y] = out[y].blend(if part < 1.0 { col.gamma_multiply(part) } else { col });
         }
-    } else {
-        let mut x = x0;
-        while x < x1 {
-            let row = head - 1 - ((x - newest) / scale) as i64;
-            if let Some(s) = slice(h, col, row) {
-                wave_step(&mut m, x, (x1 - x).min(1.0), mid, half, &s, ink);
-            }
-            x += 1.0;
+    };
+    let (hi, lo) = (up(s.hi), up(-s.lo));
+    if s.cut_hi > 0.0 || s.cut_lo < 0.0 {
+        let (a, b) = (up(s.cut_hi), up(-s.cut_lo));
+        if a > hi + thin || b > lo + thin {
+            bar(a, b, ink.cut);
         }
     }
-    p.add(m);
+    bar(hi, lo, ink.peak);
+    let r = wave_height(to_db(s.rms)) * half;
+    if r > thin {
+        bar(r.min(hi), r.min(lo), ink.rms);
+    }
 }
 
-/// Draws a track between `x0` and `x1` the way a recorder does: the newest sound at `newest`
-/// on the right, older to the left, one row per point.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_wave_back(p: &egui::Painter, h: &StageHistory, head: i64, track: usize, x0: f32, x1: f32, newest: f32, mid: f32, half: f32, ink: &WaveInk, dots: bool) {
-    let col = Column { track, before: track, lag: 0, clean: None };
+/// The same for the Dots style: one column of pixels through the dots of cell column `cx`.
+pub(super) fn dot_pixels(out: &mut [Color32], cx: i64, cell: usize, gap: usize, mid: usize, half: f32, s: &Slice, ink: &WaveInk) {
     let mut m = egui::Mesh::default();
-    if dots {
-        let per = CELL as i64;
-        let last = head / per;
-        let n0 = ((newest - x1) / CELL).round() as i64;
-        let n1 = ((newest - x0) / CELL).round() as i64;
-        for n in n0..n1 {
-            let end = (last - n) * per - 1;
-            let mut s: Option<Slice> = None;
-            for q in (end - per + 1..=end).filter_map(|r| slice(h, col, r)) {
-                let a = s.get_or_insert(q);
-                *a = Slice { lo: a.lo.min(q.lo), hi: a.hi.max(q.hi), rms: a.rms.max(q.rms), ..Slice::default() };
-            }
-            if let Some(s) = s {
-                wave_dots(&mut m, newest - (n + 1) as f32 * CELL, last - n, CELL, mid, half, &s, ink);
-            }
-        }
-    } else {
-        let mut x = x0;
-        while x < x1 {
-            if let Some(s) = slice(h, col, head - (newest - x) as i64) {
-                wave_step(&mut m, x, (x1 - x).min(1.0), mid, half, &s, ink);
-            }
-            x += 1.0;
+    wave_dots(&mut m, 0.0, cx, cell as f32, mid as f32, half, s, ink);
+    for q in m.vertices.chunks(4) {
+        let y = q[0].pos.y.max(0.0) as usize;
+        for o in out.iter_mut().skip(y).take(cell - gap) {
+            *o = q[0].color;
         }
     }
-    p.add(m);
 }
 
 pub(super) fn dotted_line(p: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
@@ -705,18 +671,13 @@ impl VoiceApp {
         let cols = self.path_columns(path);
         if let Some(st) = &stats {
             let ink = WaveInk::new(pal, self.s.muted);
-            let dots = self.dots();
             for (i, col) in cols.iter().enumerate().take(n) {
                 let (a, b) = (x_of(i).max(view.left()), x_of(i + 1).min(view.right()));
                 if a >= b {
                     continue;
                 }
-                if self.steady() {
-                    let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), mid, half, cell: CELL };
-                    self.steady_wave(&p, &st.stages, *col, at, pal.dim(), |_| ink);
-                } else {
-                    paint_wave(&p, &st.stages, self.wave_head(&st.stages), *col, a, b, left, 1.0, mid, half, &ink, dots, CELL);
-                }
+                let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), mid, half, cell: CELL, zoom: 1.0, newest: Side::Left };
+                self.live_wave(&p.with_clip_rect(p.clip_rect().intersect(Rect::everything_right_of(a)).intersect(Rect::everything_left_of(b))), &st.stages, *col, at, pal.dim(), (ink, ink, 0), |_| ink);
             }
         }
 

@@ -268,7 +268,7 @@ impl VoiceApp {
             return None;
         }
         let src = self.ed.src.as_ref()?;
-        let (tag, _, secs) = self.player.current()?;
+        let (tag, _, secs) = self.heard_now()?;
         Some(tag as u64 + (secs * src.rate as f64) as u64)
     }
 
@@ -769,12 +769,13 @@ impl VoiceApp {
                 let f = to_f(pos.x.clamp(wr.left(), wr.right()));
                 self.ed.sel = Some((a.min(f), a.max(f)));
                 self.ed.cursor = a.min(f);
-                // Scroll while dragging past an edge.
+                // Scroll while dragging past an edge, as fast on every screen.
+                let step = 480.0 * fpp * ui.input(|i| i.stable_dt.min(0.05)) as f64;
                 if pos.x > wr.right() - 4.0 {
-                    self.ed.view = (self.ed.view + 8.0 * fpp).min((total as f64 - vis).max(0.0));
+                    self.ed.view = (self.ed.view + step).min((total as f64 - vis).max(0.0));
                     ui.ctx().request_repaint();
                 } else if pos.x < wr.left() + 4.0 {
-                    self.ed.view = (self.ed.view - 8.0 * fpp).max(0.0);
+                    self.ed.view = (self.ed.view - step).max(0.0);
                     ui.ctx().request_repaint();
                 }
             }
@@ -932,11 +933,11 @@ impl VoiceApp {
             }
         }
         // Selection edges with something to grab
-        let bar = |x: f32, col: Color32| p.rect_filled(Rect::from_min_size(Pos2::new(x.round() - 1.0, wr.top()), egui::vec2(2.0, wr.height())), 0.0, col);
+        let bar = |x: f32, col: Color32| p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, wr.top()), egui::vec2(2.0, wr.height())), 0.0, col);
         if let Some((a, b)) = sel {
             for f in [a, b] {
                 let x = to_x(f);
-                bar(x, pal.ink);
+                bar(x.round(), pal.ink);
                 p.rect_filled(snap_rect(Rect::from_center_size(Pos2::new(x, mid - 20.0), egui::vec2(12.0, 36.0))), 0.0, pal.ink);
             }
         }
@@ -946,7 +947,7 @@ impl VoiceApp {
             p.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 7.0, wr.top()), Pos2::new(x + 7.0, wr.top()), Pos2::new(x, wr.top() + 9.0)], col, Stroke::NONE));
         };
         if sel.is_none() {
-            mark(to_x(self.ed.cursor), if head.is_some() { pal.dim() } else { pal.ink });
+            mark(to_x(self.ed.cursor).round(), if head.is_some() { pal.dim() } else { pal.ink });
         }
         if let Some(h) = head {
             let xh = to_x(h);
