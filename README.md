@@ -1,33 +1,68 @@
-# Atomic Voice
+<h1><img src=".github/images/banner.png" width="100%" alt="Atomic Voice: a clear voice in every app. Free, open-source mic app for Windows."></h1>
 
-A free Windows app that cleans up your microphone in real time and sends it to Discord, OBS and other apps. It also records audiobooks, voiceovers and singing.
+Atomic Voice removes background noise as you speak, shapes your voice, and sends the result to Discord, OBS, Zoom and other apps. It also records audiobooks. Everything runs on your PC, with no account and no telemetry.
 
-**Download:** <https://github.com/lucid-eeper/atomic-voice/releases/latest>
+<p>
+  <a href="https://github.com/lucid-eeper/atomic-voice/releases/latest"><img src=".github/images/button-download.png" height="44" alt="Download for Windows"></a>
+  <a href="https://voice.lucideeper.com"><img src=".github/images/button-website.png" height="44" alt="Website"></a>
+  <a href="https://voice.lucideeper.com/guides"><img src=".github/images/button-guides.png" height="44" alt="Guides"></a>
+</p>
 
-**Website:** <https://voice.lucideeper.com>
+For Windows 10 and 11, 64-bit. The app is in beta, so if something breaks or feels wrong, please [open an issue](https://github.com/lucid-eeper/atomic-voice/issues).
 
-## Features
+## See what every effect does to your voice
 
-- **Chain (`01 // CHAIN`)**: See your voice travel through every effect. Click one to change it on a live picture, or switch to Boxes to wire the signal yourself.
-- **Noise removal**:
-  - **Light**: RNNoise (about 20 ms)
-  - **Fast / Best**: DeepFilterNet3, built in, runs on the processor
-  - **RTX / RTX+ECHO / DE-ECHO**: NVIDIA Audio Effects SDK on RTX graphics cards
-- **Effects**: 12-band EQ, gate, compressor, de-esser, limiter, auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction.
-- **Voice check**: Read a few lines, and the app works out the settings for your voice, mic and room.
-- **Audiobook (`02 // AUDIOBOOK`)**: Follows your script as you read, checks a take for missed or changed words, and saves every chapter as an MP3 for ACX.
-- **Booth (`03 // BOOTH`)**: 24-bit or 32-bit float takes, raw and finished side by side, with loudness.
-- **Low-Latency Routing**: WASAPI Shared, Low-Latency, Exclusive (including Exclusive VB-Cable output), and native Windows ASIO support, plus adaptive clock-drift resampling.
-- **Auto-Updating & System Tray**: Single-instance lock, close-to-tray with zero-idle CPU/RAM trim, and built-in SHA-256 verified updates.
+![Your voice passing through noise removal, gate, EQ, de-esser, compressor and limiter](cloud/public/shots/voice-eq.jpg)
 
-## Before You Start
+Your voice is drawn again after each step. Click a step to change it on a live picture. If you like wiring things yourself, switch to Boxes and move the parts around.
 
-1. Install **VB-Cable** (<https://www.vb-cable.com>) as administrator, then restart Windows. VB-CABLE is a donationware, all participations are welcome.
-2. In Windows Sound settings, set your mic and both `CABLE` devices to **48000 Hz** (Properties → Advanced).
-3. In Discord / OBS, choose **CABLE Output** as your microphone and disable Discord's built-in noise suppression, echo cancellation, and automatic gain.
-4. *(Optional, RTX GPUs)* Install the free **NVIDIA Audio Effects SDK** to unlock `RTX` and `RTX+ECHO` modes.
+Noise removal works with or without an RTX card:
 
-## Building from Source
+| Mode | Runs on | Added delay |
+|---|---|---|
+| Light | Your processor | About 20 ms |
+| Fast | Your processor | About 20 ms |
+| Best | Your processor | About 40 ms |
+| RTX, RTX+ECHO, DE-ECHO | An NVIDIA RTX card | About 10 ms |
+
+## Let it find your settings
+
+![Voice check suggesting gain, EQ and compressor settings, each with a reason](cloud/public/shots/voice-check.jpg)
+
+Read a few lines, and Voice check suggests settings for your voice, mic and room, with a reason for each. Listen to before and after, then decide.
+
+## Record an audiobook
+
+![The Audiobook page with a script and a take that meets the ACX limits](cloud/public/shots/audiobook.jpg)
+
+The script follows you as you read. Check a take for missed or changed words, redo one sentence, and save every chapter as an MP3 for ACX. Following and checking the script work in English only.
+
+## Set it up for calls and streams
+
+You only need this for live use. Recording works without it.
+
+1. Install [VB-CABLE](https://www.vb-cable.com) as administrator, then restart Windows. VB-CABLE is a donationware, all participations are welcome.
+2. In Windows Sound settings, set your mic and both `CABLE` devices to **48000 Hz** (Properties, then Advanced).
+3. In Discord or OBS, choose **CABLE Output** as your microphone. Turn off Discord's own noise suppression, echo cancellation and automatic gain.
+4. If you have an RTX card, you can also install NVIDIA's free Audio Effects SDK to use the RTX modes.
+
+Step-by-step guides: [Discord](https://voice.lucideeper.com/guides/discord-mic-noise), [OBS](https://voice.lucideeper.com/guides/obs-mic-settings), [no RTX card](https://voice.lucideeper.com/guides/nvidia-broadcast-alternative) and [ACX audiobooks](https://voice.lucideeper.com/guides/acx-audio-requirements).
+
+## More details
+
+<details>
+<summary><b>All effects and features</b></summary>
+
+- **Effects:** 12-band EQ, gate, compressor, de-esser, limiter, auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction.
+- **Booth:** 24-bit or 32-bit float takes, raw and finished side by side, with loudness.
+- **Audio connections:** WASAPI Shared, Low-Latency and Exclusive (including Exclusive VB-CABLE output) and native ASIO, plus adaptive clock-drift resampling.
+- **Noise models:** Light uses RNNoise. Fast and Best use DeepFilterNet3. The RTX modes use the NVIDIA Audio Effects SDK.
+- **In the background:** closes to the tray, runs one copy at a time, and checks every update with SHA-256 before installing it.
+
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
 
 ```powershell
 cargo build --release
@@ -40,19 +75,23 @@ $env:CPAL_ASIO_DIR = "C:\path\to\ASIOSDK"
 cargo build --release --features asio
 ```
 
-## Licenses
+See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+
+</details>
+
+## Privacy and security
+
+All audio is processed on your PC, with zero telemetry. [PRIVACY.md](PRIVACY.md) lists the few downloads the app makes and how to turn off update checks. Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
 
 - Atomic Voice: `MIT OR Apache-2.0` (see [LICENSE](LICENSE) and [LICENSE-APACHE](LICENSE-APACHE))
 - Third-party libraries & embedded models: see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
 - VB-Cable: VB-Audio Software, <https://www.vb-cable.com>. VB-CABLE is a donationware, all participations are welcome.
 - ASIO is a registered trademark of Steinberg Media Technologies GmbH. NVIDIA and RTX are trademarks of NVIDIA Corporation. ACX is a trademark of Amazon.com, Inc. or its affiliates.
 
-## Disclaimer & Responsible Use
+## Disclaimer
 
 - **No Warranty:** Atomic Voice is provided "as is", without warranty of any kind, as stated in the MIT and Apache-2.0 licenses.
 - **AI Voice:** AI Voice (RVC voice conversion) is paused in public builds while its legal requirements are reviewed. It exists only in developer builds made with `cargo build --release --features ai-voice`. Those builds ship no voice models; whoever loads a voice model is responsible for having the rights and consent for it and for following the law (including disclosure and impersonation laws).
 - **Non-Affiliation:** Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by NVIDIA, Steinberg, VB-Audio, Discord, the OBS Project, Amazon (ACX), Focusrite, or Shure.
-
-## Privacy
-
-- **Privacy:** Atomic Voice processes all audio locally with zero telemetry. See [PRIVACY.md](PRIVACY.md) for details (including the few downloads the app makes and how to turn off update checks in Settings).
