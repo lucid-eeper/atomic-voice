@@ -49,6 +49,62 @@ pub fn missing(doc: &ReaderDoc, tb: &TakeBook, ch: &ChapterSpan) -> Vec<usize> {
     to_read(doc, ch).into_iter().filter(|s| tb.keeper(*s).is_none()).collect()
 }
 
+/// How long the kept takes of a chapter are, and how long the rest of it will be.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Length {
+    pub done: f64,
+    /// Words with and without a take.
+    pub words: usize,
+    pub words_left: usize,
+}
+
+impl Length {
+    pub fn add(&mut self, o: Length) {
+        self.done += o.done;
+        self.words += o.words;
+        self.words_left += o.words_left;
+    }
+
+    /// Seconds still to record at the person's own pace, once there are a few minutes of it;
+    /// before that at the usual pace of audiobooks, 9300 words an hour.
+    pub fn left(&self) -> f64 {
+        let pace = if self.done >= 120.0 && self.words >= 200 { self.done / self.words as f64 } else { 3600.0 / 9300.0 };
+        self.words_left as f64 * pace
+    }
+}
+
+pub fn length(doc: &ReaderDoc, tb: &TakeBook, ch: &ChapterSpan) -> Length {
+    let mut l = Length::default();
+    let mut last = usize::MAX;
+    for t in doc.tokens[ch.start_word..ch.end_word].iter().filter(|t| !t.skip) {
+        match tb.keeper(t.sentence_id) {
+            Some(k) => {
+                l.words += 1;
+                if t.sentence_id != last {
+                    let m = &tb.marks[k];
+                    // All but the last sentence of a take have a tail that the next one has too.
+                    let tail = if tb.marks.get(k + 1).is_some_and(|n| n.file == m.file) { TAIL } else { 0.0 };
+                    l.done += (m.end - m.start - tail).max(0.0);
+                }
+            }
+            None => l.words_left += 1,
+        }
+        last = t.sentence_id;
+    }
+    l
+}
+
+/// "1 h 5 min", "12 min", "40 s".
+pub fn about(secs: f64) -> String {
+    let m = (secs / 60.0).round() as u64;
+    match secs {
+        s if s < 60.0 => format!("{:.0} s", s),
+        _ if m < 60 => format!("{m} min"),
+        _ if m % 60 == 0 => format!("{} h", m / 60),
+        _ => format!("{} h {} min", m / 60, m % 60),
+    }
+}
+
 /// The kept takes of these sentences, joined where they were read in one go.
 pub fn runs(doc: &ReaderDoc, tb: &TakeBook, sentences: &[usize]) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
@@ -482,6 +538,23 @@ mod tests {
             println!("{off:+.1} s, {} joins: {} of {} words, {sure:?}, {:.1} s, ACX {}", rs.len() - 1, now.right, now.total, l.seconds, l.acx().all_ok());
         }
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_rest_is_guessed_from_your_own_pace() {
+        let d = doc();
+        let (c1, c2) = (&d.chapters[0], &d.chapters[1]);
+        let mut tb = TakeBook::new(1);
+        let all = to_read(&d, c1);
+        tb.add_take("T".into(), "a.wav".into(), &all.iter().enumerate().map(|(i, &s)| (s, i as f64 * 2.0, i as f64 * 2.0 + if i + 1 < all.len() { 2.0 + TAIL } else { 2.0 })).collect::<Vec<_>>());
+        let mut l = length(&d, &tb, c1);
+        assert!((l.done - all.len() as f64 * 2.0).abs() < 1e-6 && l.words_left == 0, "{l:?}");
+        l.add(length(&d, &tb, c2));
+        assert_eq!(l.words_left, c2.end_word - c2.start_word);
+        assert!((l.left() - l.words_left as f64 * 3600.0 / 9300.0).abs() < 1e-6, "too little to know the pace");
+        let own = Length { done: 600.0, words: 1000, words_left: 500 };
+        assert_eq!(own.left(), 300.0);
+        assert_eq!([about(40.0), about(725.0), about(3600.0), about(3900.0)], ["40 s", "12 min", "1 h", "1 h 5 min"]);
     }
 
     #[test]

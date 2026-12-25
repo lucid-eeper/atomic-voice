@@ -13,6 +13,7 @@ struct Row {
     title: String,
     total: usize,
     missing: Vec<usize>,
+    length: bookout::Length,
     on: bool,
 }
 
@@ -88,7 +89,8 @@ impl VoiceApp {
         let rows = self.reader_doc.chapters.iter().enumerate().map(|(i, ch)| {
             let total = bookout::to_read(&self.reader_doc, ch).len();
             let missing = bookout::missing(&self.reader_doc, &self.take_book, ch);
-            Row { chapter: i, title: ch.title.clone(), total, on: missing.is_empty() && total > 0, missing }
+            let length = bookout::length(&self.reader_doc, &self.take_book, ch);
+            Row { length, chapter: i, title: ch.title.clone(), total, on: missing.is_empty() && total > 0, missing }
         });
         self.tool = Some(tools::Tool::Book(BookOut { doc: self.reader_doc_gen, rows: rows.collect(), sample: true, job: None, done: None, check: None }));
     }
@@ -207,9 +209,9 @@ impl VoiceApp {
                     let x = rr.left() + 68.0;
                     let w = rr.right() - x - if gap { bw + 12.0 } else { 0.0 };
                     let state = match (row.missing.len(), row.total) {
-                        (0, 1) => "Its one sentence is recorded".to_string(),
-                        (0, n) => format!("All {n} sentences recorded"),
-                        (m, n) if m == n => "Not recorded yet".to_string(),
+                        (0, 1) => format!("Recorded, {}", bookout::about(row.length.done)),
+                        (0, n) => format!("All {n} sentences recorded, {}", bookout::about(row.length.done)),
+                        (m, n) if m == n => format!("Not recorded yet, about {}", bookout::about(row.length.left())),
                         (m, n) if row.on => format!("{m} of {n} sentences missing. They will be left out."),
                         (m, n) => format!("{m} of {n} sentences missing"),
                     };
@@ -238,9 +240,16 @@ impl VoiceApp {
             1 => "SAVE 1 CHAPTER".to_string(),
             n => format!("SAVE {n} CHAPTERS"),
         };
+        // How far the whole book is
+        let mut all = bookout::Length::default();
+        t.rows.iter().for_each(|r| all.add(r.length));
+        let left = if all.words_left == 0 { "all recorded".to_string() } else { format!("about {} to go", bookout::about(all.left())) };
+        if n > 0 {
+            p.text(Pos2::new(r.right(), foot + 20.0), egui::Align2::RIGHT_CENTER, format!("The book: {} recorded, {left}", bookout::about(all.done)), mono(12.0), pal.dim());
+        }
         let (save, x) = button(ui, "book_save", r.left(), if n == 0 { "SAVE" } else { &label }, Look::Main, n > 0);
         if n == 0 {
-            p.text(Pos2::new(x + 6.0, foot + 20.0), egui::Align2::LEFT_CENTER, "No chapter is recorded to the end yet.", mono(13.0), pal.dim());
+            p.text(Pos2::new(x + 6.0, foot + 20.0), egui::Align2::LEFT_CENTER, format!("No chapter is complete yet. {} recorded, {left}.", bookout::about(all.done)), mono(12.0), pal.dim());
         }
         if save {
             t.job = Some((bookout::start(self.book_orders(t), self.book_folder()), 0.0));
