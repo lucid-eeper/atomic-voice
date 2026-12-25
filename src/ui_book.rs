@@ -113,6 +113,8 @@ impl VoiceApp {
 
         // Bottom: which book this is, and another one
         let foot = r.bottom() - 62.0;
+        let words = Rect::from_min_size(Pos2::new(r.left() + 9.0, foot + 12.0), egui::vec2(btn_w(ui, "WORD NOTES", 13.0, false), 36.0));
+        let foot = if self.reader_doc.tokens.is_empty() { foot } else { foot - 34.0 };
         let open = Rect::from_min_size(Pos2::new(r.left() + 9.0, foot + 12.0), egui::vec2(r.width() - 21.0, 36.0));
         let title = self.reader_doc.title.clone();
         if !title.is_empty() && self.reader_doc.chapters.len() > 1 {
@@ -125,6 +127,13 @@ impl VoiceApp {
         let open = open.with_max_x(open.left() + w);
         if btn(ui, pal, "open_book", open, None, "OPEN A BOOK", 13.0, Look::Quiet, true).on_hover_text("Open a file, paste text, edit the text or try an example").clicked() {
             self.open_menu(Menu::Book, open);
+        }
+        if !self.reader_doc.tokens.is_empty()
+            && btn(ui, pal, "words", words, None, "WORD NOTES", 13.0, Look::Quiet, true)
+                .on_hover_text("How to say names and hard words (N). Right-click a word on the page to write a note for it")
+                .clicked()
+        {
+            self.open_words();
         }
 
         let list = Rect::from_min_max(Pos2::new(r.left() + 12.0, r.top() + 59.0), Pos2::new(r.right() - 12.0, foot - 14.0));
@@ -383,6 +392,7 @@ impl VoiceApp {
         let (font, bold) = (self.book_font(size, false), self.book_font((size * 1.36).round(), true));
         let line = (size * 1.75).round();
         let (mut jump, mut play_sid, mut skip_act, mut hovered) = (None, None, None, None);
+        let mut note = None;
 
         egui::ScrollArea::vertical().id_salt(("book", page)).auto_shrink([false, false]).show(ui, |ui| {
             let Some(l) = self.reader_layout.as_ref() else { return };
@@ -403,6 +413,8 @@ impl VoiceApp {
             let toks = self.reader_doc.page_tokens(page);
             let pointer = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
             let mut dots = egui::Mesh::default();
+            // Where the last word note ended, and on which line.
+            let mut noted = (f32::MIN, f32::MIN);
             // Lines run down the page, so the visible words are one stretch of the list.
             let first = l.words.partition_point(|w| at(w).y + line < clip.top());
             for (i, w) in l.words.iter().enumerate().skip(first) {
@@ -432,6 +444,16 @@ impl VoiceApp {
                 }
                 let g = ui.fonts_mut(|f| f.layout_no_wrap(tok.word.clone(), if w.head { bold.clone() } else { font.clone() }, col));
                 p.galley(Pos2::new(c.x, c.y - g.size().y * 0.5), g, col);
+                // How to say it, above the word.
+                if let Some(say) = self.word_notes.get(&tok.word).filter(|_| !tok.skip && !w.head) {
+                    let small = (size * 0.5).clamp(10.0, 16.0);
+                    let g = p.layout_no_wrap(cut_text(&p, say, small, col_w * 0.6), mono(small), pal.amber);
+                    let x = c.x.min(left + col_w - g.size().x).max(left);
+                    if noted.1 != c.y || x >= noted.0 + 6.0 {
+                        noted = (x + g.size().x, c.y);
+                        p.galley(Pos2::new(x, c.y - size * 0.76 - g.size().y * 0.5), g, pal.amber);
+                    }
+                }
                 if tok.skip {
                     p.rect_filled(Rect::from_min_size(Pos2::new(c.x, c.y.round()), egui::vec2(w.w, 1.0)), 0.0, col);
                 } else if !now && !w.head && (recorded || g_idx < cursor) {
@@ -458,6 +480,9 @@ impl VoiceApp {
                     play_sid = toks.get(g_idx - off).map(|t| t.sentence_id);
                 }
             }
+            if self.pdfv.blocks.is_empty() && resp.secondary_clicked() {
+                note = hovered.map(|h| h.0);
+            }
             // Books from a PDF: right-click a word to read or skip its part of the page.
             if !self.pdfv.blocks.is_empty() {
                 if resp.secondary_clicked() {
@@ -476,6 +501,10 @@ impl VoiceApp {
         });
         if let Some(w) = jump {
             self.reader_follower.jump_to(&self.reader_doc, w);
+        }
+        if let Some(w) = note {
+            self.reader_follower.jump_to(&self.reader_doc, w);
+            self.open_words();
         }
         if let Some(sid) = play_sid {
             self.play_sentence(sid);
@@ -601,6 +630,9 @@ impl VoiceApp {
                 ui.add_space(pad);
                 let (x0, x1) = (r.left() + 24.0, r.right() - 24.0);
                 self.book_voice_ui(ui, pal, x0, x1, low);
+                if self.pdf_page_view_active() {
+                    self.book_words_ui(ui, pal, x0, x1);
+                }
                 self.book_acx_ui(ui, pal, x0, x1, low);
                 self.book_sentence_ui(ui, pal, x0, x1);
                 self.book_takes_ui(ui, pal, x0, x1);

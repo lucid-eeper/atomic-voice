@@ -47,6 +47,8 @@ mod book;
 mod tools;
 #[path = "ui_tidy.rs"]
 mod tidy_ui;
+#[path = "ui_words.rs"]
+mod words_ui;
 #[path = "ui_booth.rs"]
 mod booth;
 #[path = "ui_settings.rs"]
@@ -255,6 +257,10 @@ pub struct VoiceApp {
     tool_page: Option<AppPage>,
     /// A script check put aside while one of its sentences is read again.
     again: Option<tools::Again>,
+    word_notes: crate::wordnotes::WordNotes,
+    /// The word notes window was open last frame, and the words that have a take.
+    words_open: bool,
+    word_takes: std::collections::HashSet<String>,
     /// Opened by the click still being handled, so that click must not close it.
     menu_fresh: bool,
     /// Put the cursor in the preset menu's name field when it opens.
@@ -662,6 +668,9 @@ impl VoiceApp {
             tool: None,
             tool_page: None,
             again: None,
+            word_notes: Self::load_word_notes(),
+            words_open: false,
+            word_takes: Default::default(),
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),
@@ -2636,6 +2645,9 @@ impl VoiceApp {
                 if fresh_press(&ctx, egui::Key::P) {
                     self.start_punch_and_roll();
                 }
+                if fresh_press(&ctx, egui::Key::N) {
+                    self.open_words();
+                }
                 if fresh_press(&ctx, egui::Key::Enter) {
                     self.toggle_sentence_playback();
                 }
@@ -2674,6 +2686,7 @@ impl VoiceApp {
         self.tick_playback(&ctx);
         self.tick_takes(&ctx);
         self.tick_again();
+        self.tick_words();
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
         self.tick_self_screenshot(&ctx);

@@ -1021,7 +1021,7 @@ pub(super) fn noise_name(m: NsMode) -> &'static str {
     }
 }
 
-fn text_field(ui: &mut egui::Ui, pal: Palette, id: &str, r: Rect, text: &mut String, hint: &str) -> egui::Response {
+pub(super) fn text_field(ui: &mut egui::Ui, pal: Palette, id: &str, r: Rect, text: &mut String, hint: &str) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(r, 0.0, pal.recessed);
     p.rect_stroke(r, 0.0, Stroke::new(2.0, pal.border), egui::StrokeKind::Inside);

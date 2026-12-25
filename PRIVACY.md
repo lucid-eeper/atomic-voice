@@ -11,7 +11,7 @@ Atomic Voice is a free, open-source Windows app. It processes your microphone on
 - **Script check:** Listens to a take you already recorded with an offline speech model on your PC and compares the words with your script. The list of findings is kept in memory only and is gone when you close it. The take itself is not changed.
 - **EDIT clean-up:** Pauses, breaths and mouth clicks are found and changed on your PC. Your original file is not changed.
 - **Talking while muted:** While you are muted, the app still listens for whether someone is talking, so it can show YOU ARE MUTED. That happens in memory: nothing is recorded, turned into words or sent, and the virtual mic stays silent. You can switch the notice off in Settings > Mute.
-- **Your files:** Scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC, mainly in `%APPDATA%\Atomic Voice` and `%LOCALAPPDATA%\Atomic Voice`. Uninstalling removes the program; your recordings stay where you saved them.
+- **Your files:** Scripts, books, PDFs, OCR results, word notes, recordings, edit sessions, settings and presets stay on your PC, mainly in `%APPDATA%\Atomic Voice` and `%LOCALAPPDATA%\Atomic Voice`. Uninstalling removes the program; your recordings stay where you saved them.
 - **No telemetry:** No usage statistics, crash reports, device IDs or personal details are collected or sent.
 - **Mute shortcut:** A shortcut made of a normal key or key combination is registered with Windows' hotkey function. A mouse button or a modifier key on its own (such as Right Ctrl) needs a Windows keyboard or mouse hook instead. That hook only checks whether your chosen mute key or button is pressed; it never records, stores or sends any other key or click.
 

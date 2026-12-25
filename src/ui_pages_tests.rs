@@ -346,6 +346,28 @@ fn opening_another_page_closes_the_tool() {
     assert!(r.app.tool.is_none());
 }
 
+/// Click a word, write how to say it: it is there next time, in the panel and on the page.
+#[test]
+fn a_word_note_is_written_shown_and_kept() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let at = r.app.reader_doc.tokens.iter().position(|t| t.word == "three").unwrap();
+    r.app.reader_follower.jump_to(&r.app.reader_doc, at);
+    r.rest();
+    press(&mut r, "words");
+    r.rest();
+    assert!(r.app.tool.is_some(), "open");
+    assert!(r.ctx.egui_wants_keyboard_input(), "ready to type");
+    r.step(NONE, vec![egui::Event::Text("thr-EE".into())]);
+    r.rest();
+    assert_eq!(r.app.word_notes.get("Three,"), Some("thr-EE"));
+    r.key(NONE, Key::Escape);
+    r.rest();
+    assert!(r.app.tool.is_none());
+    let dir = super::play::app_data_dir().unwrap();
+    assert_eq!(crate::wordnotes::WordNotes::load(&dir).get("three"), Some("thr-EE"));
+}
+
 /// Without devices nothing starts, and the list comes back. With a take it is ticked off.
 #[test]
 fn reading_a_slip_again_comes_back_to_the_list() {

@@ -20,6 +20,7 @@ pub(super) enum Tool {
     Voice(VoiceStep),
     Script(ScriptCheck),
     Tidy(tidy_ui::Tidy),
+    Words(words_ui::Words),
 }
 
 pub(super) enum VoiceStep {
@@ -265,6 +266,7 @@ impl VoiceApp {
                 }
             }
             None if matches!(t.as_str(), "tidy" | "tidied") => {} // opens with the file, see `tick_edit`
+            None if t == "words" => self.open_words(),
             _ => self.open_voice_check(),
         }
     }
@@ -311,6 +313,7 @@ impl VoiceApp {
                 Tool::Voice(step) => self.voice_check_ui(ui, pal, inner, step),
                 Tool::Script(c) => self.script_check_ui(ui, pal, inner, c),
                 Tool::Tidy(t) => self.tidy_ui(ui, pal, inner, t),
+                Tool::Words(w) => self.words_ui(ui, pal, inner, w),
             };
         });
         self.tool = Some(tool);
