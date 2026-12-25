@@ -134,10 +134,22 @@ fn levels(path: &Path, from: f64, secs: f64) -> Result<(Vec<f32>, f64)> {
     let mut r = hound::WavReader::open(path)?;
     let (rate, ch) = (r.spec().sample_rate as f64, r.spec().channels.max(1) as usize);
     let from = from.max(0.0);
-    let mut x = Vec::new();
-    read_wav_into(&mut r, (from * rate) as u64, (secs * rate) as usize, &mut x)?;
-    let step = (rate / 100.0) as usize * ch;
-    Ok((x.chunks_exact(step.max(1)).map(|c| 10.0 * (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).max(1e-10).log10()).collect(), from))
+    let step = ((rate / 100.0) as usize).max(1);
+    let (mut db, mut x) = (Vec::new(), Vec::new());
+    let (mut pos, mut left) = ((from * rate) as u64, (secs * rate) as usize);
+    // Ten seconds at a time: a take can be hours long.
+    while left >= step {
+        let n = left.min(step * 1000);
+        x.clear();
+        read_wav_into(&mut r, pos, n, &mut x)?;
+        db.extend(x.chunks_exact(step * ch).map(|c| 10.0 * (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).max(1e-10).log10()));
+        if x.len() < n * ch {
+            break;
+        }
+        pos += n as u64;
+        left -= n;
+    }
+    Ok((db, from))
 }
 
 /// Level under which there is no speech.
@@ -253,20 +265,26 @@ impl Joined {
         for r in runs {
             let rate = hound::WavReader::open(&r.path).map_err(|e| anyhow!("{} could not be opened: {e}", r.path.display()))?.spec().sample_rate;
             let rest = if r.para_end { PARA_REST } else { REST };
-            let (a, t0) = match r.start {
+            let (mut a, mut t0) = match r.start {
                 Some(t) => cut(&r.path, t, true, LEAD)?,
                 None => (edge(&r.path, true, LEAD)?, false),
             };
-            let (b, t1) = match r.end {
+            let (mut b, t1) = match r.end {
                 Some(t) => cut(&r.path, t, false, rest)?,
                 None => (edge(&r.path, false, rest)?, false),
             };
+            // Both cuts in the same pause would lose the sentence: then the marks count.
+            if b - a < 0.1 {
+                (a, b) = (r.start.unwrap_or(a), r.end.unwrap_or(b));
+                if b - a < 0.1 {
+                    bail!("a sentence in {} is too short. Read it again", r.path.file_name().unwrap_or_default().to_string_lossy());
+                }
+                t0 = true;
+            }
             if t0 || t1 {
                 tight.push(r.first);
             }
-            if b > a {
-                pieces.push(Piece { path: r.path.clone(), rate, a: (a * rate as f64) as u64, b: (b * rate as f64) as u64, gain: 1.0 });
-            }
+            pieces.push(Piece { path: r.path.clone(), rate, a: (a * rate as f64) as u64, b: (b * rate as f64) as u64, gain: 1.0 });
         }
         // All pieces of one take get the same gain.
         let mut files: Vec<(PathBuf, f64, f64)> = Vec::new();
@@ -619,6 +637,47 @@ mod tests {
         let j = Joined::new(&[run(&a, 0), run(&b, 1)]).unwrap();
         let db: Vec<f32> = j.pieces.iter().map(|p| 20.0 * p.gain.log10()).collect();
         assert!(db[0].abs() < 0.1 && (db[1] - 8.0).abs() < 0.1, "{db:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_short_sentence_is_never_lost() {
+        let d = dir("short");
+        let a = d.join("a.wav");
+        // "No." for a third of a second, between long pauses.
+        wav(&a, 12.0, &[(0.5, 4.0, 300.0), (5.0, 5.3, 600.0), (6.3, 11.0, 300.0)], 48_000);
+        for off in [-0.8, -0.4, 0.0, 0.4, 0.8] {
+            let r = Run { path: a.clone(), first: 1, start: Some(4.9 + off), end: Some(5.6 + off), para_end: false };
+            let j = Joined::new(&[r]).unwrap();
+            assert!(j.seconds() > 0.1, "{off}");
+            let p = &j.pieces[0];
+            let whole = p.a <= 5 * 48_000 && p.b >= 53 * 4_800;
+            println!("{off}: {:.2} to {:.2}, whole {whole}, told {:?}", p.a as f64 / 48e3, p.b as f64 / 48e3, j.tight);
+            assert!(whole || !j.tight.is_empty(), "{off}: cut into without saying so");
+        }
+        // Long takes are read in parts, and all of them.
+        assert_eq!(levels(&a, 0.0, 99.0).unwrap().0.len(), 1200);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Two hours in one take, with one sentence read again. Prints the time it takes.
+    #[test]
+    #[ignore]
+    fn a_two_hour_take_is_joined_in_little_memory() {
+        let d = dir("long");
+        let (a, b) = (d.join("a.wav"), d.join("b.wav"));
+        let secs = 7100.0;
+        wav(&a, secs, &(0..1420).map(|i| (i as f32 * 5.0 + 0.8, i as f32 * 5.0 + 4.0, 300.0)).collect::<Vec<_>>(), 48_000);
+        wav(&b, 5.0, &[(1.0, 3.0, 900.0)], 48_000);
+        let run = |p: &Path, first, start, end| Run { path: p.into(), first, start, end, para_end: false };
+        let t = std::time::Instant::now();
+        let j = Joined::new(&[run(&a, 0, None, Some(3000.0)), run(&b, 1, None, None), run(&a, 2, Some(3005.0), None)]).unwrap();
+        println!("{:.0} s of sound planned in {:.1} s", j.seconds(), t.elapsed().as_secs_f32());
+        assert!((j.seconds() - 7094.0).abs() < 6.0);
+        let mut n = 0u64;
+        j.play(&mut |x| { n += x.len() as u64; Ok(()) }).unwrap();
+        assert!((n as f64 / 48e3 - j.seconds()).abs() < 0.01);
+        println!("played through after {:.1} s", t.elapsed().as_secs_f32());
         let _ = std::fs::remove_dir_all(d);
     }
 
