@@ -80,10 +80,16 @@
 
   <section class="card" aria-label="The web installer">
     <h2>THE WEB INSTALLER</h2>
+    <p>
+      <code>AtomicVoiceWebSetup.exe</code> is a small program that downloads the full installer, checks it and runs it.
+      It has no telemetry and sends no personal data.
+    </p>
     <ul class="features-list">
-      <li><strong>What it downloads:</strong> the version file and the full installer, from <code>voice.lucideeper.com</code> or the backup address <code>atomic-voice.quietpost-7k2.workers.dev</code> (both Cloudflare). It sends no personal data; as with any download, the server sees your IP address and basic request details.</li>
-      <li><strong>Checks:</strong> the version file must carry a valid signature, and the installer must match its SHA-256 hash and size. Anything else is deleted and nothing is installed.</li>
-      <li><strong>What it leaves:</strong> the installer is saved in your temporary folder (<code>%TEMP%\AtomicVoice-websetup</code>) and deleted after a successful install. A short log of the steps stays there, on your PC only.</li>
+      <li><strong>What it connects to:</strong> <code>voice.lucideeper.com</code>, or the backup address <code>atomic-voice.quietpost-7k2.workers.dev</code> if the first one does not work (both Cloudflare). It gets the version file as soon as it opens, and again with the full installer when you press INSTALL. As with any download, the server sees your IP address and basic request details, including the web installer's name and version. Its links to GitHub and to the setup guide open in your browser, and only when you click them.</li>
+      <li><strong>What it checks:</strong> the version file must carry a valid signature, and the full installer must match the size and SHA-256 hash in it. Otherwise the installer is not run.</li>
+      <li><strong>What it saves:</strong> the full installer, in <code>%TEMP%\AtomicVoice-websetup</code>. It is deleted after a successful install, and also if it fails the check. If you cancel during the download, the unfinished file is deleted then or the next time you install. If the download was fine but the install did not finish, the file stays there and is checked again before it is reused.</li>
+      <li><strong>Its log:</strong> a short text file, <code>websetup.log</code>, in the same folder. It holds the version, the results of the checks, any errors and the folders used, which can include your Windows user name. It is never sent, it is replaced each time you open the web installer, and it stays until you delete it.</li>
+      <li><strong>What it changes:</strong> it reads the folder and shortcut choice of an earlier install from the Windows registry, but writes nothing there. The full installer then runs without its own window. It copies the app, adds the shortcuts and the uninstall entry, keeps its own log in <code>%TEMP%</code> and opens Atomic Voice when it is done.</li>
     </ul>
   </section>
 
