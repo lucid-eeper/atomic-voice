@@ -456,7 +456,6 @@ pub struct VoiceApp {
     last_update_check: std::time::Instant,
     /// When audio was last restarted because noise removal stalled.
     proc_restart_at: Option<std::time::Instant>,
-    /// Device-change counter from Windows last seen by the device list poll.
     /// Zoom factor last handed to egui, to tell a Ctrl +/- change from a settings change.
     applied_zoom: f32,
     /// What the troubleshooting log last wrote (settings, devices, audio state).
