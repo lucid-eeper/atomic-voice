@@ -1,5 +1,8 @@
 # Atomic Voice — Changelog
 
+## Unreleased
+- Leaving the app open for days takes far less memory. With an NVIDIA graphics card it could reach gigabytes after a day or more. The settings file is also no longer written again every 30 seconds when nothing changed.
+
 ## v0.2.32 — Steadier Mic & Hearing Safety
 - Your voice no longer goes silent until you restart audio: a glitch from the mic is turned into a moment of silence, and noise removal and effects rebuild themselves if one goes wrong (each time is written to the troubleshooting log). STANDARD mode now ignores the leftover audio Windows marks as silence.
 - AI Voice is paused in public builds while its legal requirements are reviewed.
