@@ -378,6 +378,14 @@ fn an_app_brings_its_preset_and_takes_it_away() {
     r.app.s.comp_ratio = 4.75;
     assert_eq!(r.app.settings_to_save().comp_ratio, 7.5);
     assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    // Giving the preset another name is not choosing another one.
+    go(&mut r, Some("call.exe"));
+    let old = r.app.s.preset.trim_start_matches("custom:").to_string();
+    r.app.s.rename_custom_preset(&old, "CALLS");
+    assert_eq!(r.app.s.preset, "custom:CALLS");
+    assert_eq!(r.app.settings_to_save().preset, "custom:NATURAL");
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    r.app.s.rename_custom_preset("CALLS", &old);
     // Another preset chosen by hand stays.
     go(&mut r, Some("call.exe"));
     r.app.s.load_custom_preset("BROADCAST");

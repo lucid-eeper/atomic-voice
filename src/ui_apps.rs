@@ -42,13 +42,17 @@ impl VoiceApp {
         let mut now = self.s.sound_as_preset(&l.name);
         // Follows from the bands.
         now.eq_gain_db = l.eq_gain_db;
-        now != *l || self.s.preset != format!("custom:{}", l.name)
+        now != *l || self.preset_chosen()
     }
 
     /// Another preset was chosen by hand while the app was in use. That is the sound to keep;
     /// a moved slider only belongs to that app.
     fn preset_chosen(&self) -> bool {
-        self.apps.loaded.as_ref().is_some_and(|l| self.s.preset != format!("custom:{}", l.name))
+        let Some(l) = &self.apps.loaded else { return false };
+        let on = self.s.preset.strip_prefix("custom:");
+        // It may have been given another name since; the app's row follows that.
+        let row = self.s.app_presets.iter().find(|a| Some(&a.exe) == self.apps.now.as_ref()).map(|a| a.preset.as_str());
+        on != Some(l.name.as_str()) && (on.is_none() || on != row)
     }
 
     /// Each frame, also while the window is hidden.
