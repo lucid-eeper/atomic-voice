@@ -68,6 +68,9 @@ mod boxes_tests;
 #[cfg(test)]
 #[path = "ui_pages_tests.rs"]
 mod pages_tests;
+#[cfg(test)]
+#[path = "ui_monkey.rs"]
+mod monkey;
 
 const SETTINGS_KEY: &str = "voice-settings";
 const BOOK_FONT: &str = "Literata";
@@ -929,7 +932,7 @@ impl VoiceApp {
             format!("NVIDIA driver setting {} ({from})", if allow { "allowed" } else { "not allowed" }),
         );
         #[cfg(windows)]
-        if std::env::var_os("AV_NO_NV_PROFILE").is_none() {
+        if std::env::var_os("AV_NO_NV_PROFILE").is_none() && !crate::hands::off() {
             let rtx = NsMode::from_u32(self.s.ns_mode).is_nvidia();
             std::thread::spawn(move || {
                 let r = if allow && rtx {
@@ -1281,6 +1284,12 @@ impl VoiceApp {
         self.wave_restarted();
         self.last_cb_count = 0;
         self.last_cb_advance = std::time::Instant::now();
+        #[cfg(test)]
+        if crate::hands::off() {
+            let (stats, info, rec, stop) = crate::engine::pretend::start(self.params.clone());
+            self.state = EngineState::Running { stats, info, rec, stop, devices: self.device_choice() };
+            return;
+        }
         let cfg = EngineConfig {
             backend: Backend::Wasapi,
             input_mode: self.s.input_mode,
@@ -1397,6 +1406,32 @@ impl VoiceApp {
                 let _ = stop.send(());
             }
             _ => {}
+        }
+    }
+
+    /// Restarts the sound when another device was chosen (by the user, or a backup headphone
+    /// after the first went away) and when the ASIO driver asks for it.
+    fn restart_if_devices_changed(&mut self) {
+        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer,
+        // or when the ASIO driver's own settings changed.
+        if let EngineState::Running { devices, stats, .. } = &self.state {
+            let driver_reset = stats.driver_reset.swap(false, Ordering::Relaxed)
+                && self.last_start.elapsed() > Duration::from_secs(2);
+            if driver_reset {
+                // The file may have been edited by hand: read it again.
+                self.flex_cfg = None;
+            }
+            if (*devices != self.device_choice() || self.restart_pending || driver_reset) && self.devices_ready() {
+                self.start();
+            }
+        }
+        // After a failed start, changing the mode or a device tries again right away.
+        if matches!(self.state, EngineState::Failed(_))
+            && ((self.failed_choice.is_some() && self.failed_choice != Some(self.device_choice())) || self.restart_pending)
+            && self.devices_ready()
+        {
+            self.failed_choice = None;
+            self.start();
         }
     }
 
@@ -1559,9 +1594,12 @@ impl VoiceApp {
         if devices_changed {
             self.reconnect_tries = 0;
         }
+        // Another app can hold a device for hours, and Windows says nothing when it lets go.
+        // Not for ASIO drivers that cannot start: some show a message box every time.
+        let keep_trying = matches!(&self.state, EngineState::Failed(e) if !e.contains("ASIO"));
         if self.auto_reconnect
             && matches!(self.state, EngineState::Failed(_))
-            && self.reconnect_tries < 12
+            && (self.reconnect_tries < 12 || keep_trying)
             && (self.last_reconnect_try.elapsed() >= self.reconnect_wait
                 || (devices_changed && self.last_reconnect_try.elapsed() >= Duration::from_millis(700)))
         {
@@ -1575,8 +1613,10 @@ impl VoiceApp {
                 self.last_reconnect_try = std::time::Instant::now();
                 self.reconnect_tries += 1;
                 // 2, 4, 8, 16, then every 30 s while it keeps failing with the devices present.
-                self.reconnect_wait = (self.reconnect_wait * 2).min(Duration::from_secs(30));
-                crate::applog::event("audio", format!("Trying to start audio again (try {})", self.reconnect_tries));
+                self.reconnect_wait = (self.reconnect_wait * 2).min(Duration::from_secs(if self.reconnect_tries < 12 { 30 } else { 60 }));
+                if self.reconnect_tries <= 12 || self.reconnect_tries.is_power_of_two() {
+                    crate::applog::event("audio", format!("Trying to start audio again (try {})", self.reconnect_tries));
+                }
                 self.start();
             }
         }
@@ -2231,7 +2271,7 @@ mod prof {
             h.1 += 1;
             let start = *h.0.get_or_insert_with(Instant::now);
             if start.elapsed() >= Duration::from_secs(3) {
-                eprintln!("[prof] hidden in tray: {} logic passes in {:.1} s", h.1, start.elapsed().as_secs_f32());
+                crate::say!("[prof] hidden in tray: {} logic passes in {:.1} s", h.1, start.elapsed().as_secs_f32());
                 *h = (Some(Instant::now()), 0);
             }
         });
@@ -2269,11 +2309,11 @@ mod prof {
                     p.1 = Duration::ZERO;
                     p.2 = Duration::ZERO;
                 });
-                eprintln!("{line}");
+                crate::say!("{line}");
                 CAUSES.with(|m| {
                     let mut v: Vec<_> = m.borrow().iter().map(|(k, n)| (*n, k.clone())).collect();
                     v.sort_by(|x, y| y.0.cmp(&x.0));
-                    for (n, k) in v.iter().take(6) { eprintln!("    repaint x{n}: {k}"); }
+                    for (n, k) in v.iter().take(6) { crate::say!("    repaint x{n}: {k}"); }
                     m.borrow_mut().clear();
                 });
                 *a = (Some(Instant::now()), Default::default(), 0, 0.0);
@@ -2381,7 +2421,7 @@ impl VoiceApp {
                 crate::tray::TrayCmd::QuitIfIdle
                     if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording()) =>
                 {
-                    eprintln!("quit request ignored: recording");
+                    crate::say!("quit request ignored: recording");
                 }
                 crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
@@ -2453,6 +2493,7 @@ impl VoiceApp {
         if !ui_active {
             // Keep integrated loudness counting while the window is hidden, and keep this
             // running twice a second so a lost mic is noticed and reconnected.
+            self.restart_if_devices_changed();
             if let EngineState::Running { stats, .. } = &self.state {
                 self.rv.drain(stats);
             }
@@ -2899,27 +2940,7 @@ impl VoiceApp {
             let _ = self.speech.poll();
         }
 
-        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer,
-        // or when the ASIO driver's own settings changed.
-        if let EngineState::Running { devices, stats, .. } = &self.state {
-            let driver_reset = stats.driver_reset.swap(false, Ordering::Relaxed)
-                && self.last_start.elapsed() > Duration::from_secs(2);
-            if driver_reset {
-                // The file may have been edited by hand: read it again.
-                self.flex_cfg = None;
-            }
-            if (*devices != self.device_choice() || self.restart_pending || driver_reset) && self.devices_ready() {
-                self.start();
-            }
-        }
-        // After a failed start, changing the mode or a device tries again right away.
-        if matches!(self.state, EngineState::Failed(_))
-            && ((self.failed_choice.is_some() && self.failed_choice != Some(self.device_choice())) || self.restart_pending)
-            && self.devices_ready()
-        {
-            self.failed_choice = None;
-            self.start();
-        }
+        self.restart_if_devices_changed();
 
         prof::add("pre", t_frame.elapsed());
         let t_bar = std::time::Instant::now();
@@ -3581,6 +3602,9 @@ pub fn run() -> eframe::Result {
 }
 
 fn open_folder(dir: &std::path::Path) {
+    if crate::hands::off() {
+        return;
+    }
     let _ = std::fs::create_dir_all(dir);
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
@@ -3590,6 +3614,9 @@ fn open_folder(dir: &std::path::Path) {
 
 /// Opens the app folder with THIRD_PARTY_LICENSES.md selected (the installer puts the licence files next to the exe).
 fn open_licences_folder() {
+    if crate::hands::off() {
+        return;
+    }
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
     let file = dir.join("THIRD_PARTY_LICENSES.md");
     #[cfg(windows)]
@@ -3699,6 +3726,7 @@ impl VoiceApp {
         ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
             if ink_button(ui, pal, "EDIT FILE", false, true, 32.0)
+                && !crate::hands::off()
                 && (fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok()) {
                     if let Some(p) = fx::config_path() {
                         let _ = std::process::Command::new("notepad.exe").arg(p).spawn();

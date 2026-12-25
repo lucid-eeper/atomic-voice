@@ -70,7 +70,7 @@ impl Updater {
     }
 
     pub fn check_now(&self) {
-        if crate::test_build::ON {
+        if crate::test_build::ON || crate::hands::off() {
             return;
         }
         {
@@ -104,7 +104,7 @@ impl Updater {
     }
 
     pub fn download_and_install(&self, manifest: ReleaseManifest) {
-        if crate::test_build::ON {
+        if crate::test_build::ON || crate::hands::off() {
             return;
         }
         {

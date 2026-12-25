@@ -719,6 +719,9 @@ pub fn spawn_open_audio_dialog() -> Receiver<Option<PathBuf>> {
 #[cfg(windows)]
 fn spawn_dialog(filter: &'static str, title: &'static str) -> Receiver<Option<PathBuf>> {
     let (tx, rx) = bounded(1);
+    if crate::hands::off() {
+        return rx;
+    }
     std::thread::Builder::new()
         .name("voice-file-picker".into())
         .spawn(move || {

@@ -150,6 +150,9 @@ impl AddonManager {
     }
 
     pub fn download(&self, a: &'static Addon) {
+        if crate::hands::off() {
+            return;
+        }
         if self.busy(a.id) || is_installed(a) {
             return;
         }
@@ -173,6 +176,9 @@ impl AddonManager {
 
     /// Delete the add-on. A DLL that is loaded stays in use until the app restarts.
     pub fn remove(&self, a: &Addon) -> Result<(), String> {
+        if crate::hands::off() {
+            return Ok(());
+        }
         if self.busy(a.id) {
             return Err("Cancel the download first".into());
         }

@@ -257,7 +257,7 @@ fn pages_draw_at_every_size_without_a_book_or_takes() {
 }
 
 /// Two seconds of a quiet tone, opened in the editor.
-fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
+pub(super) fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
     let dir = super::play::app_data_dir().unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);

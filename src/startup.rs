@@ -23,7 +23,7 @@ pub fn is_enabled() -> bool {
 
 /// Turn "Start with Windows" on or off. Starts minimised when launched this way.
 pub fn set_enabled(on: bool) -> std::io::Result<()> {
-    if crate::test_build::ON {
+    if crate::test_build::ON || crate::hands::off() {
         return Ok(());
     }
     #[cfg(windows)]

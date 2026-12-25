@@ -1053,7 +1053,7 @@ impl VoiceApp {
         }
         let m = NsMode::from_u32(self.s.ns_mode);
         if let Some(new) = modes(ui, pal, self.ch.side, "noise", None, m, &items, !recording) {
-            if new.is_nvidia() && !m.is_nvidia() && self.s.nv_profile_consent == Some(true) {
+            if new.is_nvidia() && !m.is_nvidia() && self.s.nv_profile_consent == Some(true) && !crate::hands::off() {
                 // The driver reads the GPU power profile at startup, so this helps from the
                 // next start (nvprofile.rs). Only with the user's OK.
                 #[cfg(windows)]
@@ -1240,7 +1240,7 @@ impl VoiceApp {
                     pal.dim(),
                 );
                 let r = rk.full(ui, 36.0);
-                if btn(ui, pal, "rec_devices", r, None, "OPEN WINDOWS RECORDING DEVICES", 12.5, Look::Outline, true).clicked() {
+                if btn(ui, pal, "rec_devices", r, None, "OPEN WINDOWS RECORDING DEVICES", 12.5, Look::Outline, true).clicked() && !crate::hands::off() {
                     let _ = std::process::Command::new("control.exe").arg("mmsys.cpl,,1").spawn();
                 }
             }

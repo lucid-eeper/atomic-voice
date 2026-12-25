@@ -194,6 +194,8 @@ static OPEN_PANEL_REQ: AtomicBool = AtomicBool::new(false);
 /// Set by the driver's reset request. Kept outside `ActiveContext` so the driver thread
 /// (which holds the context mutably in `buffer_switch`) and the control thread never alias it.
 static RESET_REQ: AtomicBool = AtomicBool::new(false);
+/// The driver said its sample rate changed (another app, or its own panel).
+static RATE_CHANGED: AtomicBool = AtomicBool::new(false);
 static ASIO_LOCK: Mutex<()> = Mutex::new(());
 
 #[inline]
@@ -261,7 +263,9 @@ unsafe extern "C" fn cb_buffer_switch_time_info(
     std::ptr::null_mut()
 }
 
-unsafe extern "C" fn cb_sample_rate_did_change(_rate: f64) {}
+unsafe extern "C" fn cb_sample_rate_did_change(_rate: f64) {
+    RATE_CHANGED.store(true, Ordering::Release);
+}
 
 unsafe extern "C" fn cb_asio_message(
     selector: i32,
@@ -370,6 +374,9 @@ fn find_driver_entry(driver_name: &str) -> Result<AsioDriverEntry> {
 
 /// Request opening the ASIO driver's native control panel (for buffer/sample-rate changes).
 pub fn request_control_panel(driver_name: &str) {
+    if crate::hands::off() {
+        return;
+    }
     if !ACTIVE_CTX.load(Ordering::Acquire).is_null() {
         OPEN_PANEL_REQ.store(true, Ordering::Release);
         return;
@@ -556,7 +563,7 @@ pub(crate) fn spawn(
                     return;
                 }
 
-                eprintln!(
+                crate::say!(
                     "[asio] {}: {num_in} in / {num_out} out, buffer {buf_size} (min {min_b}, max {max_b}, preferred {pref_b}, step {gran}), sample types {:?}",
                     entry.name, sample_types
                 );
@@ -567,6 +574,7 @@ pub(crate) fn spawn(
                 // The control loop below only touches this, never `ctx`, while the driver runs.
                 let stats = st.stats.clone();
                 RESET_REQ.store(false, Ordering::Relaxed);
+                RATE_CHANGED.store(false, Ordering::Relaxed);
                 let mut ctx = Box::new(ActiveContext {
                     state: st,
                     buf_infos,
@@ -601,6 +609,15 @@ pub(crate) fn spawn(
                         // Settings changed in the driver (buffer, sample rate, FlexASIO.toml):
                         // the app restarts the mic so they take effect.
                         stats.driver_reset.store(true, Ordering::Relaxed);
+                    }
+                    if RATE_CHANGED.swap(false, Ordering::AcqRel) {
+                        // At any other rate the voice would be too slow or too fast. Opening the
+                        // driver again sets 48 kHz back.
+                        let mut now = 48_000.0f64;
+                        let _ = (vtbl.get_sample_rate)(asio as *mut c_void, &mut now);
+                        if (now - 48_000.0).abs() > 1.0 {
+                            crate::engine::report_input_fault(&stats, format!("the interface changed to {now:.0} Hz"));
+                        }
                     }
                     thread::sleep(std::time::Duration::from_millis(15));
                 }

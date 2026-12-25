@@ -101,7 +101,7 @@ pub(crate) fn spawn(
                             v
                         }
                         Err(e) => {
-                            eprintln!("[capture] {e}");
+                            crate::say!("[capture] {e}");
                             crate::applog::once("error", format!("Mic capture error: {e}"));
                             consec_errs += 1;
                             let es = e.to_string();

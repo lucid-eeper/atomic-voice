@@ -94,6 +94,9 @@ impl Player {
         }
         *self.shared.error.lock().unwrap() = None;
         self.shared.playing.store(true, Ordering::Relaxed);
+        if crate::hands::off() {
+            return;
+        }
         let _ = self.tx.try_send(Cmd::Play { device: device.to_string(), segments });
     }
 

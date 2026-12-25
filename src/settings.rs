@@ -961,6 +961,9 @@ impl Settings {
 
 /// Default folder for recordings: Music\Voice Recordings (Windows) or ~/Voice Recordings.
 pub fn default_rec_dir() -> std::path::PathBuf {
+    if crate::hands::off() {
+        return std::env::temp_dir().join("atomic-voice-monkey");
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
