@@ -376,3 +376,16 @@ body > main.card { padding-top: clamp(56px, 9vh, 96px); }
 .card p { color: var(--ink-2); margin: 0 0 16px; }
 .features-list { margin: 0 0 16px; padding-left: 20px; color: var(--ink-2); display: grid; gap: 10px; }
 body > section.card:last-of-type { padding-bottom: 96px; }
+
+/* Optical centring: where the browser can trim text to its capital height,
+   dots, dashes, the logo, the BETA tag and button labels are centred on the
+   capitals instead of on the line box (which sits about 1 px low). */
+@supports (text-box: trim-both cap alphabetic) {
+  .brand > span { text-box: trim-both cap alphabetic; }
+  .beta { padding: 4px 6px; }
+  .facts li { display: block; }
+  .facts li::before { display: inline-block; margin-right: 10px; vertical-align: calc(0.5cap - 3px + 0.8px); }
+}
+.list { line-height: 26px; }
+.list li::before { top: calc(0.72em + 1.05px); }
+.btn { line-height: 1.63; }
