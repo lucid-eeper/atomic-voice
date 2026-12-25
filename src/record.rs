@@ -378,8 +378,16 @@ fn writer_thread(
                     failed.store(false, Ordering::Relaxed);
                     last_save = std::time::Instant::now();
                     let r = open_take(&spec, raw_idx, &dropped);
-                    let _ = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}")));
-                    if let Ok(t) = r {
+                    let heard = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}"))).is_ok();
+                    if let (Ok(t), false) = (&r, heard) {
+                        // A drive that took too long to wake up: the person was told that it did
+                        // not start, so nothing may go on recording behind their back.
+                        let made: Vec<PathBuf> = [&t.raw, &t.processed].into_iter().flatten().map(|f| f.1.clone()).collect();
+                        drop(r);
+                        for p in made {
+                            let _ = fs::remove_file(p);
+                        }
+                    } else if let Ok(t) = r {
                         take = Some(t);
                         take_samples.store(0, Ordering::Relaxed);
                         recording.store(true, Ordering::Relaxed);
@@ -473,20 +481,10 @@ fn drain(
 
 /// Next free "Take NN" in `dir`.
 fn next_take_name(dir: &Path) -> String {
-    let mut n = 1;
-    loop {
-        let name = format!("Take {n:02}");
-        let used = fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .any(|e| e.file_name().to_string_lossy().starts_with(&format!("{name} ")))
-            })
-            .unwrap_or(false);
-        if !used {
-            return name;
-        }
-        n += 1;
-    }
+    // Read once: a book's folder holds hundreds of takes. Windows does not tell "take" from "Take".
+    let there: Vec<String> = fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
+    let used: std::collections::HashSet<&str> = there.iter().filter_map(|n| n.strip_prefix("take ")?.split_once(' ').map(|(n, _)| n)).collect();
+    (1..).map(|n| format!("{n:02}")).find(|n| !used.contains(n.as_str())).map(|n| format!("Take {n}")).expect("a free number")
 }
 
 fn open_take(spec: &TakeSpec, start: u64, dropped: &AtomicU64) -> Result<Take> {
@@ -498,7 +496,10 @@ fn open_take(spec: &TakeSpec, start: u64, dropped: &AtomicU64) -> Result<Take> {
     let name = next_take_name(&spec.dir);
     let open = |suffix: &str| -> Result<(Wav, PathBuf)> {
         let p = spec.dir.join(format!("{name} - {suffix}.wav"));
-        let w = hound::WavWriter::create(&p, spec.format.spec())
+        // Never over a file that is already there.
+        let w = fs::File::create_new(&p)
+            .map_err(hound::Error::from)
+            .and_then(|f| hound::WavWriter::new(BufWriter::new(f), spec.format.spec()))
             .with_context(|| format!("creating {}", p.display()))?;
         Ok((w, p))
     };
@@ -1044,6 +1045,17 @@ mod tests {
             assert_eq!(r[i], p[i], "sample {i}");
         }
         assert_eq!(next_take_name(&dir), "Take 02");
+        fs::write(dir.join("take 02 - RAW.wav"), b"mine").unwrap();
+        fs::write(dir.join("Take 04 notes.txt"), b"mine").unwrap();
+        assert_eq!(next_take_name(&dir), "Take 03");
+        // Nobody waits for the answer any more: no take, no files.
+        let (tx, rx) = bounded(1);
+        drop(rx);
+        let spec = TakeSpec { dir: dir.clone(), format: RecFormat::Int24, raw: true, processed: true, processed_delay: 0 };
+        rec.ctl.cmd.send(Cmd::Start(spec, tx)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!rec.ctl.is_recording());
+        assert!(!dir.join("Take 03 - raw.wav").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
