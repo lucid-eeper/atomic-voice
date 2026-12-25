@@ -12,7 +12,8 @@ use crate::playback::{Segment, NO_TAG};
 use super::steady::{Place, Side, DOT};
 use crate::stages::{db_text, meter_pos, wave_height, Column, TRACK_OUT};
 use crate::takepic::TakePic;
-use std::collections::HashMap;
+use crate::takewatch::TakeWatch;
+use std::collections::{HashMap, HashSet};
 
 /// Width of the level meter beside the wave.
 const METER_W: f32 = 88.0;
@@ -43,6 +44,14 @@ pub(super) struct TakesUi {
     rows: Option<(u64, Option<u64>)>,
     /// Name of the take being recorded.
     pub name: String,
+    /// Every take of this session in order, also those whose files are gone. The list shows the
+    /// rest; `shown` is how many that were.
+    all: Vec<TakeReport>,
+    shown: usize,
+    gone: HashSet<PathBuf>,
+    watch: Option<TakeWatch>,
+    /// File of the take that was played last.
+    playing: Option<PathBuf>,
     /// Second of the take where playback started.
     from: f64,
     /// Start a take as soon as the audio runs.
@@ -51,6 +60,10 @@ pub(super) struct TakesUi {
     note: Option<(String, Instant)>,
     /// The good news shown on the Audiobook page, and when it goes away.
     status: Option<(String, Instant)>,
+}
+
+fn files_of(t: &TakeReport) -> impl Iterator<Item = &PathBuf> {
+    [&t.processed_path, &t.raw_path].into_iter().flatten()
 }
 
 /// The take being recorded.
@@ -176,8 +189,13 @@ impl VoiceApp {
         }
         if let Ok(rep) = res {
             // The name can be one that was used before for a file that is gone now.
-            for p in [&rep.raw_path, &rep.processed_path].into_iter().flatten() {
+            let mut old = false;
+            for p in files_of(rep) {
                 self.tk.pics.remove(p);
+                old |= self.take_book.forget_file(p);
+            }
+            if let (true, Some(d)) = (old, play::app_data_dir()) {
+                let _ = self.take_book.save(&d);
             }
         }
     }
@@ -240,6 +258,7 @@ impl VoiceApp {
 
     /// Each frame: take over finished pictures, and end short messages.
     pub(super) fn tick_takes(&mut self, ctx: &egui::Context) {
+        self.follow_folder(ctx);
         if let Some(job) = &self.tk.job {
             use crossbeam_channel::TryRecvError;
             match job.rx.try_recv() {
@@ -275,21 +294,94 @@ impl VoiceApp {
         }
     }
 
+    /// Nobody sees the list: no need to look at the folder.
+    pub(super) fn rest_takes(&mut self) {
+        if let Some(w) = &mut self.tk.watch {
+            w.look_after(Vec::new());
+        }
+    }
+
+    /// Keeps the list the same as the save folder: a take whose files were deleted or moved
+    /// goes away, and comes back when they do.
+    fn follow_folder(&mut self, ctx: &egui::Context) {
+        let mut change = false;
+        if self.session_takes.len() > self.tk.shown {
+            for t in &self.session_takes[self.tk.shown..] {
+                // The name of a deleted take is used again.
+                self.tk.all.retain(|o| !files_of(o).any(|f| files_of(t).any(|g| f == g)));
+                files_of(t).for_each(|f| {
+                    self.tk.gone.remove(f);
+                });
+                self.tk.all.push(t.clone());
+            }
+            change = true;
+        }
+        if !matches!(self.page, AppPage::Booth | AppPage::Audiobook) {
+            self.rest_takes();
+        } else if !self.tk.all.is_empty() {
+            let files = self.tk.all.iter().flat_map(files_of).cloned().collect();
+            let ctx = ctx.clone();
+            self.tk.watch.get_or_insert_with(|| TakeWatch::new(move || ctx.request_repaint())).look_after(files);
+        }
+        if let Some(gone) = self.tk.watch.as_ref().and_then(TakeWatch::poll) {
+            self.tk.gone = gone;
+            change = true;
+        }
+        if change {
+            self.list_takes();
+        }
+    }
+
+    fn list_takes(&mut self) {
+        let playing = self.playing_take().is_some();
+        let picked = self.selected_take.and_then(|i| self.session_takes.get(i)).and_then(|t| files_of(t).next().cloned());
+        let gone = &self.tk.gone;
+        self.session_takes = self.tk.all.iter().filter(|t| files_of(t).next().is_none() || files_of(t).any(|f| !gone.contains(f))).cloned().collect();
+        self.tk.pics.retain(|f, _| !gone.contains(f));
+        let n = self.session_takes.len();
+        self.tk.shown = n;
+        // The picked take, or the one that is in its place now.
+        self.selected_take = picked
+            .and_then(|f| self.session_takes.iter().position(|t| files_of(t).any(|g| *g == f)))
+            .or(self.selected_take.map(|i| i.min(n.saturating_sub(1))))
+            .filter(|_| n > 0);
+        if matches!(&self.last_take, Some(Ok(t)) if files_of(t).next().is_some() && files_of(t).all(|f| gone.contains(f))) {
+            self.last_take = None;
+        }
+        if playing && self.tk.playing.as_ref().is_some_and(|f| self.tk.gone.contains(f)) {
+            self.stop_playback();
+        }
+    }
+
+    /// The file to play and show: the finished voice, or the raw mic when that is all there is.
     pub(super) fn take_file(&self, i: usize) -> Option<PathBuf> {
         let t = self.session_takes.get(i)?;
-        t.processed_path.clone().or_else(|| t.raw_path.clone())
+        let mut files = [&t.processed_path, &t.raw_path].into_iter().flatten();
+        files.clone().find(|f| !self.tk.gone.contains(*f)).or_else(|| files.next()).cloned()
+    }
+
+    /// Only the raw mic is left of a take that had both.
+    fn raw_left(&self, t: &TakeReport) -> bool {
+        t.raw_path.is_some() && t.processed_path.as_ref().is_some_and(|f| self.tk.gone.contains(f))
     }
 
     /// The take from this session's list that plays now, and the second it is at.
     pub(super) fn playing_take(&self) -> Option<(usize, f64)> {
         let (tag, _, t) = self.heard_now()?;
-        (tag >= play::FILE_TAG_BASE && tag != NO_TAG).then(|| (tag - play::FILE_TAG_BASE, self.tk.from + t))
+        if tag < play::FILE_TAG_BASE || tag == NO_TAG {
+            return None;
+        }
+        // Its place can have changed since it was started.
+        let f = self.tk.playing.as_ref()?;
+        let i = self.session_takes.iter().position(|t| files_of(t).any(|g| g == f))?;
+        Some((i, self.tk.from + t))
     }
 
     pub(super) fn play_take(&mut self, i: usize, from: f64) {
         let Some(path) = self.take_file(i) else { return };
         let what = self.session_takes[i].name.to_uppercase();
         self.selected_take = Some(i);
+        self.tk.playing = Some(path.clone());
         self.play_segments(vec![Segment::new(path, from, f64::INFINITY, play::FILE_TAG_BASE + i)], false, what);
         self.tk.from = from;
     }
@@ -364,7 +456,8 @@ impl VoiceApp {
                         let tag = p.text(Pos2::new(right, t1), egui::Align2::RIGHT_CENTER, if ok { "ACX OK" } else { "" }, mono(11.0), pal.ok);
                         right = if ok { tag.left() - 8.0 } else { right };
                     }
-                    let name = cut_text(&p, &take_label(&tk.name), 13.0, right - x0);
+                    let raw = if self.raw_left(tk) { ", RAW MIC ONLY" } else { "" };
+                    let name = cut_text(&p, &format!("{}{raw}", take_label(&tk.name)), 13.0, right - x0);
                     p.text(Pos2::new(x0, t1), egui::Align2::LEFT_CENTER, name, mono(13.0), pal.ink);
                     let wave = Rect::from_min_max(Pos2::new(x0, t2 - 11.0), Pos2::new(x1, t2 + 11.0));
                     match self.take_file(i).and_then(|f| self.take_pic(&f)) {

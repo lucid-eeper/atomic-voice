@@ -136,6 +136,18 @@ impl TakeBook {
         // lose the takes for good at the next save, even after the drive comes back.
         let drive_missing = |p: &Path| p.ancestors().last().is_some_and(|r| !r.as_os_str().is_empty() && !r.exists());
         let gone: Vec<bool> = self.files.iter().map(|f| !f.path.exists() && !drive_missing(&f.path)).collect();
+        self.drop_files(&gone);
+    }
+
+    /// A new recording took the name of one that was deleted: what is known about the old one
+    /// does not fit it. True if there was something.
+    pub fn forget_file(&mut self, path: &Path) -> bool {
+        let gone: Vec<bool> = self.files.iter().map(|f| f.path == path).collect();
+        self.drop_files(&gone);
+        gone.contains(&true)
+    }
+
+    fn drop_files(&mut self, gone: &[bool]) {
         if !gone.iter().any(|g| *g) {
             return;
         }
@@ -358,5 +370,16 @@ mod tests {
         assert_eq!(back.takes_of(1), vec![1]);
         assert_eq!(back.keeper(1), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reused_file_name_forgets_the_old_take() {
+        let mut tb = TakeBook::new(1);
+        tb.add_take("Take 01".into(), "a.wav".into(), &[(0, 0.0, 1.0), (1, 1.0, 2.0)]);
+        tb.add_take("Take 02".into(), "b.wav".into(), &[(1, 0.0, 1.0)]);
+        tb.set_keeper(1, 2);
+        assert!(tb.forget_file(Path::new("a.wav")) && !tb.forget_file(Path::new("a.wav")));
+        assert_eq!((tb.keeper(0), tb.keeper(1)), (None, Some(0)));
+        assert_eq!(tb.files[tb.marks[0].file].path, PathBuf::from("b.wav"));
     }
 }

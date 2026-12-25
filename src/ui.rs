@@ -2505,6 +2505,7 @@ impl VoiceApp {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.hidden_to_tray || minimized {
             // `logic` keeps the engine, tray and log going while nothing is drawn.
+            self.rest_takes();
             return;
         }
 

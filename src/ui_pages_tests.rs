@@ -93,6 +93,72 @@ fn takes_are_listed_newest_first_and_picked_with_a_click() {
     }
 }
 
+/// Draws until `done`, as the folder is looked at about once a second.
+fn wait_for(r: &mut Rig, what: &str, done: impl Fn(&VoiceApp) -> bool) {
+    for _ in 0..400 {
+        r.step(NONE, vec![]);
+        if done(&r.app) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{what}: {:?}", r.app.session_takes.iter().map(|t| &t.name).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_take_list_follows_the_save_folder() {
+    let dir = std::env::temp_dir().join(format!("av_take_list_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = rig(AppPage::Booth);
+    let file = |i: usize, kind: &str| dir.join(format!("Take {i:02} - {kind}.wav"));
+    let add = |r: &mut Rig, i: usize| {
+        for kind in ["raw", "processed"] {
+            std::fs::write(file(i, kind), [0u8; 64]).unwrap();
+        }
+        r.app.session_takes.push(TakeReport { name: format!("Take {i:02}"), raw_path: Some(file(i, "raw")), processed_path: Some(file(i, "processed")), loudness: Default::default(), dropped_samples: 0 });
+    };
+    let names = |a: &VoiceApp| a.session_takes.iter().map(|t| t.name[5..].to_string()).collect::<Vec<_>>().join(" ");
+    for i in 1..=4 {
+        add(&mut r, i);
+    }
+    r.app.selected_take = Some(3);
+    // The first look has to have seen them.
+    r.step(NONE, vec![]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // One of its two files is not the whole take.
+    std::fs::remove_file(file(2, "processed")).unwrap();
+    wait_for(&mut r, "raw is left", |a| a.take_file(1) == Some(file(2, "raw")));
+    assert_eq!(names(&r.app), "01 02 03 04");
+    std::fs::remove_file(file(2, "raw")).unwrap();
+    wait_for(&mut r, "take 2 gone", |a| names(a) == "01 03 04");
+    assert_eq!(r.app.selected_take, Some(2), "still take 4");
+
+    // The picked one goes: the pick moves to its neighbour. Moved back, it returns in its place.
+    let away = dir.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    for kind in ["raw", "processed"] {
+        std::fs::rename(file(4, kind), away.join(kind)).unwrap();
+    }
+    wait_for(&mut r, "take 4 gone", |a| names(a) == "01 03");
+    assert_eq!(r.app.selected_take, Some(1));
+    add(&mut r, 2);
+    wait_for(&mut r, "a new take 2", |a| names(a) == "01 03 02");
+    for kind in ["raw", "processed"] {
+        std::fs::rename(away.join(kind), file(4, kind)).unwrap();
+    }
+    wait_for(&mut r, "take 4 back", |a| names(a) == "01 03 04 02");
+
+    // All of them, while the page is not open: noticed on coming back.
+    r.app.page = AppPage::Chain;
+    r.step(NONE, vec![]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    r.app.page = AppPage::Booth;
+    wait_for(&mut r, "all gone", |a| a.session_takes.is_empty());
+    assert_eq!(r.app.selected_take, None);
+    press(&mut r, "play_take");
+}
+
 #[test]
 fn record_without_devices_does_nothing_bad() {
     let mut r = rig(AppPage::Booth);

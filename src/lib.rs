@@ -52,6 +52,7 @@ pub mod tidy;
 pub mod voicecheck;
 pub mod wordnotes;
 pub mod takepic;
+pub mod takewatch;
 pub mod sysfont;
 pub mod spectrum;
 pub mod test_build;
