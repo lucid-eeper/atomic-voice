@@ -88,7 +88,7 @@
       calmQuery.addEventListener('change', pin);
       const load = () => {
         const s = document.createElement('script');
-        s.src = '/build3d.js?v=2026-12-25';
+        s.src = '/build3d.js?v=2026-12-25b';
         s.async = true;
         s.onerror = () => { build.classList.add('no-3d'); };
         document.head.appendChild(s);
