@@ -275,10 +275,17 @@ pub struct Order {
     pub runs: Vec<Run>,
 }
 
+impl Order {
+    fn first(&self) -> usize {
+        self.runs.first().map_or(0, |r| r.first)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Made {
     pub title: String,
     pub file: String,
+    pub first: usize,
     pub result: Result<Loudness, String>,
     pub tight: Vec<usize>,
 }
@@ -307,7 +314,7 @@ pub fn make(orders: &[Order], dir: &Path, progress: &dyn Fn(f32) -> bool) -> Res
         if r.is_err() && !progress((i + 1) as f32 / n) {
             bail!("cancelled");
         }
-        out.push(Made { title: o.title.clone(), file: o.file.clone(), result: r.map_err(|e| format!("{e:#}")), tight });
+        out.push(Made { title: o.title.clone(), file: o.file.clone(), first: o.first(), result: r.map_err(|e| format!("{e:#}")), tight });
     }
     Ok(out)
 }
@@ -434,6 +441,47 @@ mod tests {
             }
             println!("{off:+.1} s: {good} of {n} {bad:.2?}");
         }
+    }
+
+    /// The whole way on speech: every other sentence from a second take, marks that are off, the
+    /// finished MP3 checked against the script. Same variables as `cuts_land_in_the_right_pause`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn a_joined_chapter_reads_as_written() {
+        let d = dir("speech");
+        let doc = ReaderDoc::from_text("t", std::fs::read_to_string(std::env::var("AV_SCRIPT").unwrap()).unwrap());
+        let wav = PathBuf::from(std::env::var("AV_WAV").unwrap());
+        let files = crate::models::files(crate::models::pack("zipformer-en").unwrap()).expect("model installed");
+        let slips = |f: &Path| {
+            let r = crate::proof::check(f, &doc, Some(0), &files, &|_| true).unwrap();
+            let sure: Vec<String> = r.findings.iter().filter(|f| f.sure).map(|f| format!("{:?} {:.1} [{}] [{}]", f.kind, f.start, f.want, f.said)).collect();
+            (r, sure)
+        };
+        let (r, before) = slips(&wav);
+        println!("as recorded: {} of {} words, {before:?}", r.right, r.total);
+        let again = d.join("again.wav");
+        std::fs::copy(&wav, &again).unwrap();
+        for off in [-0.5, 0.0, 0.5] {
+            let marks: Vec<(usize, f64, f64)> = r.sentences.iter().enumerate().map(|(i, s)| {
+                let o = |i: usize| if i % 2 == 0 { off } else { off * 0.4 };
+                (s.0, if i == 0 { 0.0 } else { s.1 + o(i) }, s.2 + o(i + 1) + TAIL)
+            }).collect();
+            let mut tb = TakeBook::new(1);
+            tb.add_take("A".into(), wav.clone(), &marks);
+            tb.add_take("B".into(), again.clone(), &marks);
+            for i in (0..marks.len()).step_by(2) {
+                tb.set_keeper(marks[i].0, i);
+            }
+            let all: Vec<usize> = marks.iter().map(|m| m.0).collect();
+            let rs = runs(&doc, &tb, &all);
+            let made = make(&[Order { title: "t".into(), file: "t.mp3".into(), runs: rs.clone() }], &d, &|_| true).unwrap();
+            let l = made[0].result.clone().unwrap();
+            let open = crate::edit::open_in(&d.join("t.mp3"), &d, &|_| true).unwrap();
+            let (now, sure) = slips(&open.wav);
+            println!("{off:+.1} s, {} joins: {} of {} words, {sure:?}, {:.1} s, ACX {}", rs.len() - 1, now.right, now.total, l.seconds, l.acx().all_ok());
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

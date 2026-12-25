@@ -23,6 +23,8 @@ pub(super) struct BookOut {
     sample: bool,
     job: Option<(Job<Vec<Made>>, f32)>,
     done: Option<Result<Vec<Made>, String>>,
+    /// CHECK was pressed: file, title and a sentence in it.
+    pub(super) check: Option<(PathBuf, String, usize)>,
 }
 
 impl BookOut {
@@ -88,7 +90,7 @@ impl VoiceApp {
             let missing = bookout::missing(&self.reader_doc, &self.take_book, ch);
             Row { chapter: i, title: ch.title.clone(), total, on: missing.is_empty() && total > 0, missing }
         });
-        self.tool = Some(tools::Tool::Book(BookOut { doc: self.reader_doc_gen, rows: rows.collect(), sample: true, job: None, done: None }));
+        self.tool = Some(tools::Tool::Book(BookOut { doc: self.reader_doc_gen, rows: rows.collect(), sample: true, job: None, done: None, check: None }));
     }
 
     fn book_orders(&self, t: &BookOut) -> Vec<Order> {
@@ -141,6 +143,7 @@ impl VoiceApp {
                 }
                 Ok(m) => m,
             };
+            let mut check = None;
             let ok = made.iter().filter(|m| m.result.is_ok()).count();
             let dir = self.book_folder();
             let y = Self::tool_head(ui, pal, r, &format!("{ok} OF {} FILES SAVED", made.len()), &format!("In {}.{}", dir.display(), if t.sample && !made.iter().any(|m| m.file == SAMPLE) { " There is no sample: it needs a chapter with at least one minute of story." } else { "" }));
@@ -148,17 +151,29 @@ impl VoiceApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                 egui::ScrollArea::vertical().id_salt("book_made").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for m in made {
+                    for (i, m) in made.iter().enumerate() {
                         let (text, look) = verdict(m);
-                        let g = ui.painter().layout(text, mono(12.0), if look { pal.accent } else { pal.dim() }, list.width() - 16.0);
+                        let g = ui.painter().layout(text, mono(12.0), if look { pal.accent } else { pal.dim() }, list.width() - 100.0);
                         let (row, _) = ui.allocate_exact_size(egui::vec2(list.width(), g.size().y + 40.0), egui::Sense::hover());
                         let p = ui.painter();
                         p.hline(row.x_range(), row.top(), Stroke::new(1.0, alpha(pal.border, 0.35)));
-                        p.text(row.min + egui::vec2(0.0, 11.0), egui::Align2::LEFT_TOP, cut_text(p, &m.file, 13.0, list.width() - 16.0), mono(13.0), pal.ink);
+                        p.text(row.min + egui::vec2(0.0, 11.0), egui::Align2::LEFT_TOP, cut_text(p, &m.file, 13.0, list.width() - 100.0), mono(13.0), pal.ink);
                         p.galley(row.min + egui::vec2(0.0, 30.0), g, pal.dim());
+                        if m.result.is_ok() {
+                            let label = "CHECK";
+                            let w = btn_w(ui, label, 12.0, false);
+                            let b = Rect::from_min_size(Pos2::new(row.right() - w - 14.0, row.top() + 10.0), egui::vec2(w, 30.0));
+                            if btn(ui, pal, &format!("book_check_{i}"), b, None, label, 12.0, Look::Quiet, true).on_hover_text("Listens to the finished chapter and lists every word that is not as written").clicked() {
+                                check = Some(i);
+                            }
+                        }
                     }
                 });
             });
+            if let Some(m) = check.map(|i| &made[i]) {
+                t.check = Some((dir.join(&m.file), m.title.clone(), m.first));
+                return true;
+            }
             if button(ui, "book_folder", r.left(), "OPEN FOLDER", Look::Main, true).0 {
                 open_folder(&dir);
             }

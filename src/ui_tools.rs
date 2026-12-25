@@ -51,6 +51,10 @@ pub(super) struct ScriptCheck {
     redone: Vec<usize>,
     /// READ IT AGAIN was pressed for this sentence.
     wants: Option<usize>,
+    /// The saved book this chapter is from, to go back to.
+    pub(super) back: Option<Box<bookout_ui::BookOut>>,
+    /// What was listened to: the take, or the decoded copy of an MP3.
+    wav: Arc<std::sync::OnceLock<PathBuf>>,
 }
 
 /// One sentence of a script check is being read again. Its list comes back afterwards.
@@ -145,6 +149,14 @@ fn finding_text(f: &Finding) -> String {
     }
 }
 
+/// The file itself, or for an MP3 the decoded copy the editor uses too.
+fn heard_wav(f: &Path) -> anyhow::Result<PathBuf> {
+    if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        return Ok(f.to_path_buf());
+    }
+    Ok(crate::edit::open_now(f, &|_| true)?.wav)
+}
+
 fn save_wav(path: &Path, x: &[f32]) -> Result<(), String> {
     let spec = hound::WavSpec { channels: 1, sample_rate: RATE as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
@@ -162,22 +174,27 @@ impl VoiceApp {
 
     /// Compare a take with the script that is open.
     pub(super) fn open_script_check(&mut self, take: PathBuf, name: String) {
+        let near = self.take_book.files.iter().position(|f| f.path == take).and_then(|i| self.take_book.marks.iter().find(|m| m.file == i)).map(|m| m.sentence);
+        self.open_script_check_near(take, name, near);
+    }
+
+    /// `near` = a sentence that is in it.
+    pub(super) fn open_script_check_near(&mut self, take: PathBuf, name: String, near: Option<usize>) {
         self.stop_playback();
         // The chosen model, else any installed one.
         let model = crate::models::pack(&self.s.speech_model)
             .and_then(crate::models::files)
             .or_else(|| crate::models::PACKS.iter().find_map(crate::models::files));
-        let mut c = ScriptCheck { take: take.clone(), name, progress: Arc::default(), rx: None, result: None, at: None, unsure: false, redone: Vec::new(), wants: None };
+        let mut c = ScriptCheck { take: take.clone(), name, progress: Arc::default(), rx: None, result: None, at: None, unsure: false, redone: Vec::new(), wants: None, back: None, wav: Arc::default() };
         self.again = None;
         match model {
             None => c.result = Some(Err("This needs a speech model on your PC. Download one in Settings, Speech models. Nothing is uploaded.".into())),
             Some(model) => {
-                let near = self.take_book.files.iter().position(|f| f.path == take).and_then(|i| self.take_book.marks.iter().find(|m| m.file == i)).map(|m| m.sentence);
-                let (doc, progress) = (self.reader_doc.clone(), c.progress.clone());
+                let (doc, progress, heard) = (self.reader_doc.clone(), c.progress.clone(), c.wav.clone());
                 let (tx, rx) = bounded(1);
                 std::thread::spawn(move || {
                     let step = |q: f32| progress.try_update(Ordering::Relaxed, Ordering::Relaxed, |old| (old != STOP).then_some((q * 1000.0) as u32)).is_ok();
-                    let _ = tx.send(proof::check(&take, &doc, near, &model, &step).map_err(|e| format!("{e:#}")));
+                    let _ = tx.send(heard_wav(&take).and_then(|wav| proof::check(heard.get_or_init(|| wav), &doc, near, &model, &step)).map_err(|e| format!("{e:#}")));
                 });
                 c.rx = Some(rx);
             }
@@ -329,8 +346,23 @@ impl VoiceApp {
                 Some(Tool::Script(c)) => c.wants.take(),
                 _ => None,
             };
+            if let Some(Tool::Book(b)) = &mut self.tool {
+                if let Some((file, title, first)) = b.check.take() {
+                    let Some(Tool::Book(b)) = self.tool.take() else { return };
+                    self.open_script_check_near(file, title, Some(first));
+                    if let Some(Tool::Script(c)) = &mut self.tool {
+                        c.back = Some(Box::new(b));
+                    }
+                    return;
+                }
+            }
             match (again, self.tool.take()) {
                 (Some(s), Some(Tool::Script(c))) => self.read_again(c, s),
+                (_, Some(Tool::Script(mut c))) if c.back.is_some() && self.page == AppPage::Audiobook => {
+                    self.stop_playback();
+                    // Dropping the check stops it.
+                    self.tool = c.back.take().map(|b| Tool::Book(*b));
+                }
                 (_, t) => {
                     self.tool = t;
                     self.close_tool();
@@ -596,7 +628,8 @@ impl VoiceApp {
             let f = &rep.findings[i];
             self.stop_playback();
             // With a little of what comes before and after, to hear the place in its sentence.
-            self.play_segments(vec![Segment::new(c.take.clone(), (f.start - 1.5).max(0.0), f.end + 1.2, FILE_TAG)], false, "SCRIPT CHECK".into());
+            let wav = c.wav.get().unwrap_or(&c.take).clone();
+            self.play_segments(vec![Segment::new(wav, (f.start - 1.5).max(0.0), f.end + 1.2, FILE_TAG)], false, "SCRIPT CHECK".into());
             // The page behind shows the sentence.
             self.reader_follower.cursor = f.words.start.min(self.reader_doc.tokens.len().saturating_sub(1));
             c.at = Some(i);
@@ -656,13 +689,13 @@ pub(super) mod tests {
     pub(in super::super) fn checked(sentence: usize) -> Tool {
         let f = Finding { kind: proof::Kind::Missed, sure: true, words: 0..1, sentence, want: "word".into(), said: String::new(), start: 1.0, end: 2.0 };
         let rep = proof::Report { findings: vec![f], ..Default::default() };
-        Tool::Script(ScriptCheck { take: PathBuf::new(), name: "Take 1".into(), progress: Arc::default(), rx: None, result: Some(Ok(rep)), at: Some(0), unsure: false, redone: Vec::new(), wants: Some(sentence) })
+        Tool::Script(ScriptCheck { take: PathBuf::new(), name: "Take 1".into(), progress: Arc::default(), rx: None, result: Some(Ok(rep)), at: Some(0), unsure: false, redone: Vec::new(), wants: Some(sentence), back: None, wav: Arc::default() })
     }
 
     #[test]
     fn a_script_check_that_dies_says_so() {
         let (tx, rx) = bounded(1);
-        let mut c = ScriptCheck { take: PathBuf::new(), name: String::new(), progress: Arc::default(), rx: Some(rx), result: None, at: None, unsure: false, redone: Vec::new(), wants: None };
+        let mut c = ScriptCheck { take: PathBuf::new(), name: String::new(), progress: Arc::default(), rx: Some(rx), result: None, at: None, unsure: false, redone: Vec::new(), wants: None, back: None, wav: Arc::default() };
         c.receive();
         assert!(c.result.is_none(), "still working");
         drop(tx);

@@ -470,6 +470,13 @@ fn a_recorded_book_becomes_files() {
     assert!(made[0].result.is_ok(), "{made:?}");
     assert!(dir.join("Test book for ACX").join(&made[0].file).is_file());
     r.rest();
+    // CHECK opens the script check, and closing it comes back here.
+    press(&mut r, "book_check_0");
+    r.rest();
+    assert!(matches!(r.app.tool, Some(super::tools::Tool::Script(_))));
+    r.key(NONE, Key::Escape);
+    r.rest();
+    assert!(r.app.book_made().is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
 
