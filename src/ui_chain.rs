@@ -676,7 +676,7 @@ impl VoiceApp {
                 if a >= b {
                     continue;
                 }
-                let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), mid, half, cell: CELL, zoom: 1.0, newest: Side::Left };
+                let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), run: (x_of(0), x_of(n)), mid, half, cell: CELL, zoom: 1.0, newest: Side::Left };
                 self.live_wave(&p.with_clip_rect(p.clip_rect().intersect(Rect::everything_right_of(a)).intersect(Rect::everything_left_of(b))), &st.stages, *col, at, pal.dim(), (ink, ink, 0), |_| ink);
             }
         }

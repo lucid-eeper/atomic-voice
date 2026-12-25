@@ -388,7 +388,7 @@ impl VoiceApp {
                 match (&stats, place.or((n.kind == BlueprintKind::Input).then_some(0)).and_then(|i| cols.get(i))) {
                     (Some(st), Some(c)) => {
                         let cell = (3.0 * z).max(2.0);
-                        let at = Place { id: ("box", n.id as usize), x0, x1, mid, half, cell, zoom: z, newest: Side::Left };
+                        let at = Place { id: ("box", n.id as usize), x0, x1, run: (x0, x1), mid, half, cell, zoom: z, newest: Side::Left };
                         self.live_wave(p, &st.stages, *c, at, pal.dim(), (ink, ink, 0), |_| ink);
                         if !on {
                             p.rect_filled(Rect::from_min_max(Pos2::new(x0, mid - half), Pos2::new(x1, mid + half)), 0.0, alpha(pal.recessed, 0.6));

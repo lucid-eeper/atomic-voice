@@ -576,7 +576,7 @@ impl VoiceApp {
                 None => (i64::MAX, i64::MAX),
             };
             let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
-            let at = Place { id: ("booth", 0), x0: wave.left(), x1: wave.right(), mid, half, cell: DOT, zoom: 1.0, newest: Side::Right };
+            let at = Place { id: ("booth", 0), x0: wave.left(), x1: wave.right(), run: (wave.left(), wave.right()), mid, half, cell: DOT, zoom: 1.0, newest: Side::Right };
             self.live_wave(&p, h, col, at, pal.ink, (voice, idle, from), |row| if row >= from && row < to { voice } else { idle });
         } else {
             chainui::dotted_line(&p, wave.left(), wave.right(), mid, pal.faint());

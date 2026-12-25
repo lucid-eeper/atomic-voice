@@ -694,7 +694,7 @@ impl VoiceApp {
             let ink = if on { WaveInk::new(pal, false) } else { WaveInk::idle(pal) };
             let p = p.with_clip_rect(inner.intersect(ui.clip_rect()));
             let col = Column { track: TRACK_OUT, before: TRACK_OUT, lag: 0, clean: None };
-            let at = Place { id: ("book", 0), x0: inner.left(), x1: inner.right(), mid, half: inner.height() * 0.46, cell: DOT, zoom: 1.0, newest: Side::Right };
+            let at = Place { id: ("book", 0), x0: inner.left(), x1: inner.right(), run: (inner.left(), inner.right()), mid, half: inner.height() * 0.46, cell: DOT, zoom: 1.0, newest: Side::Right };
             self.live_wave(&p, &st.stages, col, at, pal.dim(), (ink, ink, 0), |_| ink);
         } else {
             chainui::dotted_line(&p, inner.left(), inner.right(), mid, pal.faint());

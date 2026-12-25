@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// 240 rows a second: one row is one pixel of the travelling wave.
 pub const ROW_SAMPLES: usize = 200;
 pub const ROWS_PER_SEC: usize = 48_000 / ROW_SAMPLES;
-/// About 17 s, enough for the widest window.
-pub const ROWS: usize = 4096;
+/// About 68 s: the widest window at the slowest speed.
+pub const ROWS: usize = 16384;
 
 pub const TRACK_MIC: usize = 0;
 pub const TRACK_OUT: usize = 18;

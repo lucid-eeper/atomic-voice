@@ -20,6 +20,8 @@ use std::collections::HashMap;
 const CROSSING_S: i64 = 4;
 /// Rows after which nothing about a place changes any more (see `stages::slice`).
 const SETTLE: i64 = 14;
+/// Columns a scrolling picture holds more than it shows, for when it steps back a little.
+const SPARE: i64 = 64;
 /// Clear room in front of the line, in points.
 const GAP: f32 = 10.0;
 
@@ -240,6 +242,9 @@ pub(super) struct Place {
     pub id: (&'static str, usize),
     pub x0: f32,
     pub x1: f32,
+    /// Left and right end of the whole wave this is a part of: the sound travels through all of
+    /// its parts, one after the other.
+    pub run: (f32, f32),
     pub mid: f32,
     pub half: f32,
     /// Size of a dot in the Dots style.
@@ -314,7 +319,7 @@ impl VoiceApp {
     pub(super) fn steady_wave(&self, p: &egui::Painter, h: &StageHistory, col: Column, at: Place, line: Color32, ink: impl Fn(i64) -> WaveInk) {
         let dots = self.dots();
         let cell = if dots { at.cell } else { 1.0 };
-        let lap = Lap::new(at.x1 - at.x0, cell);
+        let lap = Lap::new(at.run.1 - at.run.0, cell);
         let head = h.head() as i64;
         let of = (h as *const StageHistory as usize, lap, col);
         let mut motion = self.motion.borrow_mut();
@@ -328,8 +333,9 @@ impl VoiceApp {
         let seen = p.clip_rect().x_range();
         let mut m = egui::Mesh::default();
         for i in 0..lap.n {
-            let x = at.x0 + i as f32 * cell;
-            if x + cell < seen.min || x > seen.max {
+            let x = at.run.0 + i as f32 * cell;
+            // A place on the border belongs to the part its left side is in.
+            if x < at.x0 || x >= at.x1 || x + cell < seen.min || x > seen.max {
                 continue;
             }
             let Some(piece) = lap.piece(head, i) else { continue };
@@ -351,8 +357,10 @@ impl VoiceApp {
                 wave_step(&mut m, x, 1.0, at.mid, at.half, &s, &ink);
             }
         }
-        let x = at.x0 + lap.line(head) as f32 * cell;
-        m.add_colored_rect(Rect::from_min_max(Pos2::new(x, at.mid - at.half), Pos2::new(x + 2.0, at.mid + at.half)), line);
+        let x = at.run.0 + lap.line(head) as f32 * cell;
+        if x >= at.x0 && x < at.x1 {
+            m.add_colored_rect(Rect::from_min_max(Pos2::new(x, at.mid - at.half), Pos2::new(x + 2.0, at.mid + at.half)), line);
+        }
         p.add(m);
     }
 
@@ -378,7 +386,7 @@ impl VoiceApp {
         let half = at.half * ppp;
         let tall = half.ceil() as usize + 2;
         let rows = self.rows_per_point() as f64 / (at.zoom * ppp) as f64;
-        let of = StripOf { history: h as *const StageHistory as usize, size: [(x1 - x0) as usize + 8, tall * 2], rows, col, dots, ink: inks };
+        let of = StripOf { history: h as *const StageHistory as usize, size: [(x1 - x0) as usize + SPARE as usize, tall * 2], rows, col, dots, ink: inks };
         let [w, tall2] = of.size;
         let head = h.head() as i64;
         // A dot is painted when all of its sound is there.
@@ -395,8 +403,16 @@ impl VoiceApp {
         });
         // Pieces of which nothing changes any more.
         let end = ((head - settle).max(0) as f64 / rows) as i64;
-        if strip.of != of || head < strip.head || end - strip.next >= w as i64 {
-            if strip.of.size != of.size || head < strip.head {
+        // How far this part is from where the sound comes in, in whole pixels, so that the parts
+        // of one wave fit together.
+        let away = match at.newest {
+            Side::Left => x0 - (at.run.0 * ppp).round(),
+            Side::Right => (at.run.1 * ppp).round() - x1,
+        } as f64;
+        let edge = (newest / rows).min((end - 1).max(0) as f64) - away;
+        let end = end.min(edge.ceil() as i64 + 2);
+        if strip.of != of || head < strip.head || end - strip.next >= w as i64 || strip.next - end > SPARE - 8 {
+            if strip.of.size != of.size || end <= w as i64 {
                 strip.tex.set(egui::ColorImage::filled(of.size, Color32::TRANSPARENT), egui::TextureOptions::LINEAR_REPEAT);
             }
             strip.of = of;
@@ -434,7 +450,7 @@ impl VoiceApp {
             strip.next += n as i64;
         }
         // Where the newest edge stands in the picture, in pixels and parts of them.
-        let edge = (newest / rows).min((end - 1).max(0) as f64).rem_euclid(w as f64) as f32;
+        let edge = edge.rem_euclid(w as f64) as f32;
         let (wide, across) = (w as f32, x1 - x0);
         let (u0, u1) = match at.newest {
             Side::Left => (edge / wide, (edge - across) / wide),
