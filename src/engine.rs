@@ -1192,7 +1192,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut resampler = DriftResampler::new();
+    let mut resampler = if is_cable { DriftResampler::new() } else { DriftResampler::for_ears() };
     let cb_stats = stats.clone();
     let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
@@ -1264,7 +1264,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut resampler = DriftResampler::new();
+    let mut resampler = DriftResampler::for_ears();
     let mut last_use_proc = params.monitor_processed.load(Ordering::Relaxed);
     let cb_stats = stats.clone();
     let err_stats = stats;
@@ -1749,15 +1749,24 @@ pub(crate) struct DriftResampler {
     /// jittery (e.g. GPU noise removal while a game or call uses the GPU), the
     /// queue grows a little instead of running dry over and over.
     extra: usize,
-    /// Output samples since the last underrun, used to give the margin back slowly.
+    /// Output samples since the last underrun or the last look at `spare`.
     clean_samples: u64,
+    /// The least that was left in the ring in that time.
+    spare: usize,
+    relax_after: u64,
+    ears: bool,
 }
 
-/// Margin added after each underrun, the most it can grow to, and how long the
-/// output must run cleanly before 1 ms of it is given back.
+/// Margin added after each underrun, the most it can grow to, and how long the output must
+/// run cleanly, never with less than `MARGIN_SPARE` left, before 1 ms of it is given back.
+/// The time is long because hiccups are rare: with 2 minutes the margin was always gone
+/// again before the next one, half an hour later.
 const MARGIN_STEP: usize = 96; // 2 ms
 const MARGIN_MAX: usize = 1440; // 30 ms
-const MARGIN_RELAX_AFTER: u64 = 48_000 * 120; // 2 minutes
+const MARGIN_RELAX_AFTER: u64 = 48_000 * 60 * 30; // 30 minutes
+const MARGIN_SPARE: usize = 96; // 2 ms
+/// The same for hearing yourself, where a short delay is worth more than a rare hiccup.
+const MARGIN_RELAX_EARS: u64 = 48_000 * 120; // 2 minutes
 
 /// Interpolator length. The output sits `TAPS / 2` samples (0.33 ms) behind the newest input.
 pub(crate) const TAPS: usize = 32;
@@ -1816,7 +1825,15 @@ impl DriftResampler {
             last_out: 0.0,
             extra: 0,
             clean_samples: 0,
+            spare: usize::MAX,
+            relax_after: MARGIN_RELAX_AFTER,
+            ears: false,
         }
+    }
+
+    /// For the headphones: gives the margin back soon, and always.
+    pub(crate) fn for_ears() -> Self {
+        Self { relax_after: MARGIN_RELAX_EARS, ears: true, ..Self::new() }
     }
 
     #[inline]
@@ -1961,12 +1978,15 @@ impl DriftResampler {
             self.primed = false;
             self.err_int = 0.0;
             self.extra = (self.extra + MARGIN_STEP).min(MARGIN_MAX);
-            self.clean_samples = 0;
+            (self.clean_samples, self.spare) = (0, usize::MAX);
         } else {
             self.clean_samples += frames as u64;
-            if self.clean_samples >= MARGIN_RELAX_AFTER && self.extra > 0 {
-                self.extra = self.extra.saturating_sub(MARGIN_STEP / 2);
-                self.clean_samples = 0;
+            self.spare = self.spare.min(rx.slots());
+            if self.clean_samples >= self.relax_after {
+                if self.ears || self.spare >= MARGIN_SPARE + MARGIN_STEP / 2 {
+                    self.extra = self.extra.saturating_sub(MARGIN_STEP / 2);
+                }
+                (self.clean_samples, self.spare) = (0, usize::MAX);
             }
         }
 
@@ -1978,6 +1998,57 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mic that is late by `late_ms` every `every` seconds: (dropouts, average cushion in ms,
+    /// the last one).
+    fn hiccups(mut r: DriftResampler, secs: usize, every: usize, late_ms: usize) -> (u32, f64, f64) {
+        const OUT: usize = 144;
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        let (mut dropouts, mut sum, mut n, mut sent, mut owed) = (0, 0.0, 0u64, 0usize, 0usize);
+        for block in 0..secs * 48_000 / OUT {
+            let now = block * OUT;
+            // The mic side hands over whole frames.
+            while (sent + 1) * FRAME <= now {
+                sent += 1;
+                owed += FRAME;
+            }
+            if now < every * 48_000 || now % (every * 48_000) > late_ms * 48 {
+                for _ in 0..std::mem::take(&mut owed) {
+                    let _ = tx.push(0.1);
+                }
+            }
+            let (_, under, ..) = r.read_block(&mut rx, OUT, 0, |_, _| {});
+            dropouts += under as u32;
+            sum += r.extra as f64 / 48.0;
+            n += 1;
+        }
+        (dropouts, sum / n as f64, r.extra as f64 / 48.0)
+    }
+
+    /// The cushion stays while hiccups still use it, and goes when they stop. (Seconds stand
+    /// for minutes here.)
+    #[test]
+    fn the_cushion_stays_as_long_as_it_is_needed() {
+        let quick = || DriftResampler { relax_after: 48_000 * 3, ..DriftResampler::new() };
+        let (dropouts, _, cushion) = hiccups(quick(), 40, 2, 9);
+        assert!(dropouts <= 5 && cushion >= 4.0, "{dropouts} dropouts, {cushion} ms");
+        // For the ears it comes back down, so the same hiccups go on being heard.
+        let ears = DriftResampler { relax_after: 48_000, ..DriftResampler::for_ears() };
+        assert!(hiccups(ears, 40, 4, 9).0 >= 8);
+        let mut calm = quick();
+        calm.extra = 480;
+        assert_eq!(hiccups(calm, 60, 1_000, 0).2, 0.0, "no hiccups: all of it is given back");
+    }
+
+    #[test]
+    #[ignore]
+    fn cushion_over_hours() {
+        for (every, late) in [(30, 9), (30, 14), (60, 28), (5, 9)] {
+            let run = |r| hiccups(r, 6 * 3600, every * 60, late);
+            let (o, n) = (run(DriftResampler::for_ears()), run(DriftResampler::new()));
+            println!("{late} ms late every {every} min, 6 h: before {} dropouts, cushion {:.1} ms; now {} dropouts, cushion {:.1} ms, at the end {:.1}", o.0, o.1, n.0, n.1, n.2);
+        }
+    }
 
     /// The pictures only watch: the sound is the same, bit for bit, with and without them.
     #[test]
