@@ -71,7 +71,7 @@ pub(super) fn acx_words(l: &Loudness) -> (String, bool) {
 }
 
 /// Whether the chapter that starts at `start` opens with its own heading; its length in words.
-fn heading_len(doc: &ReaderDoc, ch: &reader::ChapterSpan) -> usize {
+pub(super) fn heading_len(doc: &ReaderDoc, ch: &reader::ChapterSpan) -> usize {
     let words = &doc.tokens[ch.start_word.min(doc.tokens.len())..ch.end_word.min(doc.tokens.len())];
     let Some(n) = words.iter().take(20).position(|t| t.para_end) else { return 0 };
     let text = words[..=n].iter().map(|t| t.word.as_str()).collect::<Vec<_>>().join(" ");
@@ -114,7 +114,10 @@ impl VoiceApp {
         // Bottom: which book this is, and another one
         let foot = r.bottom() - 62.0;
         let words = Rect::from_min_size(Pos2::new(r.left() + 9.0, foot + 12.0), egui::vec2(btn_w(ui, "WORD NOTES", 13.0, false), 36.0));
-        let foot = if self.reader_doc.tokens.is_empty() { foot } else { foot - 34.0 };
+        let save = words;
+        let words = words.translate(egui::vec2(0.0, -34.0));
+        let save = save.with_max_x(save.left() + btn_w(ui, "SAVE THE BOOK", 13.0, false));
+        let foot = if self.reader_doc.tokens.is_empty() { foot } else { foot - 68.0 };
         let open = Rect::from_min_size(Pos2::new(r.left() + 9.0, foot + 12.0), egui::vec2(r.width() - 21.0, 36.0));
         let title = self.reader_doc.title.clone();
         if !title.is_empty() && self.reader_doc.chapters.len() > 1 {
@@ -134,6 +137,13 @@ impl VoiceApp {
                 .clicked()
         {
             self.open_words();
+        }
+        if !self.reader_doc.tokens.is_empty()
+            && btn(ui, pal, "save_book", save, None, "SAVE THE BOOK", 13.0, Look::Quiet, self.rec_now().is_none())
+                .on_hover_text("Every chapter as an MP3 for ACX, from the takes you kept")
+                .clicked()
+        {
+            self.open_bookout();
         }
 
         let list = Rect::from_min_max(Pos2::new(r.left() + 12.0, r.top() + 59.0), Pos2::new(r.right() - 12.0, foot - 14.0));

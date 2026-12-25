@@ -1,5 +1,6 @@
 //! Voice: low-latency mic processing for a Shure MV7X on a Focusrite Scarlett Solo.
 
+pub mod bookout;
 pub mod addons;
 pub mod applog;
 pub mod audio_watch;

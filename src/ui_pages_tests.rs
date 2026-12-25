@@ -426,6 +426,53 @@ fn reading_a_slip_again_comes_back_to_the_list() {
     }
 }
 
+/// Two of three chapters recorded: two files, and a way to what is missing.
+#[cfg(windows)]
+#[test]
+fn a_recorded_book_becomes_files() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let dir = super::play::app_data_dir().unwrap().join("whole-book");
+    std::fs::create_dir_all(&dir).unwrap();
+    r.app.s.rec_dir = dir.display().to_string();
+    let doc = r.app.reader_doc.clone();
+    let wav = dir.join("take.wav");
+    let mut marks = Vec::new();
+    for ch in &doc.chapters[..2] {
+        for s in crate::bookout::to_read(&doc, ch) {
+            let t = marks.len() as f64;
+            marks.push((s, t, t + 1.0));
+        }
+    }
+    // Leave out the last sentence of chapter 2.
+    let last = marks.pop().unwrap().0;
+    let x: Vec<f32> = (0..(marks.len() + 1) * 48_000).map(|i| (i as f32 * 0.02).sin() * if i % 48_000 > 14_000 { 0.2 } else { 0.0002 }).collect();
+    crate::file::write_mono_48k(&wav, &x).unwrap();
+    r.app.take_book.add_take("Take 01".into(), wav, &marks);
+    press(&mut r, "save_book");
+    r.rest();
+    press(&mut r, "book_go_1");
+    r.rest();
+    assert!(r.app.tool.is_none());
+    assert_eq!(r.app.reader_doc.tokens[r.app.reader_follower.cursor].sentence_id, last);
+    press(&mut r, "save_book");
+    r.rest();
+    press(&mut r, "book_save");
+    for _ in 0..3000 {
+        if r.app.book_made().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    let made = r.app.book_made().expect("files");
+    assert_eq!(made.iter().map(|m| m.file.as_str()).collect::<Vec<_>>(), ["01_Chapter-1-Number-1.mp3"], "{made:?}");
+    assert!(made[0].result.is_ok(), "{made:?}");
+    assert!(dir.join("Test book for ACX").join(&made[0].file).is_file());
+    r.rest();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The whole way: open a file, run it, open the result. The original is untouched.
 #[test]
 fn a_file_goes_through_the_chain_and_opens() {

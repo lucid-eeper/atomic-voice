@@ -49,6 +49,8 @@ mod tools;
 mod tidy_ui;
 #[path = "ui_words.rs"]
 mod words_ui;
+#[path = "ui_bookout.rs"]
+mod bookout_ui;
 #[path = "ui_redo.rs"]
 mod redo_ui;
 #[path = "ui_apps.rs"]
