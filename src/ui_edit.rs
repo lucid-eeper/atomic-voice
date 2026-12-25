@@ -379,6 +379,9 @@ impl VoiceApp {
                     if std::env::var("AV_TOOL").as_deref() == Ok("tidy") && std::env::var_os("AV_TEST_PROFILE").is_some() {
                         self.open_tidy();
                     }
+                    if std::env::var("AV_TOOL").as_deref() == Ok("redo") && std::env::var_os("AV_TEST_PROFILE").is_some() {
+                        self.open_redo();
+                    }
                     if std::env::var("AV_TOOL").as_deref() == Ok("tidied") && std::env::var_os("AV_TEST_PROFILE").is_some() {
                         if let Some(Ok(f)) = self.ed.src.clone().map(|s| crate::tidy::scan_now(&s, &self.ed.tl, &|_| true)) {
                             self.edit_change(|t| f.apply(&crate::tidy::Options::default(), t));
@@ -570,6 +573,7 @@ impl VoiceApp {
                 ("silence", "SILENCE", sel, "Makes the selection silent and keeps its length"),
                 ("split", "SPLIT", total > 0, "Marks a cut at the cursor (S)"),
                 ("tidy", "CLEAN UP", total > 0 && !busy, "Finds long pauses, breaths and mouth clicks, and lets you choose what to do with them"),
+                ("chain", "USE CHAIN", total > 0 && !busy, "Runs this sound through your effects as they are set now, into a new file"),
             ],
         ];
         let mut y = y0;
@@ -581,7 +585,7 @@ impl VoiceApp {
             }
             for (id, label, on, tip) in g {
                 let r = Rect::from_min_size(Pos2::new(x, y), egui::vec2(w(label), 36.0));
-                if btn(ui, pal, id, r, None, label, 13.0, Look::Outline, *on).on_hover_text(if *on || matches!(*id, "split" | "tidy") { *tip } else if *id == "paste" { "Copy or cut something first" } else { "Drag over the waveform to select a part first" }).clicked() {
+                if btn(ui, pal, id, r, None, label, 13.0, Look::Outline, *on).on_hover_text(if *on || matches!(*id, "split" | "tidy" | "chain") { *tip } else if *id == "paste" { "Copy or cut something first" } else { "Drag over the waveform to select a part first" }).clicked() {
                     act = id;
                 }
                 x = r.right() + 6.0;
@@ -609,6 +613,7 @@ impl VoiceApp {
             "paste" => self.edit_paste(),
             "delete" => self.edit_delete(),
             "tidy" => self.open_tidy(),
+            "chain" => self.open_redo(),
             "split" => self.edit_change(|t| t.split(c)),
             "fadein" => self.edit_change(|t| t.fade(s0, s1, true)),
             "fadeout" => self.edit_change(|t| t.fade(s0, s1, false)),

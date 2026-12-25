@@ -115,6 +115,31 @@ pub(super) fn takes_own_picture() -> bool {
     std::env::var_os("AV_SCREENSHOT").is_some() && std::env::var_os("AV_TEST_PROFILE").is_some()
 }
 
+/// Moves this program's windows left of every screen. Called before the window is first shown;
+/// a position given when it is made would be moved back onto a screen.
+#[cfg(windows)]
+pub(super) fn leave_the_screen() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(each: extern "system" fn(isize, isize) -> i32, with: isize) -> i32;
+        fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
+        fn SetWindowPos(h: isize, after: isize, x: i32, y: i32, w: i32, ht: i32, flags: u32) -> i32;
+    }
+    extern "system" fn away(h: isize, _: isize) -> i32 {
+        // Not the size, not the order, not to the front.
+        const FLAGS: u32 = 0x1 | 0x4 | 0x10;
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == std::process::id() {
+                SetWindowPos(h, 0, -20_000, 100, 0, 0, FLAGS);
+            }
+        }
+        1
+    }
+    unsafe { EnumWindows(away, 0) };
+}
+
 impl VoiceApp {
     /// Testing aid (test profile only): `AV_SCREENSHOT=<png>` saves the app's own frame after
     /// `AV_SCREENSHOT_AFTER` seconds (default 4) and quits; `AV_WINDOW=<w>x<h>` sets the size.

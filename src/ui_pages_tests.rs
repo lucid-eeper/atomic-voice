@@ -426,6 +426,40 @@ fn reading_a_slip_again_comes_back_to_the_list() {
     }
 }
 
+/// The whole way: open a file, run it, open the result. The original is untouched.
+#[test]
+fn a_file_goes_through_the_chain_and_opens() {
+    let mut r = rig(AppPage::Edit);
+    r.app.s.ns_mode = crate::params::NsMode::Light as u32;
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("take - raw.wav");
+    let x: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.03).sin() * 0.2).collect();
+    crate::file::write_mono_48k(&path, &x).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    r.app.edit_open(path.clone());
+    wait_open(&mut r);
+    press(&mut r, "chain");
+    r.rest();
+    press(&mut r, "redo_go");
+    for _ in 0..1000 {
+        if r.app.redo_done().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    let out = r.app.redo_done().expect("a new file");
+    assert_eq!(out, dir.join("take - raw (chain).wav"));
+    r.rest();
+    press(&mut r, "redo_open");
+    wait_open(&mut r);
+    assert!(r.app.tool.is_none());
+    let src = r.app.ed.src.clone().unwrap();
+    assert_eq!((src.original.clone(), src.frames), (out, 96_000));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 /// Three "words" with 2.5 s and 0.5 s between them.
 #[test]
 fn clean_up_shortens_pauses_and_one_undo_reverts_it() {

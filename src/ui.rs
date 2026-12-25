@@ -49,6 +49,8 @@ mod tools;
 mod tidy_ui;
 #[path = "ui_words.rs"]
 mod words_ui;
+#[path = "ui_redo.rs"]
+mod redo_ui;
 #[path = "ui_apps.rs"]
 mod apps_ui;
 #[path = "ui_booth.rs"]
@@ -740,6 +742,9 @@ impl VoiceApp {
     /// Apply the saved window size/position once at startup: ignore sizes below the minimum,
     /// and centre the window when the saved spot is not on any connected monitor.
     fn restore_window_geometry(&mut self, ctx: &egui::Context) {
+        if real::takes_own_picture() {
+            return; // stays where `leave_the_screen` put it
+        }
         let default = egui::vec2(1080.0, 660.0);
         let size = self
             .s
@@ -3564,7 +3569,7 @@ pub fn run() -> eframe::Result {
         .with_min_inner_size(MIN_WINDOW);
     if real::takes_own_picture() {
         // Out of the way of whoever is using the PC.
-        viewport = viewport.with_position([-8000.0, 100.0]).with_active(false).with_taskbar(false);
+        viewport = viewport.with_active(false).with_taskbar(false);
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -3574,7 +3579,13 @@ pub fn run() -> eframe::Result {
         persistence_path: storage_file,
         ..Default::default()
     };
-    let res = eframe::run_native(crate::test_build::TITLE, options, Box::new(|cc| Ok(Box::new(VoiceApp::new(cc)))));
+    let res = eframe::run_native(crate::test_build::TITLE, options, Box::new(|cc| {
+        #[cfg(windows)]
+        if real::takes_own_picture() {
+            real::leave_the_screen();
+        }
+        Ok(Box::new(VoiceApp::new(cc)))
+    }));
     crate::applog::end_session("window closed");
     res
 }

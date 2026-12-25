@@ -6,6 +6,7 @@
 - EDIT: CLEAN UP finds long pauses, breaths and mouth clicks in a recording. It shows how many there are before it changes anything. Pauses get as short as you say, breaths get softer, and clicks are repaired from the sound around them. Use it on the whole file or on a selection. One undo brings everything back.
 - AUDIOBOOK: WORD NOTES. Write down once how to say a name or a hard word, and the note stands above it on the page, in every book. The app lists the names in your book, and one click plays how you said a name before.
 - AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
+- EDIT has USE CHAIN: it runs a finished recording through your effects as they are set now and saves the result as a new file. For a take made with the wrong settings, or a file from somewhere else.
 - Presets for apps, in Settings > Audio: pick a preset for calls, one for streaming, and so on. It comes on when you go to that app, and your own sound comes back when you close it. Never in the middle of a take.
 - The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
 - Hold to talk, in Settings > Mute: your mic stays muted and opens only while you hold your mute shortcut. It closes a moment after you let go, so your last word is not cut off. The muted marker does not flash then, unless you talk while muted.

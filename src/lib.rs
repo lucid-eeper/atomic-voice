@@ -35,6 +35,7 @@ pub mod proof;
 pub mod reader;
 pub mod readskip;
 pub mod record;
+pub mod redo;
 #[cfg(feature = "ai-voice")]
 pub mod rvc;
 /// Without the ai-voice feature: a bridge type that does nothing, so the engine needs no changes.
