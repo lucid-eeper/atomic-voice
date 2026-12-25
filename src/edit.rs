@@ -153,7 +153,7 @@ pub(crate) fn read_wav_into<R: std::io::Read + std::io::Seek>(r: &mut hound::Wav
     match spec.sample_format {
         hound::SampleFormat::Float => {
             for s in r.samples::<f32>().take(want) {
-                out.push(s?);
+                out.push(crate::record::real(s?));
             }
         }
         hound::SampleFormat::Int => {
@@ -184,6 +184,11 @@ impl<T> Drop for Job<T> {
     }
 }
 
+/// The libraries that read sound files can panic on damaged ones: that is an error like any other.
+fn no_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!("something in this file could not be read, it may be damaged")))
+}
+
 pub(crate) fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f32) -> bool) -> Result<T> + Send + 'static) -> Job<T> {
     let (tx, rx): (Sender<JobMsg<T>>, _) = unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -195,7 +200,7 @@ pub(crate) fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f3
             let _ = ptx.send(JobMsg::Progress(p));
             !stop.load(Ordering::Relaxed)
         };
-        let res = f(&progress).map_err(|e| format!("{e:#}"));
+        let res = no_panic(|| f(&progress)).map_err(|e| format!("{e:#}"));
         let _ = tx.send(JobMsg::Done(res));
     });
     Job { rx, cancel }
@@ -257,6 +262,7 @@ pub fn open_in(path: &Path, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Resul
     };
     let mut r = hound::WavReader::open(&wav).context("reading the audio")?;
     let spec = r.spec();
+    usable(spec.sample_rate, spec.channels as usize)?;
     let frames = r.duration() as u64;
     let ch = spec.channels.max(1) as usize;
     let mut pb = PeakBuilder::new();
@@ -278,10 +284,18 @@ pub fn open_in(path: &Path, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Resul
     Ok(Source { original: path.to_path_buf(), wav, rate: spec.sample_rate, channels: spec.channels.max(1), frames, peaks: pb.finish() })
 }
 
+/// Damaged files can claim any sample rate and any number of channels.
+fn usable(rate: u32, channels: usize) -> Result<()> {
+    if !(1_000..=768_000).contains(&rate) || !(1..=64).contains(&channels) {
+        bail!("this file is damaged: it claims {rate} Hz and {channels} channels");
+    }
+    Ok(())
+}
+
 /// Decode any format Symphonia knows into a 32-bit float WAV (written to a temp name first).
 fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     let tmp = out.with_extension("wav.part");
-    let r = decode_to_part(src, &tmp, progress).and_then(|()| Ok(std::fs::rename(&tmp, out)?));
+    let r = no_panic(|| decode_to_part(src, &tmp, progress)).and_then(|()| Ok(std::fs::rename(&tmp, out)?));
     if r.is_err() {
         // Our own half-written file: a full disk must not stay full because of it.
         let _ = std::fs::remove_file(&tmp);
@@ -336,6 +350,7 @@ fn decode_to_part(src: &Path, tmp: &Path, progress: &dyn Fn(f32) -> bool) -> Res
         let spec = *decoded.spec();
         let ch = spec.channels.count().max(1);
         if writer.is_none() {
+            usable(spec.rate, ch)?;
             let ws = hound::WavSpec { channels: ch as u16, sample_rate: spec.rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
             writer = Some(hound::WavWriter::create(tmp, ws)?);
         }
@@ -347,7 +362,7 @@ fn decode_to_part(src: &Path, tmp: &Path, progress: &dyn Fn(f32) -> bool) -> Res
         sb.copy_interleaved_ref(decoded);
         let w = writer.as_mut().expect("writer");
         for &v in sb.samples() {
-            w.write_sample(v)?;
+            w.write_sample(crate::record::real(v))?;
         }
         done_frames += (sb.samples().len() / ch) as u64;
         let p = match n_frames {

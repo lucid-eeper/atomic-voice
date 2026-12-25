@@ -9,6 +9,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[path = "reader_old.rs"]
+mod old;
+
 pub const EXAMPLES: &[(&str, &str, &str)] = &[
     (
         "MYSTERY",
@@ -825,19 +828,69 @@ fn open_file_dialog_win32(filter: &str, title: &str) -> Option<PathBuf> {
 // Universal Document Extractors
 // ---------------------------------------------------------------------------
 
+fn lower_ext(path: &Path) -> String {
+    path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
+/// The text this file gave up to version 0.3.0, to find its takes.
+pub fn text_before(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    std::panic::catch_unwind(|| old::text(&bytes, &lower_ext(path))).ok()?
+}
+
+/// Text files often break every line at the same width. There a line's end is no sentence's end:
+/// joins them again when nearly every line ends where the next word had no room.
+fn unwrap_lines(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = text.split('\n').map(str::trim_end).collect();
+    let long: Vec<usize> = lines.iter().map(|l| l.chars().count()).collect();
+    let mut sorted: Vec<usize> = long.iter().copied().filter(|&n| n > 0).collect();
+    sorted.sort_unstable();
+    let width = sorted.get(sorted.len() * 98 / 100).copied().unwrap_or(0);
+    if !(40..=110).contains(&width) {
+        return text;
+    }
+    // Did the line break only because it was full?
+    let full = |i: usize| {
+        let next = lines.get(i + 1).and_then(|l| l.split_whitespace().next()).map_or(0, |w| w.chars().count());
+        long[i] + 1 + next > width
+    };
+    let inner: Vec<usize> = (0..lines.len().saturating_sub(1)).filter(|&i| long[i] > 0 && long[i + 1] > 0).collect();
+    if inner.len() < 4 || inner.iter().filter(|&&i| full(i)).count() * 10 < inner.len() * 8 {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, l) in lines.iter().enumerate() {
+        let joined = i > 0 && inner.binary_search(&(i - 1)).is_ok() && full(i - 1) && marked_heading(lines[i - 1]).is_none();
+        if joined {
+            // "well-" + "known", "and then--" + "nothing"
+            if !out.ends_with(['-', '\u{2014}']) {
+                out.push(' ');
+            }
+            out.push_str(l.trim_start());
+        } else {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(l);
+        }
+    }
+    out
+}
+
 pub fn load_file(path: &Path) -> Result<(String, String), String> {
+    // This runs in the window's own thread: whatever is wrong with a file, the app stays open.
+    std::panic::catch_unwind(|| read_file(path)).unwrap_or_else(|_| Err(format!("{} is damaged and could not be read", path.display())))
+}
+
+fn read_file(path: &Path) -> Result<(String, String), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let ext = lower_ext(path);
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled")
         .to_string();
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
     let text = match ext.as_str() {
         "epub" => extract_epub(&bytes)?,
         "docx" => extract_docx(&bytes)?,
@@ -846,8 +899,8 @@ pub fn load_file(path: &Path) -> Result<(String, String), String> {
         "rtf" => extract_rtf(&decode_bytes_text(&bytes)),
         "html" | "htm" | "xhtml" => extract_html(&decode_bytes_text(&bytes)),
         "srt" | "vtt" => extract_subtitles(&decode_bytes_text(&bytes)),
-        "md" | "markdown" => clean_markdown(&decode_bytes_text(&bytes)),
-        _ => decode_bytes_text(&bytes),
+        "md" | "markdown" => clean_markdown(&unwrap_lines(&decode_bytes_text(&bytes))),
+        _ => unwrap_lines(&decode_bytes_text(&bytes)),
     };
 
     let cleaned = normalize_prose(&text);
@@ -895,7 +948,9 @@ fn cp1252(b: u8) -> char {
 fn normalize_prose(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank_run = 0usize;
-    for raw_line in text.replace("\r\n", "\n").replace('\r', "\n").lines() {
+    // Soft hyphens and zero-width marks are not part of the words.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n").replace(['\u{ad}', '\u{200b}', '\u{2060}', '\u{feff}'], "");
+    for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             blank_run += 1;
@@ -969,48 +1024,91 @@ fn extract_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let bytes = html.as_bytes();
     let mut i = 0usize;
-    let mut skip_tag: Option<&'static [u8]> = None;
+    let mut skip_tag: Option<&'static str> = None;
+    let mut pre = 0usize;
 
     while i < bytes.len() {
         if bytes[i] == b'<' {
+            if skip_tag.is_none() && html[i..].starts_with("<!--") {
+                i = html[i + 4..].find("-->").map_or(bytes.len(), |p| i + 4 + p + 3);
+                continue;
+            }
             let end = bytes[i + 1..]
                 .iter()
                 .position(|&b| b == b'>')
                 .map(|p| i + 1 + p)
                 .unwrap_or(bytes.len());
             let raw_tag = &html[i + 1..end];
-            let lower = raw_tag.trim().to_ascii_lowercase();
-            if let Some(closing) = skip_tag {
-                if lower.starts_with('/') && lower[1..].trim_start().as_bytes().starts_with(closing) {
+            i = end + 1;
+            let closed = raw_tag.ends_with('/');
+            // The name is enough, and a tag can hold a whole picture.
+            let name = raw_tag.trim_start();
+            let closing = name.starts_with('/');
+            let name = name.trim_start_matches('/').trim_start();
+            let name = &name[..name.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(name.len())];
+            let name = if name.len() <= 12 { name.to_ascii_lowercase() } else { String::new() };
+            if let Some(until) = skip_tag {
+                if closing && name == until {
                     skip_tag = None;
                 }
-            } else if lower.starts_with("script") {
-                skip_tag = Some(b"script");
-            } else if lower.starts_with("style") {
-                skip_tag = Some(b"style");
-            } else if lower.starts_with("head") && !lower.starts_with("header") {
-                skip_tag = Some(b"head");
-            } else {
-                let tag_name = lower.trim_start_matches('/').split_whitespace().next().unwrap_or("");
-                if matches!(
-                    tag_name,
-                    "p" | "div" | "br" | "li" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "section"
-                ) && !out.ends_with('\n')
-                {
-                    out.push('\n');
-                }
+                continue;
             }
-            i = end + 1;
+            match name.as_str() {
+                "head" if !closing && !closed => skip_tag = Some("head"),
+                // What is inside can hold any sign, so only the closing tag counts.
+                "script" | "style" if !closing && !closed => {
+                    let end = format!("</{name}");
+                    i = (i..bytes.len()).find(|&k| bytes[k] == b'<' && bytes.get(k..k + end.len()).is_some_and(|t| t.eq_ignore_ascii_case(end.as_bytes()))).unwrap_or(bytes.len());
+                }
+                "pre" => {
+                    pre = if closing { pre.saturating_sub(1) } else { pre + 1 };
+                    new_line(&mut out);
+                }
+                "p" | "div" | "br" | "hr" | "li" | "ul" | "ol" | "dl" | "dt" | "dd" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "table"
+                | "section" | "article" | "header" | "footer" | "aside" | "figure" | "figcaption" | "title" => new_line(&mut out),
+                // Cells of a table are not one word.
+                "td" | "th" => out.push(' '),
+                _ => {}
+            }
             continue;
         }
         let next_lt = bytes[i..].iter().position(|&b| b == b'<').map(|p| i + p).unwrap_or(bytes.len());
         if skip_tag.is_none() {
-            let chunk = decode_html_entities(&html[i..next_lt]);
-            out.push_str(&chunk);
+            let chunk = &html[i..next_lt];
+            // Where the file has a line break, the page has a space.
+            let chunk = if pre == 0 { chunk.replace(['\n', '\r', '\t'], " ") } else { chunk.to_string() };
+            out.push_str(&decode_html_entities(&chunk));
         }
         i = next_lt;
     }
     out
+}
+
+fn new_line(out: &mut String) {
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+/// The character `&name;` or `&#123;` stands for (`name` without the marks).
+fn entity(name: &str) -> Option<char> {
+    let number = |n: u32| match n {
+        // Old Windows pages: &#146; is meant as a curly quote.
+        0x80..=0x9F => Some(cp1252(n as u8)),
+        0 => None,
+        _ => char::from_u32(n),
+    };
+    if let Some(n) = name.strip_prefix('#') {
+        return match n.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok().and_then(number),
+            None => n.parse().ok().and_then(number),
+        };
+    }
+    if name == "apos" {
+        return Some('\'');
+    }
+    let at = ENTITIES.binary_search_by_key(&name, |e| e.0).ok()?;
+    char::from_u32(ENTITIES[at].1)
 }
 
 fn decode_html_entities(s: &str) -> String {
@@ -1022,169 +1120,185 @@ fn decode_html_entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp + 1..];
-        if let Some(semi) = rest.find(';') {
-            if semi <= 12 {
-                let ent = &rest[..semi];
-                let decoded = match ent {
-                    "amp" => Some('&'),
-                    "lt" => Some('<'),
-                    "gt" => Some('>'),
-                    "quot" => Some('"'),
-                    "apos" => Some('\''),
-                    "nbsp" => Some(' '),
-                    "mdash" => Some('—'),
-                    "ndash" => Some('–'),
-                    "rsquo" => Some('’'),
-                    "lsquo" => Some('‘'),
-                    "rdquo" => Some('”'),
-                    "ldquo" => Some('“'),
-                    "hellip" => Some('…'),
-                    _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                        u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
-                    }
-                    _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
-                    _ => None,
-                };
-                if let Some(ch) = decoded {
-                    out.push(ch);
-                    rest = &rest[semi + 1..];
-                    continue;
-                }
+        let semi = rest.as_bytes().iter().take(13).position(|&b| b == b';');
+        match semi.and_then(|semi| Some((semi, entity(&rest[..semi])?))) {
+            Some((semi, c)) => {
+                out.push(if c == '\u{a0}' { ' ' } else { c });
+                rest = &rest[semi + 1..];
             }
+            None => out.push('&'),
         }
-        out.push('&');
     }
     out.push_str(rest);
     out
 }
 
+/// The named characters of HTML 4, sorted.
+#[rustfmt::skip]
+const ENTITIES: [(&str, u32); 252] = [
+    ("AElig", 0xc6), ("Aacute", 0xc1), ("Acirc", 0xc2), ("Agrave", 0xc0), ("Alpha", 0x391), ("Aring", 0xc5), ("Atilde", 0xc3), ("Auml", 0xc4),
+    ("Beta", 0x392), ("Ccedil", 0xc7), ("Chi", 0x3a7), ("Dagger", 0x2021), ("Delta", 0x394), ("ETH", 0xd0), ("Eacute", 0xc9), ("Ecirc", 0xca),
+    ("Egrave", 0xc8), ("Epsilon", 0x395), ("Eta", 0x397), ("Euml", 0xcb), ("Gamma", 0x393), ("Iacute", 0xcd), ("Icirc", 0xce), ("Igrave", 0xcc),
+    ("Iota", 0x399), ("Iuml", 0xcf), ("Kappa", 0x39a), ("Lambda", 0x39b), ("Mu", 0x39c), ("Ntilde", 0xd1), ("Nu", 0x39d), ("OElig", 0x152),
+    ("Oacute", 0xd3), ("Ocirc", 0xd4), ("Ograve", 0xd2), ("Omega", 0x3a9), ("Omicron", 0x39f), ("Oslash", 0xd8), ("Otilde", 0xd5), ("Ouml", 0xd6),
+    ("Phi", 0x3a6), ("Pi", 0x3a0), ("Prime", 0x2033), ("Psi", 0x3a8), ("Rho", 0x3a1), ("Scaron", 0x160), ("Sigma", 0x3a3), ("THORN", 0xde),
+    ("Tau", 0x3a4), ("Theta", 0x398), ("Uacute", 0xda), ("Ucirc", 0xdb), ("Ugrave", 0xd9), ("Upsilon", 0x3a5), ("Uuml", 0xdc), ("Xi", 0x39e),
+    ("Yacute", 0xdd), ("Yuml", 0x178), ("Zeta", 0x396), ("aacute", 0xe1), ("acirc", 0xe2), ("acute", 0xb4), ("aelig", 0xe6), ("agrave", 0xe0),
+    ("alefsym", 0x2135), ("alpha", 0x3b1), ("amp", 0x26), ("and", 0x2227), ("ang", 0x2220), ("aring", 0xe5), ("asymp", 0x2248), ("atilde", 0xe3),
+    ("auml", 0xe4), ("bdquo", 0x201e), ("beta", 0x3b2), ("brvbar", 0xa6), ("bull", 0x2022), ("cap", 0x2229), ("ccedil", 0xe7), ("cedil", 0xb8),
+    ("cent", 0xa2), ("chi", 0x3c7), ("circ", 0x2c6), ("clubs", 0x2663), ("cong", 0x2245), ("copy", 0xa9), ("crarr", 0x21b5), ("cup", 0x222a),
+    ("curren", 0xa4), ("dArr", 0x21d3), ("dagger", 0x2020), ("darr", 0x2193), ("deg", 0xb0), ("delta", 0x3b4), ("diams", 0x2666), ("divide", 0xf7),
+    ("eacute", 0xe9), ("ecirc", 0xea), ("egrave", 0xe8), ("empty", 0x2205), ("emsp", 0x2003), ("ensp", 0x2002), ("epsilon", 0x3b5), ("equiv", 0x2261),
+    ("eta", 0x3b7), ("eth", 0xf0), ("euml", 0xeb), ("euro", 0x20ac), ("exist", 0x2203), ("fnof", 0x192), ("forall", 0x2200), ("frac12", 0xbd),
+    ("frac14", 0xbc), ("frac34", 0xbe), ("frasl", 0x2044), ("gamma", 0x3b3), ("ge", 0x2265), ("gt", 0x3e), ("hArr", 0x21d4), ("harr", 0x2194),
+    ("hearts", 0x2665), ("hellip", 0x2026), ("iacute", 0xed), ("icirc", 0xee), ("iexcl", 0xa1), ("igrave", 0xec), ("image", 0x2111),
+    ("infin", 0x221e), ("int", 0x222b), ("iota", 0x3b9), ("iquest", 0xbf), ("isin", 0x2208), ("iuml", 0xef), ("kappa", 0x3ba), ("lArr", 0x21d0),
+    ("lambda", 0x3bb), ("lang", 0x2329), ("laquo", 0xab), ("larr", 0x2190), ("lceil", 0x2308), ("ldquo", 0x201c), ("le", 0x2264), ("lfloor", 0x230a),
+    ("lowast", 0x2217), ("loz", 0x25ca), ("lrm", 0x200e), ("lsaquo", 0x2039), ("lsquo", 0x2018), ("lt", 0x3c), ("macr", 0xaf), ("mdash", 0x2014),
+    ("micro", 0xb5), ("middot", 0xb7), ("minus", 0x2212), ("mu", 0x3bc), ("nabla", 0x2207), ("nbsp", 0xa0), ("ndash", 0x2013), ("ne", 0x2260),
+    ("ni", 0x220b), ("not", 0xac), ("notin", 0x2209), ("nsub", 0x2284), ("ntilde", 0xf1), ("nu", 0x3bd), ("oacute", 0xf3), ("ocirc", 0xf4),
+    ("oelig", 0x153), ("ograve", 0xf2), ("oline", 0x203e), ("omega", 0x3c9), ("omicron", 0x3bf), ("oplus", 0x2295), ("or", 0x2228), ("ordf", 0xaa),
+    ("ordm", 0xba), ("oslash", 0xf8), ("otilde", 0xf5), ("otimes", 0x2297), ("ouml", 0xf6), ("para", 0xb6), ("part", 0x2202), ("permil", 0x2030),
+    ("perp", 0x22a5), ("phi", 0x3c6), ("pi", 0x3c0), ("piv", 0x3d6), ("plusmn", 0xb1), ("pound", 0xa3), ("prime", 0x2032), ("prod", 0x220f),
+    ("prop", 0x221d), ("psi", 0x3c8), ("quot", 0x22), ("rArr", 0x21d2), ("radic", 0x221a), ("rang", 0x232a), ("raquo", 0xbb), ("rarr", 0x2192),
+    ("rceil", 0x2309), ("rdquo", 0x201d), ("real", 0x211c), ("reg", 0xae), ("rfloor", 0x230b), ("rho", 0x3c1), ("rlm", 0x200f), ("rsaquo", 0x203a),
+    ("rsquo", 0x2019), ("sbquo", 0x201a), ("scaron", 0x161), ("sdot", 0x22c5), ("sect", 0xa7), ("shy", 0xad), ("sigma", 0x3c3), ("sigmaf", 0x3c2),
+    ("sim", 0x223c), ("spades", 0x2660), ("sub", 0x2282), ("sube", 0x2286), ("sum", 0x2211), ("sup", 0x2283), ("sup1", 0xb9), ("sup2", 0xb2),
+    ("sup3", 0xb3), ("supe", 0x2287), ("szlig", 0xdf), ("tau", 0x3c4), ("there4", 0x2234), ("theta", 0x3b8), ("thetasym", 0x3d1), ("thinsp", 0x2009),
+    ("thorn", 0xfe), ("tilde", 0x2dc), ("times", 0xd7), ("trade", 0x2122), ("uArr", 0x21d1), ("uacute", 0xfa), ("uarr", 0x2191), ("ucirc", 0xfb),
+    ("ugrave", 0xf9), ("uml", 0xa8), ("upsih", 0x3d2), ("upsilon", 0x3c5), ("uuml", 0xfc), ("weierp", 0x2118), ("xi", 0x3be), ("yacute", 0xfd),
+    ("yen", 0xa5), ("yuml", 0xff), ("zeta", 0x3b6), ("zwj", 0x200d), ("zwnj", 0x200c),
+];
+
 fn extract_rtf(rtf: &str) -> String {
     let mut out = String::with_capacity(rtf.len() / 2);
     let bytes = rtf.as_bytes();
     let mut i = 0usize;
-    let mut depth = 0i32;
-    let mut skip_depth: Option<i32> = None;
+    // For every open group: is it skipped, and how many characters stand in for a \u one.
+    let mut groups = vec![(false, 1usize)];
+    // Stand-ins still to pass over, for programs that do not know \u.
+    let mut stand_ins = 0usize;
+    // First half of a character that is written as two.
+    let mut half: Option<u16> = None;
 
     while i < bytes.len() {
+        let (skip, uc) = *groups.last().expect("a group");
         match bytes[i] {
             b'{' => {
-                depth += 1;
+                stand_ins = 0;
+                groups.push((skip, uc));
                 i += 1;
             }
             b'}' => {
-                if skip_depth == Some(depth) {
-                    skip_depth = None;
+                stand_ins = 0;
+                if groups.len() > 1 {
+                    groups.pop();
                 }
-                depth = (depth - 1).max(0);
                 i += 1;
             }
             b'\\' => {
                 i += 1;
-                if i >= bytes.len() {
-                    break;
-                }
-                match bytes[i] {
-                    b'\\' | b'{' | b'}' => {
-                        if skip_depth.is_none() {
-                            out.push(bytes[i] as char);
-                        }
-                        i += 1;
+                let Some(&c) = bytes.get(i) else { break };
+                let mut put = |out: &mut String, c: char| {
+                    if stand_ins > 0 {
+                        stand_ins -= 1;
+                    } else if !skip {
+                        out.push(c);
                     }
+                };
+                match c {
                     b'*' => {
-                        if skip_depth.is_none() {
-                            skip_depth = Some(depth);
-                        }
+                        groups.last_mut().expect("a group").0 = true;
                         i += 1;
                     }
                     b'\'' => {
-                        if i + 2 < bytes.len() {
-                            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                                    if skip_depth.is_none() {
-                                        out.push(cp1252(v));
-                                    }
-                                }
-                            }
+                        if let Some(v) = rtf.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                            put(&mut out, cp1252(v));
                             i += 3;
                         } else {
                             i += 1;
                         }
                     }
-                    b'~' => {
-                        if skip_depth.is_none() {
-                            out.push(' ');
-                        }
-                        i += 1;
-                    }
                     b'\r' | b'\n' => {
-                        if skip_depth.is_none() {
-                            out.push('\n');
-                        }
+                        put(&mut out, '\n');
                         i += 1;
                     }
-                    _ => {
+                    _ if c.is_ascii_alphabetic() => {
                         let start = i;
                         while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
                             i += 1;
                         }
                         let word = &rtf[start..i];
-                        let neg = i < bytes.len() && bytes[i] == b'-';
-                        if neg {
+                        let num_start = i;
+                        if bytes.get(i) == Some(&b'-') {
                             i += 1;
                         }
-                        let num_start = i;
                         while i < bytes.len() && bytes[i].is_ascii_digit() {
                             i += 1;
                         }
-                        let num: Option<i32> = if i > num_start {
-                            rtf[num_start..i].parse::<i32>().ok().map(|v| if neg { -v } else { v })
-                        } else {
-                            None
-                        };
-                        if i < bytes.len() && bytes[i] == b' ' {
+                        let num = rtf[num_start..i].parse::<i64>().ok();
+                        if bytes.get(i) == Some(&b' ') {
                             i += 1;
                         }
-                        if matches!(
-                            word,
-                            "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "header" | "footer"
-                        ) && skip_depth.is_none()
-                        {
-                            skip_depth = Some(depth);
-                        } else if skip_depth.is_none() {
-                            match word {
-                                "par" | "line" => out.push('\n'),
-                                "tab" => out.push(' '),
-                                "emdash" => out.push('—'),
-                                "endash" => out.push('–'),
-                                "lquote" => out.push('‘'),
-                                "rquote" => out.push('’'),
-                                "ldblquote" => out.push('“'),
-                                "rdblquote" => out.push('”'),
-                                "u" => {
-                                    if let Some(code) = num {
-                                        let u = if code < 0 { (code + 65536) as u32 } else { code as u32 };
-                                        if let Some(ch) = char::from_u32(u) {
-                                            out.push(ch);
-                                        }
-                                    }
-                                    if i < bytes.len() && bytes[i] == b'?' {
-                                        i += 1;
+                        match word {
+                            "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "header" | "headerl" | "headerr" | "headerf" | "footer"
+                            | "footerl" | "footerr" | "footerf" => groups.last_mut().expect("a group").0 = true,
+                            "uc" => groups.last_mut().expect("a group").1 = num.unwrap_or(1).clamp(0, 16) as usize,
+                            // Raw bytes of a picture or the like.
+                            "bin" => {
+                                i = i.saturating_add(num.unwrap_or(0).max(0) as usize).min(bytes.len());
+                                while !rtf.is_char_boundary(i) {
+                                    i += 1;
+                                }
+                            }
+                            "par" | "line" | "sect" | "page" | "row" => put(&mut out, '\n'),
+                            "tab" | "cell" => put(&mut out, ' '),
+                            "emdash" => put(&mut out, '—'),
+                            "endash" => put(&mut out, '–'),
+                            "lquote" => put(&mut out, '‘'),
+                            "rquote" => put(&mut out, '’'),
+                            "ldblquote" => put(&mut out, '“'),
+                            "rdblquote" => put(&mut out, '”'),
+                            "bullet" => put(&mut out, '•'),
+                            "u" => {
+                                stand_ins = 0;
+                                let unit = num.unwrap_or(0) as u16;
+                                if !skip {
+                                    match (half.take(), unit) {
+                                        (_, 0xD800..=0xDBFF) => half = Some(unit),
+                                        (Some(h), 0xDC00..=0xDFFF) => out.extend(char::decode_utf16([h, unit]).flatten()),
+                                        (_, 0) => {}
+                                        _ => out.extend(char::from_u32(unit as u32)),
                                     }
                                 }
-                                _ => {}
+                                stand_ins = uc;
                             }
+                            _ => {}
                         }
+                    }
+                    _ => {
+                        // One sign: \\ \{ \} stand for themselves, \~ is a space, \_ a hyphen,
+                        // \- a place where the word may be split.
+                        let c = rtf[i..].chars().next().unwrap_or(' ');
+                        match c {
+                            '\\' | '{' | '}' => put(&mut out, c),
+                            '~' => put(&mut out, ' '),
+                            '_' => put(&mut out, '-'),
+                            _ => {}
+                        }
+                        i += c.len_utf8();
                     }
                 }
             }
-            b'\r' | b'\n' => {
-                i += 1;
-            }
-            b => {
-                if skip_depth.is_none() {
-                    out.push(b as char);
+            b'\r' | b'\n' => i += 1,
+            _ => {
+                let c = rtf[i..].chars().next().unwrap_or(' ');
+                if stand_ins > 0 {
+                    stand_ins -= 1;
+                } else if !skip {
+                    out.push(c);
                 }
-                i += 1;
+                i += c.len_utf8();
             }
         }
     }
@@ -1269,7 +1383,10 @@ fn zip_read_entry(data: &[u8], entry: &ZipEntry) -> Result<Vec<u8>, String> {
         8 => {
             let mut dec = DeflateDecoder::new(slice);
             let mut out = Vec::new();
-            dec.read_to_end(&mut out)
+            // No book has half a gigabyte of text: a broken or hostile file.
+            dec.by_ref()
+                .take(512 << 20)
+                .read_to_end(&mut out)
                 .map_err(|e| format!("ZIP deflate error in {}: {e}", entry.name))?;
             Ok(out)
         }
@@ -1302,15 +1419,16 @@ fn extract_docx(bytes: &[u8]) -> Result<String, String> {
                     out.push(' ');
                 } else if name.as_ref() == b"w:br" || name.as_ref() == b"w:cr" {
                     out.push('\n');
+                } else if name.as_ref() == b"w:noBreakHyphen" {
+                    out.push('-');
                 }
             }
-            Ok(Event::Text(e)) => {
-                if in_text {
-                    if let Ok(txt) = e.decode() {
-                        out.push_str(&decode_html_entities(&txt));
-                    }
+            Ok(Event::Text(e)) if in_text => {
+                if let Ok(txt) = e.decode() {
+                    out.push_str(&txt);
                 }
             }
+            Ok(Event::GeneralRef(e)) if in_text => out.extend(e.decode().ok().and_then(|n| entity(&n))),
             Ok(Event::End(e)) => {
                 let name = e.name();
                 if name.as_ref() == b"w:t" {
@@ -1337,46 +1455,71 @@ fn extract_odt(bytes: &[u8]) -> Result<String, String> {
     let xml_str = String::from_utf8_lossy(&xml_bytes);
     let mut reader = Reader::from_str(&xml_str);
     let mut out = String::new();
-    let mut in_para = false;
+    // Paragraphs can hold footnotes, which hold paragraphs.
+    let mut paras = 0usize;
+    // Inside a footnote, a comment or deleted text: not read aloud.
+    let mut aside = 0usize;
+    let is_para = |n: &[u8]| matches!(n, b"text:p" | b"text:h");
+    let is_aside = |n: &[u8]| matches!(n, b"text:note" | b"office:annotation" | b"text:tracked-changes");
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let n = e.name();
-                if n.as_ref() == b"text:p" || n.as_ref() == b"text:h" {
-                    in_para = true;
-                }
-            }
-            Ok(Event::Empty(e)) => {
-                let n = e.name();
-                if n.as_ref() == b"text:s" || n.as_ref() == b"text:tab" {
-                    out.push(' ');
-                } else if n.as_ref() == b"text:line-break" {
-                    out.push('\n');
-                }
-            }
-            Ok(Event::Text(e)) => {
-                if in_para {
-                    if let Ok(txt) = e.decode() {
-                        out.push_str(&decode_html_entities(&txt));
-                    }
-                }
+                aside += is_aside(n.as_ref()) as usize;
+                paras += is_para(n.as_ref()) as usize;
             }
             Ok(Event::End(e)) => {
                 let n = e.name();
-                if n.as_ref() == b"text:p" || n.as_ref() == b"text:h" {
-                    in_para = false;
-                    if !out.ends_with('\n') {
-                        out.push('\n');
+                if is_aside(n.as_ref()) {
+                    aside = aside.saturating_sub(1);
+                } else if is_para(n.as_ref()) {
+                    paras = paras.saturating_sub(1);
+                    if aside == 0 {
+                        new_line(&mut out);
                     }
                 }
             }
+            Ok(Event::Empty(e)) if aside == 0 => match e.name().as_ref() {
+                b"text:s" | b"text:tab" => out.push(' '),
+                b"text:line-break" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Text(e)) if paras > 0 && aside == 0 => {
+                if let Ok(txt) = e.decode() {
+                    out.push_str(&txt);
+                }
+            }
+            Ok(Event::GeneralRef(e)) if paras > 0 && aside == 0 => out.extend(e.decode().ok().and_then(|n| entity(&n))),
             Ok(Event::Eof) => break,
             Err(e) => return Err(format!("ODT XML error: {e}")),
             _ => {}
         }
     }
     Ok(out)
+}
+
+/// The file a link in an e-book means: links are relative and written as for the web.
+fn epub_path(base: &str, href: &str) -> String {
+    let href = decode_html_entities(href.split('#').next().unwrap_or(""));
+    let (b, mut raw, mut i) = (href.as_bytes(), Vec::with_capacity(href.len()), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        raw.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    let href = String::from_utf8_lossy(&raw).into_owned();
+    let mut parts: Vec<&str> = if href.starts_with('/') { vec![] } else { base.split('/').collect() };
+    for p in href.split('/') {
+        match p {
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(p),
+        }
+    }
+    parts.retain(|p| !p.is_empty() && *p != ".");
+    parts.join("/")
 }
 
 fn extract_epub(bytes: &[u8]) -> Result<String, String> {
@@ -1388,7 +1531,7 @@ fn extract_epub(bytes: &[u8]) -> Result<String, String> {
             let mut r = Reader::from_str(&cstr);
             loop {
                 match r.read_event() {
-                    Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"rootfile" => {
+                    Ok(Event::Empty(e)) | Ok(Event::Start(e)) if opf_path.is_none() && e.local_name().as_ref() == b"rootfile" => {
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"full-path" {
                                 opf_path = Some(String::from_utf8_lossy(&attr.value).to_string());
@@ -1413,7 +1556,7 @@ fn extract_epub(bytes: &[u8]) -> Result<String, String> {
                 let mut r = Reader::from_str(&ostr);
                 loop {
                     match r.read_event() {
-                        Ok(Event::Empty(e)) | Ok(Event::Start(e)) => match e.name().as_ref() {
+                        Ok(Event::Empty(e)) | Ok(Event::Start(e)) => match e.local_name().as_ref() {
                             b"item" => {
                                 let mut id = None;
                                 let mut href = None;
@@ -1425,8 +1568,7 @@ fn extract_epub(bytes: &[u8]) -> Result<String, String> {
                                     }
                                 }
                                 if let (Some(i), Some(h)) = (id, href) {
-                                    let full = if base_dir.is_empty() { h } else { format!("{base_dir}/{h}") };
-                                    manifest.insert(i, full);
+                                    manifest.insert(i, epub_path(base_dir, &h));
                                 }
                             }
                             b"itemref" => {
@@ -1920,6 +2062,112 @@ mod tests {
         data[..4].copy_from_slice(&0x0403_4B50u32.to_le_bytes());
         data[26..28].copy_from_slice(&500u16.to_le_bytes());
         assert!(zip_read_entry(&data, &entry).is_err());
+    }
+
+    #[test]
+    fn web_pages_and_ebooks_read_as_they_look() {
+        let html = "<html><head><title>x</title><script src='a.js'/></head><body><!-- a > b -->\n<p>It was the best\nof times,<br/>it was the worst</p>\
+            <script src=\"b.js\"/><p>Caf&eacute; &amp; &#146;bar&#146; beau&shy;tiful</p><table><tr><td>one</td><td>two</td></tr></table>\
+            <pre>a\nb</pre><style>p{}</style><script>if (a<b) x();</script>end</body>";
+        let text = normalize_prose(&extract_html(html));
+        assert_eq!(text, "It was the best of times,\nit was the worst\nCafé & ’bar’ beautiful\none  two\na\nb\nend");
+        assert_eq!(epub_path("OEBPS/text", "../Text/ch%201.xhtml#top"), "OEBPS/Text/ch 1.xhtml");
+        assert_eq!(epub_path("", "a%zz.html"), "a%zz.html");
+    }
+
+    #[test]
+    fn rtf_of_word_reads_once() {
+        let rtf = r"{\rtf1\ansi\uc1{\fonttbl{\f0 Arial;}}{\*\gen x{\b y}}don\u8217\'92t \u8212? well\_known{\header h} {\uc2 \u233\'c3\'a9t\'e9}\par a\cell b\row \u-10179?\u-8704? é\bin3 }}}!}";
+        assert_eq!(normalize_prose(&extract_rtf(rtf)), "don’t — well-known été\na b\n😀 é!");
+    }
+
+    /// A zip with stored (not packed) files.
+    fn stored_zip(files: &[(&str, &str)]) -> Vec<u8> {
+        let (mut z, mut dir) = (Vec::new(), Vec::new());
+        for (name, body) in files {
+            let at = z.len() as u32;
+            let tail = |v: &mut Vec<u8>| {
+                v.extend([0u8; 4]); // crc, not looked at
+                v.extend((body.len() as u32).to_le_bytes());
+                v.extend((body.len() as u32).to_le_bytes());
+                v.extend((name.len() as u16).to_le_bytes());
+                v.extend([0u8; 2]);
+            };
+            z.extend(0x0403_4B50u32.to_le_bytes());
+            z.extend([0u8; 10]);
+            tail(&mut z);
+            z.extend(name.as_bytes());
+            z.extend(body.as_bytes());
+            dir.extend(0x0201_4B50u32.to_le_bytes());
+            dir.extend([0u8; 12]);
+            tail(&mut dir);
+            dir.extend([0u8; 10]);
+            dir.extend(at.to_le_bytes());
+            dir.extend(name.as_bytes());
+        }
+        let at = z.len() as u32;
+        z.extend(&dir);
+        z.extend(0x0605_4B50u32.to_le_bytes());
+        z.extend([0u8; 6]);
+        z.extend((files.len() as u16).to_le_bytes());
+        z.extend((dir.len() as u32).to_le_bytes());
+        z.extend(at.to_le_bytes());
+        z.extend([0u8; 2]);
+        z
+    }
+
+    #[test]
+    fn office_documents_keep_their_signs_and_lose_their_footnotes() {
+        let odt = stored_zip(&[(
+            "content.xml",
+            "<o><text:tracked-changes><text:p>deleted</text:p></text:tracked-changes><text:p>I don&apos;t<text:note><text:p>a note</text:p></text:note> know &amp; <text:span>care</text:span>.</text:p><text:p>End</text:p></o>",
+        )]);
+        assert_eq!(normalize_prose(&extract_odt(&odt).unwrap()), "I don't know & care.\nEnd");
+        let docx = stored_zip(&[("word/document.xml", "<w:p><w:r><w:t>Tom &amp; Jerry &#8217;ere, well</w:t><w:noBreakHyphen/><w:t>known</w:t></w:r></w:p>")]);
+        assert_eq!(normalize_prose(&extract_docx(&docx).unwrap()), "Tom & Jerry ’ere, well-known");
+    }
+
+    #[test]
+    fn ebook_chapters_are_found_however_they_are_linked() {
+        let epub = stored_zip(&[
+            ("META-INF/container.xml", "<container><rootfiles><rootfile full-path=\"OEBPS/pkg/book.opf\"/></rootfiles></container>"),
+            (
+                "OEBPS/pkg/book.opf",
+                "<opf:package><opf:manifest><opf:item id=\"a\" href=\"../Text/ch%201.xhtml\"/><opf:item id=\"b\" href=\"./two&amp;more.xhtml\"/></opf:manifest><opf:spine><opf:itemref idref=\"a\"/><opf:itemref idref=\"b\"/></opf:spine></opf:package>",
+            ),
+            ("OEBPS/Text/ch 1.xhtml", "<p>One</p>"),
+            ("OEBPS/pkg/two&more.xhtml", "<p>Two</p>"),
+        ]);
+        assert_eq!(normalize_prose(&extract_epub(&epub).unwrap()), "One\nTwo\n");
+    }
+
+    #[test]
+    fn lines_cut_at_a_fixed_width_are_joined_and_verse_is_not() {
+        let words = "It was a bright cold day in April and the clocks were striking thirteen while the wind blew dust along the empty road to town ";
+        let mut wrapped = String::from("CHAPTER ONE\n\n");
+        let (mut line, mut paras) = (0, Vec::new());
+        for p in 0..4 {
+            let text = words.repeat(3 + p);
+            for w in text.split_whitespace() {
+                if line > 0 && line + 1 + w.len() > 70 {
+                    wrapped.push('\n');
+                    line = 0;
+                } else if line > 0 {
+                    wrapped.push(' ');
+                    line += 1;
+                }
+                wrapped.push_str(w);
+                line += w.len();
+            }
+            wrapped.push_str("\n\n");
+            line = 0;
+            paras.push(text.trim().to_string());
+        }
+        assert_eq!(normalize_prose(&unwrap_lines(&wrapped.replace('\n', "\r\n"))), format!("CHAPTER ONE\n{}\n", paras.join("\n")));
+        let verse = "Whose woods these are, he seemed to know,\nhis house is there\nand he will never see me stopping in this place\nto watch\nthe woods fill up with snow and wind\nand ice\n".repeat(5);
+        assert_eq!(unwrap_lines(&verse), verse);
+        let normal = "One long paragraph that goes on and on until it is far wider than any screen could be, because nobody cuts lines any more these days.\n\nAnother one.\n".repeat(4);
+        assert_eq!(unwrap_lines(&normal), normal);
     }
 
     #[test]

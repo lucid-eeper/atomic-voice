@@ -24,6 +24,8 @@ pub mod flexasio;
 pub mod file;
 pub mod front_app;
 mod hands;
+#[cfg(test)]
+mod hostile;
 pub mod fx;
 mod shift;
 #[cfg(test)]

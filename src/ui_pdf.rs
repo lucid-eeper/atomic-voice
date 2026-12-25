@@ -409,6 +409,7 @@ impl VoiceApp {
                                 // Fall back to the built-in text reader.
                                 match reader::load_file(&src) {
                                     Ok((t, text)) => {
+                                        super::play::keep_older_takes(&src, &text);
                                         self.load_reader_text(t, text, src.display().to_string());
                                         self.s.ws_audiobook = true;
                                         self.page = AppPage::Audiobook;

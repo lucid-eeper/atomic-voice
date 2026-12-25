@@ -278,7 +278,7 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
             if is_float {
                 for s in reader.samples::<f32>().take(n * ch) {
                     match s {
-                        Ok(v) => acc += v,
+                        Ok(v) => acc += crate::record::real(v),
                         Err(_) => {
                             ok = false;
                             break;

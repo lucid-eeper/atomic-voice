@@ -688,12 +688,18 @@ pub fn analyse_file(path: &Path) -> Result<Loudness> {
     Ok(m.finish())
 }
 
+/// A damaged float file can hold samples that are no numbers; one of them would silence
+/// everything after it.
+pub(crate) fn real(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
 fn read_mono(path: &Path) -> Result<(Vec<f32>, hound::WavSpec)> {
     let mut r = hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
     let spec = r.spec();
     let ch = spec.channels as usize;
     let all: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.map(real)).collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>().map(|s| s.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
@@ -721,7 +727,7 @@ pub(crate) fn read_blocks(path: &Path, sink: &mut dyn FnMut(&[f32]) -> Result<()
         };
     }
     match spec.sample_format {
-        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), |v: f32| v),
+        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), real),
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
             blocks!(r.samples::<i32>(), |v: i32| v as f32 * scale)
