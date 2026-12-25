@@ -704,6 +704,9 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
     let mut buf = Vec::new();
     match fmt {
         ExportFormat::Wav => {
+            if !crate::record::fits_wav(total, ch as u64, 3) {
+                bail!("this is longer than a WAV file can be. Save it in two parts, or as FLAC");
+            }
             let spec = hound::WavSpec { channels: ch as u16, sample_rate: src.rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
             let mut w = hound::WavWriter::create(&tmp, spec)?;
             let mut pos = 0u64;

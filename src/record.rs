@@ -30,6 +30,9 @@ pub enum RecFormat {
 }
 
 impl RecFormat {
+    fn bytes(self) -> u64 {
+        self.spec().bits_per_sample as u64 / 8
+    }
     pub fn label(self) -> &'static str {
         match self {
             RecFormat::Int24 => "24-bit WAV",
@@ -207,6 +210,8 @@ pub struct RecControl {
     /// Set when the file could not be written (disk full, drive unplugged): nothing more is
     /// being saved, even though the take has not been stopped yet.
     pub failed: Arc<AtomicBool>,
+    /// Bytes for each sample of the current take.
+    sample_bytes: Arc<AtomicU64>,
 }
 
 impl Recorder {
@@ -232,7 +237,7 @@ impl Recorder {
             })?
         };
         Ok((
-            Recorder { ctl: RecControl { cmd, take_samples, recording, failed }, stop, thread: Some(thread) },
+            Recorder { ctl: RecControl { cmd, take_samples, recording, failed, sample_bytes: Arc::new(AtomicU64::new(3)) }, stop, thread: Some(thread) },
             Tap { tx: raw_tx, dropped: dropped.clone(), lost: 0 },
             Tap { tx: proc_tx, dropped, lost: 0 },
         ))
@@ -257,11 +262,16 @@ impl RecControl {
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
+    /// The take is almost as long as a file can be: time to end it and go on in a new one.
+    pub fn is_full(&self) -> bool {
+        take_is_full(self.take_samples.load(Ordering::Relaxed), self.sample_bytes.load(Ordering::Relaxed))
+    }
     pub fn seconds(&self) -> f32 {
         self.take_samples.load(Ordering::Relaxed) as f32 / SAMPLE_RATE as f32
     }
     /// Start a take; returns its name ("Take 03").
     pub fn start(&self, spec: TakeSpec) -> Result<String> {
+        self.sample_bytes.store(spec.format.bytes(), Ordering::Relaxed);
         let (tx, rx) = bounded(1);
         self.cmd.send(Cmd::Start(spec, tx)).map_err(|_| anyhow!("recorder stopped"))?;
         rx.recv_timeout(Duration::from_secs(5)).context("recorder not responding")?
@@ -289,6 +299,21 @@ impl Drop for Recorder {
 
 type Wav = hound::WavWriter<BufWriter<fs::File>>;
 
+/// A WAV file counts its bytes in 32 bits. Beyond that the count starts at zero again, and the
+/// file seems to be a few minutes long. Nothing is written past this many bytes of sound.
+const WAV_MAX: u64 = 4_200_000_000;
+/// At this size the take is ended and the next one begins: 8 hours of 24 bit, 6 of 32 bit.
+const TAKE_MAX: u64 = 4_050_000_000;
+
+/// Whether this much sound fits in one WAV file.
+pub fn fits_wav(frames: u64, channels: u64, bytes: u64) -> bool {
+    frames.saturating_mul(channels * bytes) <= WAV_MAX
+}
+
+fn take_is_full(samples: u64, bytes: u64) -> bool {
+    samples * bytes >= TAKE_MAX
+}
+
 struct Take {
     name: String,
     format: RecFormat,
@@ -302,6 +327,9 @@ struct Take {
 }
 
 fn write(w: &mut Wav, f: RecFormat, x: f32) -> Result<()> {
+    if !fits_wav(w.duration() as u64 + 1, 1, f.bytes()) {
+        return Err(anyhow!("the file is as long as a WAV file can be"));
+    }
     match f {
         RecFormat::Int24 => {
             let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
@@ -820,6 +848,19 @@ pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_take_ends_before_its_file_is_full() {
+        let hours = |bytes: u64| (1..20).find(|h| super::take_is_full(h * 3600 * 48_000, bytes)).unwrap();
+        assert_eq!((hours(3), hours(4)), (8, 6));
+        for bytes in [3, 4] {
+            // Ten minutes to notice it, also with the window in the tray.
+            let end = super::TAKE_MAX / bytes + 600 * 48_000;
+            assert!(super::fits_wav(end, 1, bytes));
+            assert!(end * bytes + 1_000 < u32::MAX as u64);
+        }
+        assert!(!super::fits_wav(5 * 3600 * 48_000, 2, 3), "five hours of stereo");
+    }
+
     use super::*;
 
     fn sine(freq: f32, db: f32, secs: f32) -> Vec<f32> {

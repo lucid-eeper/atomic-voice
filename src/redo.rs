@@ -117,6 +117,9 @@ fn write(src: &Source, tl: &Timeline, s: &Settings, tmp: &Path, progress: &dyn F
     let total = tl.len();
     let ch = src.channels.max(1) as usize;
     let want = (total as u128 * SAMPLE_RATE as u128 / src.rate.max(1) as u128) as u64;
+    if !crate::record::fits_wav(want, 1, 3) {
+        bail!("this is longer than a WAV file can be. Do it in two parts");
+    }
     let mut chain = Chain::new(s)?;
     let mut skip = chain.delay();
     let spec = hound::WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };

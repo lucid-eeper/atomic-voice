@@ -2467,6 +2467,11 @@ impl VoiceApp {
             crate::applog::event("error", "Recording stopped: the file could not be written");
             self.toggle_recording();
         }
+        if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording() && rec.is_full()) {
+            crate::applog::event("record", "The take reached the size limit of a WAV file; going on in a new one");
+            self.toggle_recording();
+            self.toggle_recording();
+        }
         self.poll_engine();
         if !ui_active {
             // Keep integrated loudness counting while the window is hidden, and keep this
