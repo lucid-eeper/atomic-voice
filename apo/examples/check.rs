@@ -1,7 +1,10 @@
 //! Loads the built plugin the way Windows' audio engine does and checks it, with a second
 //! process as the app. Opens no audio device and changes nothing on the PC.
 //!
-//!     cargo run --release --example check -- target/release/atomic_voice_apo.dll
+//!     cargo build --release --features local-names --target-dir target/check --lib --example check
+//!     target/check/release/examples/check target/check/release/atomic_voice_apo.dll
+//!
+//! `local-names` lets it run without administrator rights. The DLL that ships is built without.
 
 #[cfg(not(windows))]
 fn main() {
@@ -230,6 +233,10 @@ mod win {
         p.run(100);
         assert!(p.out == tone(0, 100 * N));
         ok("no app: the mic passes bit for bit");
+        if let Err(e) = Shared::open() {
+            println!("The plugin could not make its shared memory ({e}). Build with --features local-names, or run as administrator.");
+            std::process::exit(1);
+        }
 
         let app = App::start("on");
         p.run(300);

@@ -19,7 +19,8 @@ const EVENT_ACCESS: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;0x100000;
 fn names() -> (HSTRING, HSTRING) {
     // The version is in the name: an app from before an update never meets a newer layout.
     let v = crate::block::VERSION;
-    (HSTRING::from(format!(r"Global\AtomicVoiceMic.v{v}")), HSTRING::from(format!(r"Global\AtomicVoiceMicWake.v{v}")))
+    let place = if cfg!(feature = "local-names") { "Local" } else { "Global" };
+    (HSTRING::from(format!(r"{place}\AtomicVoiceMic.v{v}")), HSTRING::from(format!(r"{place}\AtomicVoiceMicWake.v{v}")))
 }
 
 pub struct Shared {

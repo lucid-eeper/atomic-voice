@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 description = "Atomic Voice microphone plugin for the Windows audio engine"
 publish = false
 
+[features]
+# For the check program only: names that a program without administrator rights may create.
+# Never build the shipped DLL with it: Windows' audio service could not reach the app.
+local-names = []
+
 [lib]
 name = "atomic_voice_apo"
 crate-type = ["cdylib", "rlib"]
