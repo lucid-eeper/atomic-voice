@@ -139,9 +139,11 @@
         <div class="wrap story-grid">
           <nav class="story-index" aria-label="Features">
             <a href="#step-noise" data-go="0">Noise removal</a>
-            <a href="#step-chain" data-go="1">Chain</a>
-            <a href="#step-book" data-go="2">Audiobook</a>
-            <a href="#step-booth" data-go="3">Booth</a>
+            <a href="#step-check" data-go="1">Voice check</a>
+            <a href="#step-chain" data-go="2">Chain</a>
+            <a href="#step-book" data-go="3">Audiobook</a>
+            <a href="#step-booth" data-go="4">Booth</a>
+            <a href="#step-calls" data-go="5">Calls</a>
           </nav>
 
           <article class="step" id="step-noise" aria-labelledby="f-noise">
@@ -165,6 +167,25 @@
             <figure class="shot">
               <img src="/shots/voice-denoise.jpg" width="1600" height="1000" loading="lazy"
                    alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and its panel below with the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-check" aria-labelledby="f-check">
+            <div class="copy">
+              <h2 id="f-check">Voice check sets the app up for your voice</h2>
+              <p>
+                Stay quiet for three seconds, then read two short lines. Atomic Voice measures your voice, your mic and your room,
+                and suggests a setting for each block in your chain, with the reason next to it.
+              </p>
+              <ul class="list">
+                <li><strong>Before and after:</strong> hear your own recording both ways</li>
+                <li><strong>Nothing changes</strong> until you click Use these settings</li>
+                <li><strong>Measured on your recording:</strong> it runs through your real chain, and each setting moves until the result is right</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/voice-check.jpg" width="1600" height="1000" loading="lazy"
+                   alt="The voice check result over the Chain tab: input gain, low cut, gate, EQ, de-esser, compressor and make-up gain, each with its old and new value and a short reason, and Before, After and Use these settings buttons" />
             </figure>
           </article>
 
@@ -193,17 +214,17 @@
               <h2 id="f-book">An audiobook studio that follows your voice</h2>
               <p>
                 Open your script and start reading. The page follows along word by word, every sentence gets its own take,
-                and a retake is one key away.
+                and a retake is one key away. When a chapter is done, save it as an MP3 that ACX accepts.
               </p>
               <ul class="list">
-                <li><strong>Raw and processed takes</strong> as 24-bit or 32-bit float WAV, lined up sample for sample in your editor</li>
-                <li><strong>LUFS and ACX checks</strong> with one-click ACX mastering</li>
-                <li><strong>Chapters</strong> found for you in text and PDF scripts</li>
+                <li><strong>ACX-ready MP3:</strong> 192 kbit/s, 44.1 kHz, levels and room tone set, then measured again</li>
+                <li><strong>Script check</strong> listens to a take and lists words left out, added or read differently. It runs on your PC</li>
+                <li><strong>Raw and processed takes</strong> as 24-bit or 32-bit float WAV, with chapters found in text and PDF scripts</li>
               </ul>
             </div>
             <figure class="shot">
               <img src="/shots/audiobook.jpg" width="1600" height="1000" loading="lazy"
-                   alt="The Audiobook tab: a chapter list, the script set in a book typeface, and a panel with the take waveform, Follow my voice, ACX loudness checks and takes" />
+                   alt="The Audiobook tab: a chapter list, the script set in a book typeface, and a panel showing a take that meets all three ACX limits, with Make ACX master, Save ACX MP3 and Check script buttons and the takes of the current sentence" />
             </figure>
           </article>
 
@@ -222,6 +243,24 @@
             <figure class="shot">
               <img src="/shots/booth.jpg" width="1600" height="1000" loading="lazy"
                    alt="The Booth tab: a large timer, the waveform of your voice, a level meter, and loudness readings with recording options on the right" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-calls" aria-labelledby="f-calls">
+            <div class="copy">
+              <h2 id="f-calls">Mute and hold to talk from any app</h2>
+              <p>
+                Set one shortcut and it works even when Atomic Voice is hidden: a key, a combination, or a side mouse button.
+                Turn on hold to talk and your mic opens only while you hold it.
+              </p>
+              <ul class="list">
+                <li><strong>A red MIC MUTED sign</strong> stays on top of your game or call, and clicks go through it</li>
+                <li><strong>Talking while muted?</strong> The sign turns white and says so. Nothing you say is kept</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/hold-to-talk.jpg" width="1600" height="1000" loading="lazy"
+                   alt="Settings, Mute and indicator: a mute shortcut of Ctrl+Shift+F9 with Hold to talk switched on, options for the muted indicator, and the bottom bar showing the mic as muted" />
             </figure>
           </article>
         </div>
