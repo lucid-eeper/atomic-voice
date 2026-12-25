@@ -45,6 +45,12 @@ impl VoiceApp {
         now != *l || self.s.preset != format!("custom:{}", l.name)
     }
 
+    /// Another preset was chosen by hand while the app was in use. That is the sound to keep;
+    /// a moved slider only belongs to that app.
+    fn preset_chosen(&self) -> bool {
+        self.apps.loaded.as_ref().is_some_and(|l| self.s.preset != format!("custom:{}", l.name))
+    }
+
     /// Each frame, also while the window is hidden.
     pub(super) fn tick_apps(&mut self) {
         if let Some(new) = self.apps.front.changed() {
@@ -56,7 +62,7 @@ impl VoiceApp {
         }
         let changed = self.sound_changed();
         if let (true, Some(exe), Some(l)) = (changed, &self.apps.now, &self.apps.loaded) {
-            if self.s.preset == format!("custom:{}", l.name) {
+            if !self.preset_chosen() {
                 self.apps.changed.insert((exe.clone(), l.name.clone()), self.s.sound_as_preset(&l.name));
             } else {
                 // Another preset was chosen by hand: that is the one to come back to.
@@ -79,7 +85,7 @@ impl VoiceApp {
                 self.apps.loaded = Some(self.s.sound_as_preset(&a.preset));
             }
             None => {
-                if let Some(b) = self.apps.before.take().filter(|_| !changed) {
+                if let Some(b) = self.apps.before.take() {
                     self.s = Self::with_sound(self.s.clone(), b);
                 }
             }
@@ -95,14 +101,14 @@ impl VoiceApp {
     /// What to save: the person's own sound, not that of the app in use.
     pub(super) fn settings_to_save(&self) -> Settings {
         match &self.apps.before {
-            Some(b) if !self.sound_changed() => Self::with_sound(self.s.clone(), b.clone()),
+            Some(b) if !self.preset_chosen() => Self::with_sound(self.s.clone(), b.clone()),
             _ => self.s.clone(),
         }
     }
 
     pub(super) fn apps_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, rw: f32) {
         let mut add = false;
-        settings_row(ui, pal, rw, "Presets for apps", "Pick a preset for an app, such as one for calls and one for streaming. It comes on when you go to that app. When you close the app, your own sound comes back.", |ui| {
+        settings_row(ui, pal, rw, "Presets for apps", "Pick a preset for an app, such as one for calls and one for streaming. It comes on when you go to that app. When you quit the app, your own sound comes back. Some apps, such as Discord, go on running next to the clock when you close their window.", |ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(btn_w(ui, "ADD AN APP", 13.0, false), 32.0), egui::Sense::hover());
             add = btn(ui, pal, "app_add", r, None, "ADD AN APP", 13.0, Look::Outline, !self.s.custom_presets.is_empty()).clicked();
         });

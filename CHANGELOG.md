@@ -8,7 +8,7 @@
 - AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
 - AUDIOBOOK: SAVE THE BOOK makes every chapter into its own MP3 for ACX, from the take you kept for each sentence. Takes are joined in the pauses, the files get names ACX accepts, and a sample of up to five minutes comes with them. It shows how long each chapter is, how much is left at your own pace, and which sentences are missing, and takes you there. CHECK listens to a finished chapter and lists every word that is not as written.
 - EDIT has USE CHAIN: it runs a finished recording through your effects as they are set now and saves the result as a new file. For a take made with the wrong settings, or a file from somewhere else.
-- Presets for apps, in Settings > Audio: pick a preset for calls, one for streaming, and so on. It comes on when you go to that app, and your own sound comes back when you close it. Never in the middle of a take.
+- Presets for apps, in Settings > Audio: pick a preset for calls, one for streaming, and so on. It comes on when you go to that app, and your own sound comes back when you quit it. Never in the middle of a take.
 - The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
 - Hold to talk, in Settings > Mute: your mic stays muted and opens only while you hold your mute shortcut. It closes a moment after you let go, so your last word is not cut off. The muted marker does not flash then, unless you talk while muted.
 - A take keeps its exact length when the disk is slow for a moment: what could not be saved becomes silence, so your voice stays in time with video.

@@ -373,6 +373,17 @@ fn an_app_brings_its_preset_and_takes_it_away() {
     go(&mut r, Some("stream.exe"));
     assert_eq!(go(&mut r, Some("call.exe")), ("custom:NOISY".into(), 3.25));
     assert_eq!(go(&mut r, None).1, 7.5);
+    // A slider moved during the call does not take the own sound away, also when quitting then.
+    go(&mut r, Some("call.exe"));
+    r.app.s.comp_ratio = 4.75;
+    assert_eq!(r.app.settings_to_save().comp_ratio, 7.5);
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    // Another preset chosen by hand stays.
+    go(&mut r, Some("call.exe"));
+    r.app.s.load_custom_preset("BROADCAST");
+    assert_eq!(r.app.settings_to_save().preset, "custom:BROADCAST");
+    assert_eq!(go(&mut r, None).0, "custom:BROADCAST");
+    r.app.s.load_custom_preset("NATURAL");
     // Not while a tool is open.
     r.app.open_voice_check();
     r.app.apps.pretend(Some("call.exe"));
