@@ -1028,7 +1028,6 @@ const PT_DECIM: usize = 4;
 const PT_RING: usize = 1024;
 const PT_WIN: usize = 384;
 const PT_HOP: usize = 64;
-const PT_SHIFT_LEN: usize = 4096;
 
 /// Notes allowed by each scale, as semitones above the key.
 const MAJOR: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -1120,10 +1119,7 @@ pub struct PitchCorrector {
     cents: f32,
     hold: u32,
     // Shifter
-    buf: Vec<f32>,
-    w_pos: usize,
-    phase: f32,
-    win: f32,
+    shifter: crate::shift::PitchShifter,
     /// Detected pitch in Hz (0 = none) and the correction in cents, for the UI.
     pub live_hz: f32,
     pub live_cents: f32,
@@ -1151,10 +1147,7 @@ impl PitchCorrector {
             target_cents: 0.0,
             cents: 0.0,
             hold: 0,
-            buf: vec![0.0; PT_SHIFT_LEN],
-            w_pos: 0,
-            phase: 0.0,
-            win: (sr * 0.030).min(PT_SHIFT_LEN as f32 * 0.45),
+            shifter: crate::shift::PitchShifter::new(),
             live_hz: 0.0,
             live_cents: 0.0,
         };
@@ -1215,27 +1208,7 @@ impl PitchCorrector {
         self.cents = self.target_cents + self.speed_c * (self.cents - self.target_cents);
         self.live_cents = self.cents;
 
-        // Two read taps half a window apart, sliding at (1 - ratio) samples per sample.
-        self.buf[self.w_pos] = x;
-        let ratio = (self.cents / 1200.0).exp2();
-        self.phase += (1.0 - ratio) / self.win;
-        self.phase -= self.phase.floor();
-        let n = PT_SHIFT_LEN as f32;
-        let mut y = 0.0;
-        for k in 0..2 {
-            let ph = (self.phase + 0.5 * k as f32).fract();
-            let delay = 8.0 + ph * self.win;
-            let rp = self.w_pos as f32 - delay;
-            let rp = if rp < 0.0 { rp + n } else { rp };
-            let i0 = rp as usize % PT_SHIFT_LEN;
-            let i1 = (i0 + 1) % PT_SHIFT_LEN;
-            let fr = rp - rp.floor();
-            let s = self.buf[i0] + (self.buf[i1] - self.buf[i0]) * fr;
-            let wgt = (std::f32::consts::PI * ph).sin();
-            y += s * wgt * wgt;
-        }
-        self.w_pos = (self.w_pos + 1) % PT_SHIFT_LEN;
-        y
+        self.shifter.process(x, (self.cents / 1200.0).exp2() as f64)
     }
 }
 

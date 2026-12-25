@@ -3,8 +3,7 @@
 //! the Reader view), and the add-ons rows on the Settings page.
 
 use super::*;
-use crate::addons::{self, Addon};
-use crate::models::PackState;
+use crate::addons;
 use crate::ocr::{self, OcrEvent, OcrJob, OcrWord};
 use crate::pdf::{self, PdfLayout};
 use crate::readskip::{self, Block, BookRules, Kind};
@@ -67,7 +66,7 @@ fn is_pdf_path(p: &str) -> bool {
 impl VoiceApp {
     /// Open a PDF through PDFium when it is installed. Returns false to use the text scraper.
     pub(super) fn try_open_pdf(&mut self, path: &std::path::Path, as_script: bool) -> bool {
-        if !pdf::available() || !path.is_file() {
+        if !is_pdf_path(&path.to_string_lossy()) || !pdf::available() || !path.is_file() {
             return false;
         }
         let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
@@ -201,51 +200,61 @@ impl VoiceApp {
         }
     }
 
-    /// Row above the book: which kinds of text are read aloud, and OCR progress.
-    pub(super) fn read_skip_bar_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    /// Row above a PDF book: text or pages, which kinds of text are read aloud, and OCR progress.
+    pub(super) fn pdf_bar_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         if self.pdfv.layout.is_none() {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(200.0, 32.0), egui::Sense::hover());
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Opening the PDF", shell::mono(13.0), pal.dim());
             return;
+        }
+        let items = [(false, "TEXT"), (true, "PDF PAGES")];
+        let w: f32 = items.iter().map(|(_, l)| (measure_mono_text_w(ui, l, 12.5) + 18.0).round() - 2.0).sum::<f32>() + 2.0;
+        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::hover());
+        if let (Some(v), _) = shell::segments(ui, pal, "pdf_view", r.min, w + 4.0, 32.0, self.s.reader_page_view, &items, true) {
+            self.s.reader_page_view = v;
+            self.scroll_to_active_word = true;
         }
         let counts = readskip::kind_counts(&self.pdfv.blocks);
         let kinds: Vec<(Kind, usize)> = Kind::ALL.iter().filter(|k| **k != Kind::Body).filter_map(|k| counts.get(k).map(|n| (*k, *n))).collect();
-        let ocr_line = if let Some(n) = &self.pdfv.ocr_note {
-            Some((n.clone(), true))
-        } else if self.pdfv.ocr_job.is_some() {
-            Some((format!("READING SCANNED PAGES {} / {}", self.pdfv.ocr_words.len(), self.pdfv.ocr_total), false))
-        } else if self.pdfv.ocr_ready {
-            Some(("SCANNED PAGES READ · ADDED WHEN RECORDING STOPS".to_string(), false))
-        } else {
-            None
-        };
-        if kinds.is_empty() && ocr_line.is_none() {
-            return;
-        }
         let mut act = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-            if !kinds.is_empty() {
-                let mut found: Vec<String> = Vec::new();
-                ui.label(RichText::new("READ ALOUD").monospace().size(10.0).color(pal.muted)).on_hover_text(
-                    "Parts of the book that are usually not read aloud. Lit = read aloud, dark = skipped.\nRight-click any part of the page to change just that one.",
-                );
-                for (k, n) in kinds {
-                    let mut on = self.pdfv.rules.kind_read(k);
-                    let label = k.label();
-                    let w = measure_mono_text_w(ui, label, 10.0) + 30.0;
-                    if ink_toggle_w(ui, pal, label, &mut on, w, 22.0) {
-                        act = Some(SkipAct::Kind(k, on));
-                    }
-                    found.push(format!("{label}: {n}"));
+        let text = |ui: &mut egui::Ui, t: &str, col: Color32| {
+            let g = ui.painter().layout_no_wrap(t.to_string(), shell::mono(12.0), col);
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 4.0, 32.0), egui::Sense::hover());
+            ui.painter().galley(Pos2::new(r.left() + 4.0, r.center().y - g.size().y * 0.5), g, col);
+            resp
+        };
+        if !kinds.is_empty() {
+            text(ui, "Read aloud:", pal.dim()).on_hover_text("Parts of the book that are usually skipped. Right-click any part of the page to change just that one.");
+            for (k, n) in kinds {
+                let on = self.pdfv.rules.kind_read(k);
+                let label = k.label().to_lowercase();
+                let w = measure_mono_text_w(ui, &label, 12.0) + 36.0;
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::click());
+                let r = snap_rect(r);
+                let p = ui.painter();
+                let hot = resp.hovered() || resp.has_focus();
+                p.rect_filled(r, 0.0, if hot { pal.raise2() } else { pal.bg });
+                p.rect_stroke(r, 0.0, Stroke::new(2.0, if hot { pal.dim() } else { pal.border }), egui::StrokeKind::Inside);
+                let b = snap_rect(Rect::from_center_size(Pos2::new(r.left() + 15.0, r.center().y), egui::Vec2::splat(8.0)));
+                if on {
+                    p.rect_filled(b, 0.0, pal.accent);
+                } else {
+                    p.rect_stroke(b, 0.0, Stroke::new(1.5, pal.dim()), egui::StrokeKind::Inside);
                 }
-                ui.label(RichText::new("?").monospace().size(10.0).color(pal.muted)).on_hover_text(format!("Found in this book · {}", found.join(" · ")));
-            }
-            if let Some((msg, warn)) = ocr_line {
-                if self.pdfv.ocr_job.is_some() {
-                    ui.spinner();
+                p.text(Pos2::new(r.left() + 26.0, r.center().y), egui::Align2::LEFT_CENTER, &label, shell::mono(12.0), if on { pal.ink } else { pal.dim() });
+                let state = if on { "Read aloud. Click to skip" } else { "Skipped. Click to read" };
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{state}. Found {n} times in this book.")).clicked() {
+                    act = Some(SkipAct::Kind(k, !on));
                 }
-                ui.label(RichText::new(msg).monospace().size(10.0).color(if warn { pal.amber } else { pal.muted }));
             }
-        });
+        }
+        if let Some(n) = self.pdfv.ocr_note.clone() {
+            text(ui, &n, pal.amber);
+        } else if self.pdfv.ocr_job.is_some() {
+            text(ui, &format!("Reading scanned pages, {} of {}", self.pdfv.ocr_words.len(), self.pdfv.ocr_total), pal.dim());
+        } else if self.pdfv.ocr_ready {
+            text(ui, "Scanned pages are read. They are added when you stop recording.", pal.dim());
+        }
         if let Some(a) = act {
             self.apply_skip_act(a);
         }
@@ -288,7 +297,13 @@ impl VoiceApp {
         }
         if let Some(job) = &self.pdfv.ocr_job {
             let mut finished = false;
-            while let Ok(ev) = job.rx.try_recv() {
+            loop {
+                let ev = match job.rx.try_recv() {
+                    Ok(ev) => ev,
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    // The job ended without saying so: keep the pages it did read.
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => OcrEvent::Done,
+                };
                 match ev {
                     OcrEvent::Page(p, w) => self.pdfv.ocr_words.push((p, w)),
                     OcrEvent::Failed(e) => {
@@ -472,29 +487,12 @@ impl VoiceApp {
         }
     }
 
-    /// READER | PAGE switch, shown when the book is a PDF with pages.
-    pub(super) fn pdf_view_switch_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if self.pdfv.layout.is_none() {
-            if self.pdfv.open_rx.is_some() {
-                ui.spinner();
-            }
-            return;
-        }
-        ui.add_space(4.0);
-        let mut page = self.s.reader_page_view;
-        ink_segmented_h(ui, pal, &mut page, &[(false, "READER"), (true, "PAGE")], true, 22.0);
-        if page != self.s.reader_page_view {
-            self.s.reader_page_view = page;
-            self.scroll_to_active_word = true;
-        }
-    }
-
     /// The rendered pages with Follow highlights; click a word to jump there.
     pub(super) fn pdf_page_view_ui(&mut self, ui: &mut egui::Ui, pal: Palette, avail_w: f32, sheet_h: f32) {
         let Some(layout) = self.pdfv.layout.clone() else { return };
         let zoom = self.s.pdf_zoom.clamp(0.5, 4.0);
         let ppp = ui.ctx().pixels_per_point();
-        let frame = egui::Frame::new().fill(pal.recessed).stroke(Stroke::new(1.5, pal.border)).inner_margin(Margin::same(8));
+        let frame = egui::Frame::new().inner_margin(Margin { left: 12, right: 4, top: 12, bottom: 0 });
         let active_tok = self.reader_follower.cursor;
         let active_sid = self.reader_doc.tokens.get(active_tok).map(|t| t.sentence_id);
         let active_word = self.pdfv.tok_word.get(active_tok).copied().filter(|&w| w != u32::MAX);
@@ -503,7 +501,7 @@ impl VoiceApp {
         let mut skip_act: Option<SkipAct> = None;
         let mut hover_block: Option<(usize, bool)> = None;
         frame.show(ui, |ui| {
-            ui.set_width(avail_w - 20.0);
+            ui.set_width(avail_w - 16.0);
             let view_w = (avail_w - 40.0).max(200.0);
             let page_w = (view_w * zoom).round();
             // Page tops in content coordinates.
@@ -516,7 +514,7 @@ impl VoiceApp {
             let total_h = y.max(10.0);
             egui::ScrollArea::both()
                 .id_salt("pdf_pages")
-                .max_height((sheet_h - 20.0).max(160.0))
+                .max_height((sheet_h - 12.0).max(120.0))
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, viewport| {
                     let content_w = page_w.max(ui.available_width());
@@ -639,90 +637,6 @@ impl VoiceApp {
         }
     }
 
-    /// Settings: optional add-ons (download / remove, licence).
-    pub(super) fn addons_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if addons::ALL.iter().any(|a| self.addons.busy(a.id)) {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        ui.label(
-            RichText::new("Optional parts downloaded from their makers' official releases and checked before use. Kept outside the app.")
-                .monospace()
-                .size(10.5)
-                .color(pal.muted),
-        );
-        ui.add_space(6.0);
-        let full_w = ui.available_width().min(1300.0);
-        let mut act: Option<(&'static Addon, &'static str)> = None;
-        for &a in addons::ALL {
-            let row_h = 40.0;
-            let (r, _) = ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
-            let r = snap_rect(r);
-            let p = ui.painter();
-            p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, pal.border));
-            let cy = r.center().y;
-            p.text(Pos2::new(r.left(), cy), egui::Align2::LEFT_CENTER, a.purpose, egui::FontId::monospace(11.0), pal.ink);
-            let name_r = Rect::from_min_max(Pos2::new(r.left() + 130.0, r.top()), Pos2::new(r.left() + 460.0, r.bottom()));
-            paint_fitted_text(p, name_r, egui::Align2::LEFT_CENTER, a.name, 11.0, 8.0, pal.ink);
-            p.text(Pos2::new(r.left() + 470.0, cy), egui::Align2::LEFT_CENTER, format!("{} MB", a.disk_mb), egui::FontId::monospace(11.0), pal.muted);
-            let lic_r = Rect::from_min_size(Pos2::new(r.left() + 560.0, r.top() + 8.0), egui::vec2(220.0, row_h - 16.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(lic_r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                ui.hyperlink_to(RichText::new(a.licence).monospace().size(11.0).color(pal.muted), a.licence_url);
-            });
-            let act_r = Rect::from_min_max(Pos2::new((r.right() - 330.0).max(r.left() + 790.0), r.top() + 6.0), Pos2::new(r.right(), r.bottom() - 6.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(act_r).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                match self.addons.state(a.id) {
-                    PackState::Downloading(got) => {
-                        if ink_button_w(ui, pal, "CANCEL", false, true, 90.0, 28.0) {
-                            act = Some((a, "cancel"));
-                        }
-                        let frac = (got as f32 / a.bytes() as f32).clamp(0.0, 1.0);
-                        let (br, _) = ui.allocate_exact_size(egui::vec2(160.0, 28.0), egui::Sense::hover());
-                        let bp = ui.painter();
-                        bp.rect_filled(br, 0.0, pal.recessed);
-                        bp.rect_filled(Rect::from_min_size(br.min, egui::vec2(br.width() * frac, br.height())), 0.0, pal.amber);
-                        bp.rect_stroke(br, 0.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                        paint_fitted_text(bp, br, egui::Align2::CENTER_CENTER, &format!("{:.0}%", frac * 100.0), 10.0, 8.0, pal.ink);
-                    }
-                    PackState::Verifying => {
-                        let _ = ink_button_w(ui, pal, "CHECKING...", false, false, 160.0, 28.0);
-                    }
-                    PackState::Unpacking => {
-                        let _ = ink_button_w(ui, pal, "UNPACKING...", false, false, 160.0, 28.0);
-                    }
-                    st => {
-                        if addons::is_installed(a) {
-                            if ink_button_w(ui, pal, "REMOVE", false, true, 90.0, 28.0) {
-                                act = Some((a, "remove"));
-                            }
-                            let _ = ink_button_w(ui, pal, "INSTALLED", true, false, 110.0, 28.0);
-                        } else {
-                            let lbl = format!("DOWNLOAD · {:.1} MB", a.bytes() as f32 / 1_000_000.0);
-                            if ink_button_w(ui, pal, &lbl, true, true, 190.0, 28.0) {
-                                act = Some((a, "download"));
-                            }
-                            if let PackState::Failed(e) = st {
-                                let _ = ui.label(RichText::new("FAILED").monospace().size(10.0).color(pal.accent)).on_hover_text(e);
-                            }
-                        }
-                    }
-                }
-            });
-            if let Some(n) = a.notice.filter(|_| addons::is_installed(a)) {
-                ui.label(RichText::new(n).monospace().size(10.0).color(pal.muted));
-            }
-        }
-        match act {
-            Some((a, "download")) => self.addons.download(a),
-            Some((a, "cancel")) => self.addons.cancel(a.id),
-            Some((a, "remove")) => {
-                if let Err(e) = self.addons.remove(a) {
-                    self.model_msg = Some((e, true));
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// A word box (page fractions, y from the top) placed on the page drawn at `page`.

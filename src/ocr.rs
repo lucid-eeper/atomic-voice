@@ -422,22 +422,21 @@ impl OcrJob {
                         return;
                     }
                     let img = pdf.render_for(&path, p, OCR_RENDER_W).recv().ok().flatten();
-                    let words = match img {
-                        Some(r) => {
-                            let [w, h] = r.image.resolution();
-                            let rgb: Vec<u8> = r.image.as_raw().as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
-                            ocr.read_page(&Rgb { w, h, px: &rgb }).unwrap_or_default()
-                        }
-                        None => Vec::new(),
-                    };
-                    if let Ok(js) = serde_json::to_string(&words) {
+                    // A page that could not be drawn or read is tried again next time: only a
+                    // real result is kept on disk.
+                    let read = img.and_then(|r| {
+                        let [w, h] = r.image.resolution();
+                        let rgb: Vec<u8> = r.image.as_raw().as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
+                        ocr.read_page(&Rgb { w, h, px: &rgb }).ok()
+                    });
+                    if let Some(js) = read.as_ref().and_then(|w| serde_json::to_string(w).ok()) {
                         let f = page_cache(&cache, p);
                         let tmp = f.with_extension("json.tmp");
                         if std::fs::write(&tmp, js).is_ok() {
                             let _ = std::fs::rename(tmp, f);
                         }
                     }
-                    if tx.send(OcrEvent::Page(p, words)).is_err() {
+                    if tx.send(OcrEvent::Page(p, read.unwrap_or_default())).is_err() {
                         return;
                     }
                 }
@@ -449,7 +448,7 @@ impl OcrJob {
 }
 
 /// OCR is background work: keep it from competing with the audio and the UI.
-fn lower_thread_priority() {
+pub(crate) fn lower_thread_priority() {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]

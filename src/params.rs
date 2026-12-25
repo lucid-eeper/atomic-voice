@@ -324,6 +324,8 @@ pub fn default_eq_bands() -> Vec<EqBandCfg> {
 pub struct Params {
     pub bypass: AtomicBool,
     pub muted: AtomicBool,
+    /// Set by the engine: someone talks while the mic is muted.
+    pub talking_muted: AtomicBool,
     /// 1-based input channel index (read live by the input callback).
     pub input_channel: AtomicU32,
 
@@ -402,6 +404,9 @@ pub struct Params {
     /// Settings of the built-in effects in `fx.rs`, packed by `FxSettings::to_words`.
     pub fx2: [AtomicF32; crate::fx::FX_WORDS],
 
+    /// Which effect the analyser on the Chain page listens to: a `StageKind`, 0 for the mic,
+    /// `stages::FOCUS_OUT` for the output.
+    pub focus_stage: AtomicU32,
     pub ui_visible: AtomicBool,
     pub stt_active: AtomicBool,
 }
@@ -412,6 +417,7 @@ impl Default for Params {
         Params {
             bypass: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            talking_muted: AtomicBool::new(false),
             input_channel: AtomicU32::new(1),
             input_gain_db: AtomicF32::new(0.0),
             lowcut_on: AtomicBool::new(true),
@@ -489,6 +495,7 @@ impl Default for Params {
                 let w = crate::fx::FxSettings::default().to_words();
                 std::array::from_fn(|i| AtomicF32::new(w[i]))
             },
+            focus_stage: AtomicU32::new(0),
             ui_visible: AtomicBool::new(true),
             stt_active: AtomicBool::new(false),
         }

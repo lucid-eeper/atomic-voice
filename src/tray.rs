@@ -12,7 +12,9 @@ use std::thread::{self, JoinHandle};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCmd {
     Show,
-    ToggleMute,
+    /// The mic was muted or opened from outside the window. Says which, because the window
+    /// writes its own state every frame and could otherwise undo it.
+    Mute(bool),
     ToggleMonitor,
     CheckUpdates,
     Quit,
@@ -32,6 +34,8 @@ pub struct SystemTray {
 pub struct MuteKeyConfig {
     pub mods: AtomicU32,
     pub vk: AtomicU32,
+    /// Hold to talk: the mic is open only while the shortcut is held.
+    pub hold: AtomicBool,
     pub overlay: AtomicBool,
     /// Overlay top-left in screen pixels; `i32::MIN` = default (top centre of the main screen).
     pub overlay_x: AtomicI32,
@@ -47,6 +51,10 @@ pub struct MuteKeyConfig {
     pub overlay_icon: AtomicBool,
     /// Flash the dot (box style) or the icon while muted.
     pub overlay_flash: AtomicBool,
+    /// Say so when someone talks while muted, also with the indicator switched off.
+    pub talk_notice: AtomicBool,
+    /// Someone talks while muted right now (internal).
+    pub talking: AtomicBool,
     /// The "off" half of the flash (internal).
     pub blink_dim: AtomicBool,
     /// False when Windows refused the shortcut (another app already uses it).
@@ -58,6 +66,7 @@ impl Default for MuteKeyConfig {
         MuteKeyConfig {
             mods: AtomicU32::new(0),
             vk: AtomicU32::new(0),
+            hold: AtomicBool::new(false),
             overlay: AtomicBool::new(true),
             overlay_x: AtomicI32::new(i32::MIN),
             overlay_y: AtomicI32::new(i32::MIN),
@@ -66,6 +75,8 @@ impl Default for MuteKeyConfig {
             sizing: AtomicBool::new(false),
             overlay_icon: AtomicBool::new(false),
             overlay_flash: AtomicBool::new(true),
+            talk_notice: AtomicBool::new(true),
+            talking: AtomicBool::new(false),
             blink_dim: AtomicBool::new(false),
             registered: AtomicBool::new(true),
         }
@@ -79,6 +90,12 @@ pub const MOD_SHIFT: u32 = 0x4;
 pub const MOD_WIN: u32 = 0x8;
 
 impl SystemTray {
+    /// Without an icon or a thread.
+    #[cfg(test)]
+    pub fn idle() -> Self {
+        SystemTray { cmd_rx: unbounded().1, tray_hwnd: Default::default(), thread: None, mute_cfg: Default::default() }
+    }
+
     pub fn start(ctx: egui::Context, params: Arc<Params>, quitting: Arc<AtomicBool>) -> Self {
         let (cmd_tx, cmd_rx) = unbounded();
         let tray_hwnd = Arc::new(AtomicIsize::new(0));
@@ -99,8 +116,10 @@ impl SystemTray {
 
     /// Set the global mute shortcut (`vk == 0` for none) and the overlay options.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool) {
+    pub fn set_mute_key(&self, mods: u32, vk: u32, overlay: bool, pos: Option<[i32; 2]>, scale: u32, adjusting: bool, icon: bool, flash: bool, talk_notice: bool, hold: bool) {
         let c = &self.mute_cfg;
+        c.hold.store(hold && vk != 0, Ordering::Relaxed);
+        c.talk_notice.store(talk_notice, Ordering::Relaxed);
         c.overlay_icon.store(icon, Ordering::Relaxed);
         c.overlay_flash.store(flash, Ordering::Relaxed);
         c.mods.store(mods, Ordering::Relaxed);
@@ -169,6 +188,9 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const HOTKEY_MUTE: i32 = 1;
 const MOD_NOREPEAT: u32 = 0x4000;
 const OVERLAY_TIMER: usize = 7;
+const HOLD_TIMER: usize = 8;
+/// How often a held key is looked at, ms.
+const HOLD_EVERY: u32 = 20;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -319,6 +341,7 @@ extern "system" {
     fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
     fn RegisterHotKey(h_wnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(h_wnd: isize, id: i32) -> i32;
+    fn KillTimer(h_wnd: isize, id: usize) -> i32;
     fn SetTimer(h_wnd: isize, id: usize, elapse: u32, func: *const c_void) -> usize;
     fn SetWindowPos(h_wnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(h_wnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
@@ -396,6 +419,42 @@ extern "system" {
 
 const GWLP_USERDATA: i32 = -21;
 
+/// Hold to talk while the mic is open: waits for the key to be let go.
+#[derive(Default)]
+struct Held {
+    open: bool,
+    up: u32,
+}
+
+impl Held {
+    /// The mic stays open this many looks after the key is let go (200 ms), so the end of the
+    /// last word is not cut off.
+    const TAIL: u32 = 200 / HOLD_EVERY;
+
+    fn press(&mut self) {
+        *self = Held { open: true, up: 0 };
+    }
+
+    /// `down` = the key is still held. True once, when the mic has to close.
+    fn look(&mut self, down: bool) -> bool {
+        self.up = if down { 0 } else { self.up + 1 };
+        self.open && self.up > Self::TAIL && {
+            self.open = false;
+            true
+        }
+    }
+}
+
+/// Is the shortcut's key or button down? A mouse button is kept from Windows by our hook, so
+/// only the hook knows about it.
+fn shortcut_down(vk: u32) -> bool {
+    if is_mouse_vk(vk) {
+        SWALLOWED_DOWN.load(Ordering::Relaxed)
+    } else {
+        unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+    }
+}
+
 struct TrayState {
     ctx: egui::Context,
     params: Arc<Params>,
@@ -404,6 +463,7 @@ struct TrayState {
     hicon: isize,
     mute_cfg: Arc<MuteKeyConfig>,
     overlay_hwnd: isize,
+    held: Held,
     /// Last applied (x, y, w, h, adjusting) while visible.
     overlay_shown: Option<(i32, i32, i32, i32, bool, bool)>,
     blink_ticks: u32,
@@ -657,7 +717,12 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     }
     let c = &st.mute_cfg;
     let adjusting = c.adjusting.load(Ordering::Relaxed);
-    let want = adjusting || (c.overlay.load(Ordering::Relaxed) && st.params.muted.load(Ordering::Relaxed));
+    let muted = st.params.muted.load(Ordering::Relaxed);
+    let talking = !adjusting && muted && c.talk_notice.load(Ordering::Relaxed) && st.params.talking_muted.load(Ordering::Relaxed);
+    if c.talking.swap(talking, Ordering::Relaxed) != talking {
+        InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
+    }
+    let want = adjusting || talking || (c.overlay.load(Ordering::Relaxed) && muted);
     if !want {
         if st.overlay_shown.take().is_some() {
             ShowWindow(st.overlay_hwnd, SW_HIDE);
@@ -676,7 +741,9 @@ unsafe fn sync_overlay(st: &mut TrayState) {
     let (w, h) = ((bw * scale).round() as i32, (bh * scale).round() as i32);
     // Flash about once a second (the timer ticks every 150 ms).
     st.blink_ticks = st.blink_ticks.wrapping_add(1);
-    let dim = c.overlay_flash.load(Ordering::Relaxed) && !adjusting && (st.blink_ticks / 4) % 2 == 1;
+    // With hold to talk, muted is how it should be: only talking while muted flashes.
+    let flash = c.overlay_flash.load(Ordering::Relaxed) && (talking || !c.hold.load(Ordering::Relaxed));
+    let dim = flash && !adjusting && (st.blink_ticks / if talking { 2 } else { 4 }) % 2 == 1;
     if c.blink_dim.swap(dim, Ordering::Relaxed) != dim {
         InvalidateRect(st.overlay_hwnd, std::ptr::null(), 0);
     }
@@ -780,11 +847,11 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let hdc = BeginPaint(hwnd, &mut ps);
         let mut rc = Rect::default();
         GetClientRect(hwnd, &mut rc);
-        let (adjusting, icon, dim) = if cfg.is_null() {
-            (false, false, false)
+        let (adjusting, icon, dim, talking) = if cfg.is_null() {
+            (false, false, false, false)
         } else {
             let c = &*cfg;
-            (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed))
+            (c.adjusting.load(Ordering::Relaxed), c.overlay_icon.load(Ordering::Relaxed), c.blink_dim.load(Ordering::Relaxed), c.talking.load(Ordering::Relaxed))
         };
         // Draw at 4x into memory and scale down with averaging: smooth edges and crisp text
         // at every size (plain GDI shapes have no anti-aliasing).
@@ -793,7 +860,7 @@ unsafe extern "system" fn overlay_proc(hwnd: isize, msg: u32, wparam: usize, lpa
         let mem = CreateCompatibleDC(hdc);
         let bmp = CreateCompatibleBitmap(hdc, w * SS, h * SS);
         let old_bmp = SelectObject(mem, bmp);
-        paint_overlay(mem, Rect { left: 0, top: 0, right: w * SS, bottom: h * SS }, adjusting, icon, dim);
+        paint_overlay(mem, Rect { left: 0, top: 0, right: w * SS, bottom: h * SS }, adjusting, icon, dim, talking);
         SetStretchBltMode(hdc, HALFTONE);
         SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
         StretchBlt(hdc, 0, 0, w, h, mem, 0, 0, w * SS, h * SS, SRCCOPY);
@@ -811,9 +878,11 @@ const RED: u32 = 0x0000_1CE6; // RGB(230, 28, 0) as 0x00BBGGRR
 
 /// Red box with a white dot and MIC MUTED, centred as one group; or a crossed-out mic icon.
 /// `dim` is the "off" half of the flash: the dot (text style) or the icon goes faint.
-unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: bool) {
+/// `talking`: someone talks while muted, so the colours are swapped and the text says so.
+unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: bool, talking: bool) {
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-    let red = CreateSolidBrush(RED);
+    let (paper, full, faint_icon, faint_dot) = if talking { (WHITE, RED, 0x0090_90F0, 0x00C0_C0FA) } else { (RED, WHITE, 0x0090_90F0, 0x0070_6AF0) };
+    let red = CreateSolidBrush(paper);
     FillRect(hdc, &rc, red);
     DeleteObject(red);
     let null_pen = GetStockObject(NULL_PEN);
@@ -836,7 +905,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         DeleteObject(white);
     }
     if icon {
-        let ink = if dim { 0x0090_90F0 } else { WHITE }; // faint pink-white while dimmed
+        let ink = if dim { faint_icon } else { full }; // faint pink-white while dimmed
         let u = h as f32 / 44.0;
         let px = |v: f32| (v * u).round() as i32;
         let cx = w / 2;
@@ -862,7 +931,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         SelectObject(hdc, op);
         DeleteObject(pen);
         // Slash: a red gap under a white bar so it reads on top of the mic.
-        for (width, col) in [(px(7.0).max(4), RED), (px(3.0).max(2), ink)] {
+        for (width, col) in [(px(7.0).max(4), paper), (px(3.0).max(2), ink)] {
             let pen = CreatePen(0, width, col);
             let op = SelectObject(hdc, pen);
             MoveToEx(hdc, cx - px(13.0), px(7.0), std::ptr::null_mut());
@@ -872,7 +941,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
         }
         return;
     }
-    let text = wide_z("MIC MUTED");
+    let text = wide_z(if talking { "YOU ARE MUTED" } else { "MIC MUTED" });
     let n = text.len() as i32 - 1;
     let face = wide_z("Segoe UI");
     let dot = h * 34 / 100;
@@ -895,7 +964,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     let x0 = (w - (dot + gap + size.cx)) / 2;
     if dot > 0 {
         // The "off" half of the flash is a faint dot, not a gap, so the group stays centred.
-        let brush = CreateSolidBrush(if dim { 0x0070_6AF0 } else { WHITE });
+        let brush = CreateSolidBrush(if dim { faint_dot } else { full });
         let ob = SelectObject(hdc, brush);
         let op = SelectObject(hdc, null_pen);
         let top = (h - dot) / 2;
@@ -907,7 +976,7 @@ unsafe fn paint_overlay(hdc: isize, rc: Rect, adjusting: bool, icon: bool, dim: 
     if font != 0 {
         let old = SelectObject(hdc, font);
         SetBkMode(hdc, 1);
-        SetTextColor(hdc, WHITE);
+        SetTextColor(hdc, full);
         // Baseline so the capitals (about 0.7 of the font height in Segoe UI) sit in the middle.
         SetTextAlign(hdc, TA_BASELINE);
         TextOutW(hdc, x0 + dot + gap, (h as f32 / 2.0 + fh as f32 * 0.35).round() as i32, text.as_ptr(), n);
@@ -1061,7 +1130,7 @@ fn create_tray_icon() -> isize {
 
 fn restore_main_window(ctx: &egui::Context) {
     unsafe {
-        let title = wide_z("Atomic Voice");
+        let title = wide_z(crate::test_build::TITLE);
         let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
         if main_hwnd != 0 {
             ShowWindow(main_hwnd, SW_SHOW);
@@ -1076,6 +1145,13 @@ fn restore_main_window(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+unsafe fn set_muted(st: &mut TrayState, muted: bool) {
+    st.params.muted.store(muted, Ordering::Relaxed);
+    let _ = st.cmd_tx.send(TrayCmd::Mute(muted));
+    st.ctx.request_repaint();
+    sync_overlay(st);
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayState;
     let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
@@ -1086,15 +1162,33 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
     }
     if msg == WM_HOTKEY && wparam as i32 == HOTKEY_MUTE && !ptr.is_null() {
         let st = &mut *ptr;
-        let muted = st.params.muted.load(Ordering::Relaxed);
-        st.params.muted.store(!muted, Ordering::Relaxed);
-        let _ = st.cmd_tx.send(TrayCmd::ToggleMute);
-        st.ctx.request_repaint();
-        sync_overlay(st);
+        if st.mute_cfg.hold.load(Ordering::Relaxed) {
+            st.held.press();
+            SetTimer(hwnd, HOLD_TIMER, HOLD_EVERY, std::ptr::null());
+            set_muted(st, false);
+        } else {
+            let muted = st.params.muted.load(Ordering::Relaxed);
+            set_muted(st, !muted);
+        }
+        return 0;
+    }
+    if msg == WM_TIMER && wparam == HOLD_TIMER && !ptr.is_null() {
+        let st = &mut *ptr;
+        if st.held.look(shortcut_down(st.mute_cfg.vk.load(Ordering::Relaxed))) {
+            set_muted(st, true);
+        }
+        if !st.held.open {
+            KillTimer(hwnd, HOLD_TIMER);
+        }
         return 0;
     }
     if msg == WM_MUTE_KEY_CHANGED && !ptr.is_null() {
         let st = &mut *ptr;
+        if std::mem::take(&mut st.held).open {
+            // Changed while it was held: nobody would notice the key being let go.
+            KillTimer(hwnd, HOLD_TIMER);
+            set_muted(st, true);
+        }
         apply_mute_key(hwnd, &st.mute_cfg);
         sync_overlay(st);
         st.ctx.request_repaint();
@@ -1164,7 +1258,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                     }
                     ID_MUTE => {
                         st.params.muted.store(!muted, Ordering::Relaxed);
-                        let _ = st.cmd_tx.send(TrayCmd::ToggleMute);
+                        let _ = st.cmd_tx.send(TrayCmd::Mute(!muted));
                         st.ctx.request_repaint();
                     }
                     ID_HEAR => {
@@ -1184,7 +1278,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         nid.u_id = 1;
                         Shell_NotifyIconW(NIM_DELETE, &nid);
                         let _ = st.cmd_tx.send(TrayCmd::Quit);
-                        let title = wide_z("Atomic Voice");
+                        let title = wide_z(crate::test_build::TITLE);
                         let main_hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                         if main_hwnd != 0 {
                             PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
@@ -1192,8 +1286,10 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                         st.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         st.ctx.request_repaint();
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        // The app closes itself once a running take and the settings are saved;
+                        // this only ends it if it hangs.
                         std::thread::spawn(|| {
-                            std::thread::sleep(std::time::Duration::from_millis(600));
+                            std::thread::sleep(std::time::Duration::from_secs(8));
                             crate::applog::end_session("quit from the tray");
                             std::process::exit(0);
                         });
@@ -1240,7 +1336,7 @@ fn run_tray(
 ) {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
-        let cls = wide_z("AtomicVoiceTrayWnd");
+        let cls = wide_z(crate::test_build::TRAY_CLASS);
         let wc = WndClassW {
             style: 0,
             lpfn_wnd_proc: wnd_proc,
@@ -1255,7 +1351,7 @@ fn run_tray(
         };
         RegisterClassW(&wc);
 
-        let title = wide_z("AtomicVoiceTray");
+        let title = wide_z(crate::test_build::TRAY_TITLE);
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -1283,6 +1379,7 @@ fn run_tray(
             hicon,
             overlay_hwnd: create_overlay(hinst, Arc::as_ptr(&mute_cfg)),
             mute_cfg,
+            held: Held::default(),
             overlay_shown: None,
             blink_ticks: 0,
         });
@@ -1351,8 +1448,8 @@ fn acquire_named_mutex(name: &str) -> Option<SingleInstanceGuard> {
 /// Ask a running copy to quit cleanly (used by `AtomicVoice.exe --quit`).
 pub fn request_quit_existing() {
     unsafe {
-        let cls = wide_z("AtomicVoiceTrayWnd");
-        let title = wide_z("AtomicVoiceTray");
+        let cls = wide_z(crate::test_build::TRAY_CLASS);
+        let title = wide_z(crate::test_build::TRAY_TITLE);
         let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
         if tray_hwnd != 0 {
             PostMessageW(tray_hwnd, WM_QUIT_REQUEST, 0, 0);
@@ -1363,22 +1460,25 @@ pub fn request_quit_existing() {
 /// Acquire the single-instance lock. If another instance is already running and
 /// `notify_existing` is true, bring the existing window to the foreground.
 pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGuard> {
-    // Testing aid: AV_TEST_PROFILE runs a separate instance with its own settings folder.
-    let name = if std::env::var_os("AV_TEST_PROFILE").is_some() {
-        "Local\\AtomicVoiceSingleInstanceMutex_TestProfile"
-    } else {
-        "Local\\AtomicVoiceSingleInstanceMutex"
+    // Testing aid: AV_TEST_PROFILE runs a separate instance with its own settings folder, one
+    // per folder.
+    let name = match std::env::var("AV_TEST_PROFILE") {
+        Ok(dir) => {
+            let dir: String = dir.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            format!("Local\\AtomicVoiceSingleInstanceMutex_Test{}", &dir[dir.len().saturating_sub(150)..])
+        }
+        Err(_) => "Local\\AtomicVoiceSingleInstanceMutex".to_string(),
     };
-    let guard = acquire_named_mutex(name);
+    let guard = acquire_named_mutex(&name);
     if guard.is_none() && notify_existing {
         unsafe {
-            let cls = wide_z("AtomicVoiceTrayWnd");
-            let title = wide_z("AtomicVoiceTray");
+            let cls = wide_z(crate::test_build::TRAY_CLASS);
+            let title = wide_z(crate::test_build::TRAY_TITLE);
             let tray_hwnd = FindWindowW(cls.as_ptr(), title.as_ptr());
             if tray_hwnd != 0 {
                 PostMessageW(tray_hwnd, WM_SHOW_EXISTING, 0, 0);
             } else {
-                let win_title = wide_z("Atomic Voice");
+                let win_title = wide_z(crate::test_build::TITLE);
                 let hwnd = FindWindowW(std::ptr::null(), win_title.as_ptr());
                 if hwnd != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
@@ -1394,6 +1494,61 @@ pub fn acquire_single_instance(notify_existing: bool) -> Option<SingleInstanceGu
 mod tests {
     use super::*;
 
+    /// The whole way through a real tray window: `cargo test --lib hold_to_talk_live -- --ignored`.
+    /// Nothing is typed: the window gets the message Windows sends for the shortcut (F24).
+    #[test]
+    #[ignore]
+    fn hold_to_talk_live() {
+        let params = Arc::new(Params::default());
+        params.muted.store(true, Ordering::Relaxed);
+        let tray = SystemTray::start(egui::Context::default(), params.clone(), Default::default());
+        let wait = |ms| thread::sleep(std::time::Duration::from_millis(ms));
+        while tray.tray_hwnd.load(Ordering::Relaxed) == 0 {
+            wait(10);
+        }
+        let hwnd = tray.tray_hwnd.load(Ordering::Relaxed);
+        let mutes = || tray.poll().into_iter().filter_map(|c| if let TrayCmd::Mute(m) = c { Some(m) } else { None }).collect::<Vec<_>>();
+        let press = || unsafe {
+            PostMessageW(hwnd, WM_HOTKEY, HOTKEY_MUTE as usize, 0);
+        };
+        let set = |hold| tray.set_mute_key(0, 0x87, false, None, 100, false, false, false, false, hold);
+        set(true);
+        wait(200);
+        assert!(tray.mute_key_ok());
+        press();
+        wait(100);
+        assert!(!params.muted.load(Ordering::Relaxed), "open");
+        wait(500);
+        assert!(params.muted.load(Ordering::Relaxed), "closed again, the key is not down");
+        assert_eq!(mutes(), [false, true]);
+        // Switched off while open: closed at once, and a press toggles again.
+        press();
+        wait(60);
+        set(false);
+        wait(60);
+        assert_eq!(mutes(), [false, true]);
+        press();
+        wait(500);
+        assert_eq!(mutes(), [false]);
+        assert!(!params.muted.load(Ordering::Relaxed), "stays open");
+    }
+
+    #[test]
+    fn hold_to_talk_closes_shortly_after_the_key_is_let_go() {
+        let mut h = Held::default();
+        assert!((0..100).all(|_| !h.look(false)), "nothing to close before a press");
+        h.press();
+        assert!((0..500).all(|_| !h.look(true)), "open as long as it is held");
+        assert!((0..Held::TAIL).all(|_| !h.look(false)), "the last word is not cut off");
+        assert!(h.look(false));
+        assert!((0..100).all(|_| !h.look(false)), "closes once");
+        // Let go and pressed again within the tail: it stays open.
+        h.press();
+        assert!((0..Held::TAIL).all(|_| !h.look(false)));
+        h.press();
+        assert!((0..Held::TAIL).all(|_| !h.look(false)) && h.look(false));
+    }
+
     #[test]
     fn single_instance_mutex_blocks_duplicate_until_dropped() {
         let name = format!("Local\\AtomicVoiceTestMutex_{}", std::process::id());
@@ -1404,5 +1559,52 @@ mod tests {
         drop(first);
         let third = acquire_named_mutex(&name);
         assert!(third.is_some());
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetPixel(hdc: isize, x: i32, y: i32) -> u32;
+    }
+    extern "system" {
+        fn GetDC(hwnd: isize) -> isize;
+        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    }
+
+    /// The marker's styles, drawn into memory (nothing appears on screen).
+    /// `AV_OUT=<dir> cargo test --lib marker_colours` saves them as pictures.
+    #[test]
+    fn marker_colours_swap_while_talking() {
+        for (icon, w, h) in [(false, 712, 136), (true, 176, 176)] {
+            for (talking, dim) in [(false, false), (true, false), (true, true)] {
+                let img = unsafe {
+                    let screen = GetDC(0);
+                    let mem = CreateCompatibleDC(screen);
+                    let bmp = CreateCompatibleBitmap(screen, w, h);
+                    let old = SelectObject(mem, bmp);
+                    paint_overlay(mem, Rect { left: 0, top: 0, right: w, bottom: h }, false, icon, dim, talking);
+                    let mut img = Vec::with_capacity((w * h * 3) as usize);
+                    for i in 0..w * h {
+                        img.extend_from_slice(&GetPixel(mem, i % w, i / w).to_le_bytes()[..3]);
+                    }
+                    SelectObject(mem, old);
+                    DeleteObject(bmp);
+                    DeleteDC(mem);
+                    ReleaseDC(0, screen);
+                    img
+                };
+                let paper = if talking { [255, 255, 255] } else { [230, 28, 0] };
+                assert_eq!(img[..3], paper);
+                let ink = img.chunks_exact(3).filter(|p| **p != paper).count() as f32 / (w * h) as f32;
+                assert!((0.03..0.5).contains(&ink), "{ink}");
+                if let Some(d) = std::env::var_os("AV_OUT") {
+                    std::fs::write(std::path::Path::new(&d).join(format!("marker-{icon}-{talking}-{dim}.ppm")), [format!("P6 {w} {h} 255\n").into_bytes(), img].concat()).unwrap();
+                }
+            }
+        }
     }
 }

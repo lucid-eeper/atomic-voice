@@ -91,7 +91,7 @@ pub fn parse(text: &str) -> FlexConfig {
                 let b = unquote(v);
                 cfg.backend = BACKENDS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&b)).unwrap_or(0);
             }
-            ("", "bufferSizeSamples") => cfg.buffer = v.trim().parse().unwrap_or(0),
+            ("", "bufferSizeSamples") => cfg.buffer = unquote(v).parse().unwrap_or(0),
             ("input", "device") => cfg.input = unquote(v),
             _ => {}
         }
@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn reads_hand_written_files() {
-        let t = "backend = \"Windows WASAPI\" # comment\nbufferSizeSamples = 480\n[input]\ndevice = \"Mic \\\"A\\\"\"\nwasapiExclusiveMode = true\n[output]\ndevice = \"\"\n";
+        let t = "backend = \"Windows WASAPI\" # comment\nbufferSizeSamples = 480 # 10 ms\n[input]\ndevice = \"Mic \\\"A\\\"\"\nwasapiExclusiveMode = true\n[output]\ndevice = \"\"\n";
         let c = parse(t);
         assert_eq!(c.backend, 0);
         assert_eq!(c.buffer, 480);

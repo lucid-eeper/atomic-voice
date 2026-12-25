@@ -1,5 +1,62 @@
 # Atomic Voice — Changelog
 
+## Unreleased
+- Leaving the app open for days takes far less memory. With an NVIDIA graphics card it could reach gigabytes after a day or more. The settings file is also no longer written again every 30 seconds when nothing changed.
+- Fewer short dropouts in the virtual mic: the small safety cushion the app adds after one now stays as long as it is needed, not just a few minutes.
+- Easier on the eyes: the live waves and level graphs now glide. They used to jump across the screen in uneven steps, up to 10 pixels at a time. They now follow a steady clock and are drawn at every refresh of your screen, at any refresh rate and display scaling, also while you work in another window. They also travel at half the old speed: Settings > Appearance > Wave speed makes them slower or faster. The play line in Booth and Edit moves the same way.
+- Prefer no movement? Settings > Appearance > Wave movement > Steady keeps the waves in place while a line draws the new sound over the old. This is also used when Windows is set to show fewer animations.
+- When your mic or the noise removal is late for a moment, the app carries your voice on for those few milliseconds. Before, that was a short hole in the word.
+- Much better gain for quiet mics: noise removal now always hears your voice at the level it works best at, however quiet or loud your mic is. Before, it could erase a very quiet voice and damage a very loud one. How loud you sound stays the same.
+- Mic gain goes up to +40 dB (was +24), and voice effects no longer clip a loud voice.
+- The take list follows your save folder: delete or move a recording there and it leaves the list within a second or two. Put it back and it returns.
+- The + beside the page tabs lists every tool, with a line on what each one does, and takes you to it.
+- VOICE CHECK, in the preset menu: read a few lines, and the app works out the input gain, low cut, gate, EQ, de-esser, compressor and loudness for your voice, your mic and your room. Listen to yourself before and after, then choose. It is saved as the preset MY VOICE, and one click takes you back.
+- AUDIOBOOK: CHECK SCRIPT listens to a take and lists every word that was missed, added, read differently or said twice, and long pauses. Click a line to hear that place, or open it in EDIT. READ IT AGAIN takes you to that sentence, counts down, records it and brings you back to the list. With Follow on, it stops by itself when you have read it. It runs on your PC with a speech model from Settings.
+- EDIT: CLEAN UP finds long pauses, breaths and mouth clicks in a recording. It shows how many there are before it changes anything. Pauses get as short as you say, breaths get softer, and clicks are repaired from the sound around them. Use it on the whole file or on a selection. One undo brings everything back.
+- AUDIOBOOK: WORD NOTES. Write down once how to say a name or a hard word, and the note stands above it on the page, in every book. The app lists the names in your book, and one click plays how you said a name before.
+- AUDIOBOOK and EDIT: save the MP3 that ACX asks for, with its loudness and peaks, room tone at both ends and 192 kbit/s.
+- AUDIOBOOK: SAVE THE BOOK makes every chapter into its own MP3 for ACX, from the take you kept for each sentence. Takes are joined in the pauses, a take that is much softer or louder than the rest is evened out, the files get names ACX accepts, and a sample of up to five minutes comes with them. It shows how long each chapter is, how much is left at your own pace, and which sentences are missing, and takes you there. CHECK listens to a finished chapter and lists every word that is not as written.
+- EDIT has USE CHAIN: it runs a finished recording through your effects as they are set now and saves the result as a new file. For a take made with the wrong settings, or a file from somewhere else.
+- Presets for apps, in Settings > Audio: pick a preset for calls, one for streaming, and so on. It comes on when you go to that app, and your own sound comes back when you quit it. Never in the middle of a take.
+- The muted marker turns white and says YOU ARE MUTED when you talk while muted. You can switch this off in Settings > Mute.
+- Hold to talk, in Settings > Mute: your mic stays muted and opens only while you hold your mute shortcut. It closes a moment after you let go, so your last word is not cut off. The muted marker does not flash then, unless you talk while muted.
+- A take keeps its exact length when the disk is slow for a moment: what could not be saved becomes silence, so your voice stays in time with video.
+- Switching noise removal no longer interrupts your voice. The new one loads in the background and fades in.
+- Noise removal "Fast" needs a little over half the processor time it did, and "Best" about a fifth less, with the same sound and delay.
+- Scripts: "Mr. Smith", initials and "Stop!" he said. stay in one sentence. Headings in Markdown files become chapters, and a sentence that begins with "Part of" is no longer taken for one. Your takes stay on their sentences.
+- New CHAIN page. You see your real voice travel through every effect, with its level after each one. Orange is your voice, teal is noise and what an effect takes away. Click an effect to change it below, with a live picture you can drag: frequencies with a dB scale for noise removal and EQ, levels over time for the compressor, gate, de-esser, limiter and leveler.
+- CHAIN: switch between Voice and Boxes. Boxes is a blueprint space: a grid that moves and zooms with the boxes, IN and OUT pins, arrows on the wires, and the settings of the box you click in a panel on the right that you can hide. Your layout and all the wiring stay as they are. Drag an effect in Voice, or use the arrows, to change the order.
+- New top bar, and a bar at the bottom of every page with mute, in and out levels, start and stop, the delay, and HEAR MYSELF with its volume.
+- Pasted or duplicated boxes land in a free spot next to the originals, not on top of them. A cut box goes back where it was. In Voice, pasting puts the effect into the chain.
+- Settings > Appearance > Voice pictures: Studio, or Dots for the print look.
+- Clearer sound in calls and recordings of the virtual mic: the step that keeps two devices in time no longer dulls the treble (it lost up to 3 dB at 16 kHz, and the amount kept changing). The headphone monitor gets the same fix, and skipping ahead after a hiccup no longer clicks.
+- The compressor no longer adds a slight roughness to low voices. Your settings sound as loud as before.
+- Safer takes: a recording is saved every second, so if the app crashes you lose at most about the last second. If the disk fills up or the drive is unplugged, recording stops at once and tells you.
+- ACX MP3s no longer have dead silent pauses. Strong noise removal can leave nothing at all between the words, and narrators report files turned down for that. Such a file now gets a room tone too faint to hear.
+- The setup guide says to turn off noise removal in Discord and other apps: two at once can make a voice sound robotic.
+- Very long recordings are safe: a WAV file can hold about 8 hours (6 in 32-bit). Before that the app ends the take and goes straight on in the next one. Until now such a file seemed to be only minutes long.
+- Loading your own preset now also brings back the high cut and the gate's range, hold and release.
+- A take that ends at the bottom of a page no longer counts as a take of the first sentence on the next page, which could replace a good one with silence.
+- Takes on a drive that is not plugged in are kept in the book instead of being forgotten.
+- Quitting from the tray now waits until a running take and your settings are saved (it used to cut off after 0.6 seconds).
+- EDIT: cuts no longer click in exported files.
+- Playback stops with a message when the headphones are unplugged, instead of staying on "playing".
+- Follow no longer gets stuck at a lone dash, recognizes accented words, and gets cleaner audio to listen to.
+- Older Windows text and RTF books keep their curly quotes and dashes. Text files open again when the PDF add-on is installed. Damaged books show an error instead of closing the app.
+- Muting always fades, also in bypass, and silences echo and reverb tails. The high cut now also applies to the direct monitor.
+- A failed audio start no longer leaves work running in the background, and the log starts again the day after it was full.
+- CHAIN: the starting layout no longer has boxes on top of each other, and auto-align puts STUDIO REC under OUTPUT, so its cable no longer loops. If you never moved the boxes you get the new layout too; one you arranged yourself stays as it is.
+- Pitch Correction and the voice effects that change pitch no longer sound metallic: the voice is moved without the ringing the old method added.
+- CTRL+C, CTRL+X and CTRL+V now work, for boxes in CHAIN and for audio in EDIT. New and pasted boxes land where you click, and cutting a wire from the menu can be undone.
+- Holding a key down no longer switches things over and over (SPACE used to start and stop recording in bursts). Choosing a mute shortcut no longer also triggers what that key does in the app.
+- ESC stops a DROP-IN countdown first and leaves full screen last.
+- AUDIOBOOK: pressing play on another take of the same sentence switches to it at once, so you can compare takes. MAKE ACX MASTER now says so if it fails.
+- EDIT: SHIFT + wheel scrolls, a selection starts exactly where you pressed, and copied audio can no longer end up in a different file.
+- EQ: SOLO stays on its band when you delete another one, and the readout under the mouse includes the high cut.
+- BOOTH: your lyrics are kept when you close the app.
+- Scanned books: a page that could not be read is tried again next time instead of staying empty.
+- Closing with the window's X now rests the app fully in the tray, and update checks go on after a failed one.
+
 ## v0.2.32 — Steadier Mic & Hearing Safety
 - Your voice no longer goes silent until you restart audio: a glitch from the mic is turned into a moment of silence, and noise removal and effects rebuild themselves if one goes wrong (each time is written to the troubleshooting log). STANDARD mode now ignores the leftover audio Windows marks as silence.
 - AI Voice is paused in public builds while its legal requirements are reviewed.

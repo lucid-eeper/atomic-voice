@@ -30,6 +30,9 @@ pub enum RecFormat {
 }
 
 impl RecFormat {
+    fn bytes(self) -> u64 {
+        self.spec().bits_per_sample as u64 / 8
+    }
     pub fn label(self) -> &'static str {
         match self {
             RecFormat::Int24 => "24-bit WAV",
@@ -116,18 +119,74 @@ enum Cmd {
     Stop(Sender<Result<TakeReport>>),
 }
 
-/// Audio-thread side: push one sample. Never blocks; drops (and counts) if the writer is behind.
+/// How much sound the rings hold while the disk is not answering. A sleeping USB drive needs
+/// 5 to 10 seconds to spin up.
+const RING_SECS: usize = 12;
+
+/// Audio-thread side: push one sample. Never blocks. If the writer is so far behind that the
+/// ring is full, samples are lost, but their number is passed on as soon as there is room
+/// (see `gap_marker`), and the writer puts the same length of silence in the file. The take
+/// keeps its real length, and the raw and processed files stay lined up.
 pub struct Tap {
     tx: Producer<f32>,
     dropped: Arc<AtomicU64>,
+    /// Samples lost since the last one that got through.
+    lost: u32,
+}
+
+/// Most samples one marker can stand for (the 22 free bits of a NaN).
+const GAP_MAX: u32 = 0x003F_FFFF;
+
+/// "`n` samples are missing here", as a NaN whose spare bits hold the count. Real samples are
+/// never NaN: `Tap::push` turns those into silence.
+fn gap_marker(n: u32) -> f32 {
+    f32::from_bits(0x7FC0_0000 | n.min(GAP_MAX))
+}
+
+/// The count in a `gap_marker`, or `None` for a normal sample.
+#[inline]
+fn gap_len(x: f32) -> Option<u32> {
+    x.is_nan().then(|| x.to_bits() & GAP_MAX)
+}
+
+/// One ring entry as the samples it stands for: itself, or silence for a gap.
+#[inline]
+fn real_samples(x: f32) -> std::iter::RepeatN<f32> {
+    match gap_len(x) {
+        None => std::iter::repeat_n(x, 1),
+        Some(n) => std::iter::repeat_n(0.0, n as usize),
+    }
 }
 
 impl Tap {
     #[inline]
     pub fn push(&mut self, x: f32) {
-        if self.tx.push(x).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if self.lost > 0 && !self.pass_on_gap() {
+            self.lose_one();
+            return;
         }
+        if self.tx.push(if x.is_nan() { 0.0 } else { x }).is_err() {
+            self.lose_one();
+        }
+    }
+
+    #[cold]
+    fn lose_one(&mut self) {
+        self.lost = self.lost.saturating_add(1);
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Tell the writer how much is missing. False while the ring is still full.
+    #[cold]
+    fn pass_on_gap(&mut self) -> bool {
+        while self.lost > 0 {
+            let n = self.lost.min(GAP_MAX);
+            if self.tx.push(gap_marker(n)).is_err() {
+                return false;
+            }
+            self.lost -= n;
+        }
+        true
     }
 }
 
@@ -138,6 +197,9 @@ pub struct Recorder {
     thread: Option<JoinHandle<()>>,
 }
 
+/// How often a running take's file is made complete on disk (header included).
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
 /// Cheap, cloneable remote control for the recorder (for the UI).
 #[derive(Clone)]
 pub struct RecControl {
@@ -145,12 +207,17 @@ pub struct RecControl {
     /// Samples written to the current take so far.
     pub take_samples: Arc<AtomicU64>,
     pub recording: Arc<AtomicBool>,
+    /// Set when the file could not be written (disk full, drive unplugged): nothing more is
+    /// being saved, even though the take has not been stopped yet.
+    pub failed: Arc<AtomicBool>,
+    /// Bytes for each sample of the current take.
+    sample_bytes: Arc<AtomicU64>,
 }
 
 impl Recorder {
     /// Returns the recorder plus the raw tap (input callback) and processed tap (processing thread).
     pub fn new() -> Result<(Recorder, Tap, Tap)> {
-        let cap = SAMPLE_RATE as usize * 2;
+        let cap = SAMPLE_RATE as usize * RING_SECS;
         let (raw_tx, raw_rx) = RingBuffer::<f32>::new(cap);
         let (proc_tx, proc_rx) = RingBuffer::<f32>::new(cap);
         let dropped = Arc::new(AtomicU64::new(0));
@@ -158,19 +225,21 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let take_samples = Arc::new(AtomicU64::new(0));
         let recording = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
         let thread = {
+            let failed = failed.clone();
             let stop = stop.clone();
             let dropped = dropped.clone();
             let take_samples = take_samples.clone();
             let recording = recording.clone();
             thread::Builder::new().name("voice-recorder".into()).spawn(move || {
-                writer_thread(raw_rx, proc_rx, cmd_rx, stop, dropped, take_samples, recording)
+                writer_thread(raw_rx, proc_rx, cmd_rx, stop, dropped, take_samples, recording, failed)
             })?
         };
         Ok((
-            Recorder { ctl: RecControl { cmd, take_samples, recording }, stop, thread: Some(thread) },
-            Tap { tx: raw_tx, dropped: dropped.clone() },
-            Tap { tx: proc_tx, dropped },
+            Recorder { ctl: RecControl { cmd, take_samples, recording, failed, sample_bytes: Arc::new(AtomicU64::new(3)) }, stop, thread: Some(thread) },
+            Tap { tx: raw_tx, dropped: dropped.clone(), lost: 0 },
+            Tap { tx: proc_tx, dropped, lost: 0 },
         ))
     }
 
@@ -189,11 +258,20 @@ impl RecControl {
     pub fn is_recording(&self) -> bool {
         self.recording.load(Ordering::Relaxed)
     }
+    /// The current take stopped being saved (disk full or similar). `stop` returns the reason.
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+    /// The take is almost as long as a file can be: time to end it and go on in a new one.
+    pub fn is_full(&self) -> bool {
+        take_is_full(self.take_samples.load(Ordering::Relaxed), self.sample_bytes.load(Ordering::Relaxed))
+    }
     pub fn seconds(&self) -> f32 {
         self.take_samples.load(Ordering::Relaxed) as f32 / SAMPLE_RATE as f32
     }
     /// Start a take; returns its name ("Take 03").
     pub fn start(&self, spec: TakeSpec) -> Result<String> {
+        self.sample_bytes.store(spec.format.bytes(), Ordering::Relaxed);
         let (tx, rx) = bounded(1);
         self.cmd.send(Cmd::Start(spec, tx)).map_err(|_| anyhow!("recorder stopped"))?;
         rx.recv_timeout(Duration::from_secs(5)).context("recorder not responding")?
@@ -221,6 +299,21 @@ impl Drop for Recorder {
 
 type Wav = hound::WavWriter<BufWriter<fs::File>>;
 
+/// A WAV file counts its bytes in 32 bits. Beyond that the count starts at zero again, and the
+/// file seems to be a few minutes long. Nothing is written past this many bytes of sound.
+const WAV_MAX: u64 = 4_200_000_000;
+/// At this size the take is ended and the next one begins: 8 hours of 24 bit, 6 of 32 bit.
+const TAKE_MAX: u64 = 4_050_000_000;
+
+/// Whether this much sound fits in one WAV file.
+pub fn fits_wav(frames: u64, channels: u64, bytes: u64) -> bool {
+    frames.saturating_mul(channels * bytes) <= WAV_MAX
+}
+
+fn take_is_full(samples: u64, bytes: u64) -> bool {
+    samples * bytes >= TAKE_MAX
+}
+
 struct Take {
     name: String,
     format: RecFormat,
@@ -234,6 +327,9 @@ struct Take {
 }
 
 fn write(w: &mut Wav, f: RecFormat, x: f32) -> Result<()> {
+    if !fits_wav(w.duration() as u64 + 1, 1, f.bytes()) {
+        return Err(anyhow!("the file is as long as a WAV file can be"));
+    }
     match f {
         RecFormat::Int24 => {
             let v = (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
@@ -244,6 +340,16 @@ fn write(w: &mut Wav, f: RecFormat, x: f32) -> Result<()> {
     Ok(())
 }
 
+/// Bring the files on disk up to date, header and all, so a crash of the app costs at most
+/// the last second of a take instead of leaving a file most programs refuse to open.
+fn save_so_far(t: &mut Take) -> Result<()> {
+    for (w, _) in [t.raw.as_mut(), t.processed.as_mut()].into_iter().flatten() {
+        w.flush().context("saving the recording")?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn writer_thread(
     mut raw_rx: Consumer<f32>,
     mut proc_rx: Consumer<f32>,
@@ -252,7 +358,9 @@ fn writer_thread(
     dropped: Arc<AtomicU64>,
     take_samples: Arc<AtomicU64>,
     recording: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
 ) {
+    let mut last_save = std::time::Instant::now();
     let mut raw_idx: u64 = 0;
     let mut proc_idx: u64 = 0;
     let mut take: Option<Take> = None;
@@ -267,6 +375,8 @@ fn writer_thread(
                         let _ = finish(t, &dropped);
                     }
                     err = None;
+                    failed.store(false, Ordering::Relaxed);
+                    last_save = std::time::Instant::now();
                     let r = open_take(&spec, raw_idx, &dropped);
                     let _ = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}")));
                     if let Ok(t) = r {
@@ -289,9 +399,16 @@ fn writer_thread(
             }
         }
         drain(&mut raw_rx, &mut proc_rx, &mut raw_idx, &mut proc_idx, &mut take, &mut err, &take_samples);
+        if last_save.elapsed() >= SAVE_EVERY {
+            last_save = std::time::Instant::now();
+            if let (Some(t), None) = (take.as_mut(), &err) {
+                err = save_so_far(t).err();
+            }
+        }
         if err.is_some() {
             // Disk full or similar: stop writing, keep the error for Stop.
             take = None;
+            failed.store(true, Ordering::Relaxed);
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -315,23 +432,19 @@ fn drain(
     let n = raw_rx.slots();
     if let Ok(chunk) = raw_rx.read_chunk(n) {
         let (a, b) = chunk.as_slices();
-        if let Some(t) = take.as_mut() {
-            for &x in a.iter().chain(b) {
-                if *raw_idx >= t.start {
-                    if let Some((w, _)) = t.raw.as_mut() {
-                        if let Err(e) = write(w, t.format, x) {
-                            res = Err(e);
-                        }
-                    }
-                    if t.processed.is_none() {
-                        t.meter.push(x);
-                        take_samples.fetch_add(1, Ordering::Relaxed);
+        for x in a.iter().chain(b).flat_map(|&x| real_samples(x)) {
+            if let Some(t) = take.as_mut().filter(|t| *raw_idx >= t.start) {
+                if let Some((w, _)) = t.raw.as_mut() {
+                    if let Err(e) = write(w, t.format, x) {
+                        res = Err(e);
                     }
                 }
-                *raw_idx += 1;
+                if t.processed.is_none() {
+                    t.meter.push(x);
+                    take_samples.fetch_add(1, Ordering::Relaxed);
+                }
             }
-        } else {
-            *raw_idx += (a.len() + b.len()) as u64;
+            *raw_idx += 1;
         }
         chunk.commit_all();
     }
@@ -339,21 +452,17 @@ fn drain(
     let n = proc_rx.slots();
     if let Ok(chunk) = proc_rx.read_chunk(n) {
         let (a, b) = chunk.as_slices();
-        if let Some(t) = take.as_mut() {
-            for &x in a.iter().chain(b) {
-                if *proc_idx >= t.start + t.delay {
-                    if let Some((w, _)) = t.processed.as_mut() {
-                        if let Err(e) = write(w, t.format, x) {
-                            res = Err(e);
-                        }
-                        t.meter.push(x);
-                        take_samples.fetch_add(1, Ordering::Relaxed);
+        for x in a.iter().chain(b).flat_map(|&x| real_samples(x)) {
+            if let Some(t) = take.as_mut().filter(|t| *proc_idx >= t.start + t.delay) {
+                if let Some((w, _)) = t.processed.as_mut() {
+                    if let Err(e) = write(w, t.format, x) {
+                        res = Err(e);
                     }
+                    t.meter.push(x);
+                    take_samples.fetch_add(1, Ordering::Relaxed);
                 }
-                *proc_idx += 1;
             }
-        } else {
-            *proc_idx += (a.len() + b.len()) as u64;
+            *proc_idx += 1;
         }
         chunk.commit_all();
     }
@@ -593,76 +702,165 @@ fn read_mono(path: &Path) -> Result<(Vec<f32>, hound::WavSpec)> {
     Ok((all.into_iter().step_by(ch.max(1)).collect(), spec))
 }
 
+/// The first channel of a WAV file, in blocks.
+pub(crate) fn read_blocks(path: &Path, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
+    let mut r = hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    const N: usize = 16_384;
+    let mut buf = Vec::with_capacity(N);
+    macro_rules! blocks {
+        ($samples:expr, $conv:expr) => {
+            for s in $samples.step_by(ch) {
+                buf.push($conv(s?));
+                if buf.len() == N {
+                    sink(&buf)?;
+                    buf.clear();
+                }
+            }
+        };
+    }
+    match spec.sample_format {
+        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), |v: f32| v),
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
+            blocks!(r.samples::<i32>(), |v: i32| v as f32 * scale)
+        }
+    }
+    if buf.is_empty() { Ok(()) } else { sink(&buf) }
+}
+
+/// Gain that brings a recording to the ACX loudness (RMS -20 dB) with peaks kept under a ceiling.
+pub(crate) struct Leveler {
+    gain: f32,
+    ceiling: f32,
+}
+
+/// Plays the whole recording into the function it is given.
+pub(crate) type Replay<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()>;
+
+impl Leveler {
+    /// Measure the recording (it is played twice).
+    pub(crate) fn plan(ceiling_db: f32, play: Replay) -> Result<Leveler> {
+        let ceiling = 10f32.powf(ceiling_db / 20.0);
+        let mut m = LoudnessMeter::new();
+        play(&mut |b| {
+            b.iter().for_each(|&s| m.push(s));
+            Ok(())
+        })?;
+        let before = m.finish();
+        if before.rms_db < -100.0 {
+            return Err(anyhow!("the take is silent"));
+        }
+        let lin = |db: f32| 10f32.powf(db / 20.0);
+        let gain_db = -20.0 - before.rms_db;
+        // The limiter lowers RMS a little, so correct once.
+        let mut lim = Leveler { gain: lin(gain_db), ceiling }.start();
+        let mut m = LoudnessMeter::new();
+        let mut out = Vec::new();
+        play(&mut |b| {
+            lim.push(b, &mut out);
+            out.drain(..).for_each(|s| m.push(s));
+            Ok(())
+        })?;
+        lim.finish(&mut out);
+        out.iter().for_each(|&s| m.push(s));
+        Ok(Leveler { gain: lin(gain_db - 20.0 - m.finish().rms_db), ceiling })
+    }
+
+    /// Begin the real pass.
+    pub(crate) fn start(&self) -> LevelPass {
+        LevelPass { gain: self.gain, ceil: self.ceiling, held: std::collections::VecDeque::new(), env: 1.0 }
+    }
+}
+
+/// Applies the gain, then a look-ahead peak limiter (5 ms attack ramp, 80 ms release). The
+/// output never exceeds the ceiling and has the same length as the input.
+pub(crate) struct LevelPass {
+    gain: f32,
+    ceil: f32,
+    /// Samples of the last 5 ms with the gain each may have at most.
+    held: std::collections::VecDeque<(f32, f32)>,
+    env: f32,
+}
+
+impl LevelPass {
+    const LOOK: usize = SAMPLE_RATE as usize * 5 / 1000;
+
+    pub(crate) fn push(&mut self, x: &[f32], out: &mut Vec<f32>) {
+        for &s in x {
+            let s = s * self.gain;
+            let t = if s.abs() > self.ceil { self.ceil / s.abs() } else { 1.0 };
+            if t < 1.0 {
+                // Start ramping down before the peak, so it is reached without a sudden step.
+                for (k, h) in self.held.iter_mut().rev().enumerate() {
+                    h.1 = h.1.min(t + (1.0 - t) * ((k + 1) as f32 / Self::LOOK as f32));
+                }
+            }
+            self.held.push_back((s, t));
+            if self.held.len() > Self::LOOK {
+                self.pass_one(out);
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) {
+        while !self.held.is_empty() {
+            self.pass_one(out);
+        }
+    }
+
+    fn pass_one(&mut self, out: &mut Vec<f32>) {
+        if let Some((s, g)) = self.held.pop_front() {
+            let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
+            self.env = if g < self.env { g } else { g + (self.env - g) * rel };
+            out.push((s * self.env).clamp(-self.ceil, self.ceil));
+        }
+    }
+}
+
 /// Make an ACX-ready copy: raise or lower to RMS -20 dB, keep peaks under -3.5 dB with a smooth
 /// look-ahead limiter, 24-bit. Returns the new file's analysis. The noise floor rises with the gain,
-/// so check it in the result.
+/// so check it in the result. Streams the file, so length does not matter.
 pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
-    let (mut x, _) = read_mono(input)?;
-    let before = {
-        let mut m = LoudnessMeter::new();
-        x.iter().for_each(|&s| m.push(s));
-        m.finish()
-    };
-    if before.rms_db < -100.0 {
-        return Err(anyhow!("the take is silent"));
-    }
-    let ceiling = 10f32.powf(-3.5 / 20.0);
-    // Two passes: the limiter lowers RMS a little, so correct once more.
-    let mut gain_db = -20.0 - before.rms_db;
-    let mut out = Vec::new();
-    for _ in 0..2 {
-        let g = 10f32.powf(gain_db / 20.0);
-        out = limit(&x.iter().map(|s| s * g).collect::<Vec<_>>(), ceiling);
-        let mut m = LoudnessMeter::new();
-        out.iter().for_each(|&s| m.push(s));
-        let r = m.finish();
-        gain_db += -20.0 - r.rms_db;
-    }
-    x.clear();
+    let lev = Leveler::plan(-3.5, &mut |sink| read_blocks(input, sink))?;
     let mut w = hound::WavWriter::create(output, RecFormat::Int24.spec())
         .with_context(|| format!("creating {}", output.display()))?;
     let mut m = LoudnessMeter::new();
-    for &s in &out {
-        write(&mut w, RecFormat::Int24, s)?;
-        m.push(s);
-    }
+    let mut lim = lev.start();
+    let mut out = Vec::new();
+    let mut save = |out: &mut Vec<f32>| -> Result<()> {
+        for s in out.drain(..) {
+            write(&mut w, RecFormat::Int24, s)?;
+            m.push(s);
+        }
+        Ok(())
+    };
+    read_blocks(input, &mut |b| {
+        lim.push(b, &mut out);
+        save(&mut out)
+    })?;
+    lim.finish(&mut out);
+    save(&mut out)?;
     w.finalize()?;
     Ok(m.finish())
 }
 
-/// Offline look-ahead peak limiter (5 ms attack ramp, 80 ms release). Output never exceeds `ceil`.
-fn limit(x: &[f32], ceil: f32) -> Vec<f32> {
-    let n = x.len();
-    let look = (SAMPLE_RATE as usize) * 5 / 1000;
-    // Gain each sample needs on its own.
-    let need: Vec<f32> = x.iter().map(|s| if s.abs() > ceil { ceil / s.abs() } else { 1.0 }).collect();
-    // Start ramping the gain down `look` samples before each peak, so the peak is reached
-    // without a sudden step (cost is proportional to the number of over-ceiling samples).
-    let mut g = need.clone();
-    for j in 0..n {
-        let t = need[j];
-        if t < 1.0 {
-            for k in 1..=look.min(j) {
-                let ramp = t + (1.0 - t) * (k as f32 / look as f32);
-                if ramp < g[j - k] {
-                    g[j - k] = ramp;
-                }
-            }
-        }
-    }
-    // Forward pass: smooth release.
-    let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
-    let mut env = 1.0f32;
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        env = if g[i] < env { g[i] } else { g[i] + (env - g[i]) * rel };
-        out.push((x[i] * env).clamp(-ceil, ceil));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_take_ends_before_its_file_is_full() {
+        let hours = |bytes: u64| (1..20).find(|h| super::take_is_full(h * 3600 * 48_000, bytes)).unwrap();
+        assert_eq!((hours(3), hours(4)), (8, 6));
+        for bytes in [3, 4] {
+            // Ten minutes to notice it, also with the window in the tray.
+            let end = super::TAKE_MAX / bytes + 600 * 48_000;
+            assert!(super::fits_wav(end, 1, bytes));
+            assert!(end * bytes + 1_000 < u32::MAX as u64);
+        }
+        assert!(!super::fits_wav(5 * 3600 * 48_000, 2, 3), "five hours of stereo");
+    }
+
     use super::*;
 
     fn sine(freq: f32, db: f32, secs: f32) -> Vec<f32> {
@@ -684,6 +882,54 @@ mod tests {
         assert!((l.lufs - -23.0).abs() < 0.2, "{}", l.lufs);
         assert!((l.rms_db - -23.01).abs() < 0.05, "{}", l.rms_db);
         assert!((l.peak_db - -20.0).abs() < 0.05);
+    }
+
+    /// The whole-file limiter this used to be, to compare with.
+    fn limit(x: &[f32], ceil: f32) -> Vec<f32> {
+        let n = x.len();
+        let look = (SAMPLE_RATE as usize) * 5 / 1000;
+        // Gain each sample needs on its own.
+        let need: Vec<f32> = x.iter().map(|s| if s.abs() > ceil { ceil / s.abs() } else { 1.0 }).collect();
+        // Start ramping the gain down `look` samples before each peak, so the peak is reached
+        // without a sudden step (cost is proportional to the number of over-ceiling samples).
+        let mut g = need.clone();
+        for j in 0..n {
+            let t = need[j];
+            if t < 1.0 {
+                for k in 1..=look.min(j) {
+                    let ramp = t + (1.0 - t) * (k as f32 / look as f32);
+                    if ramp < g[j - k] {
+                        g[j - k] = ramp;
+                    }
+                }
+            }
+        }
+        // Forward pass: smooth release.
+        let rel = (-1.0 / (0.080 * SAMPLE_RATE as f32)).exp();
+        let mut env = 1.0f32;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            env = if g[i] < env { g[i] } else { g[i] + (env - g[i]) * rel };
+            out.push((x[i] * env).clamp(-ceil, ceil));
+        }
+        out
+    }
+
+    #[test]
+    fn streaming_limiter_equals_the_whole_file_one() {
+        let mut x = sine(180.0, -6.0, 2.0);
+        for (i, s) in x.iter_mut().enumerate() {
+            *s *= if (i / 3000) % 5 == 0 { 3.0 } else { 0.4 };
+        }
+        let want = limit(&x, 0.6);
+        let mut lim = LevelPass { gain: 1.0, ceil: 0.6, held: Default::default(), env: 1.0 };
+        let mut got = Vec::new();
+        x.chunks(777).for_each(|c| lim.push(c, &mut got));
+        lim.finish(&mut got);
+        assert_eq!(got.len(), want.len());
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!((a - b).abs() < 1e-6, "sample {i}: {a} {b}");
+        }
     }
 
     #[test]
@@ -708,6 +954,57 @@ mod tests {
         let back = analyse_file(&out).unwrap();
         assert!((back.rms_db - l.rms_db).abs() < 0.05);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A take must be readable while it is still running: that is what is left on disk after
+    /// a crash.
+    #[test]
+    fn unfinished_take_is_readable_on_disk() {
+        let (rec, mut raw, _proc) = Recorder::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("voice-rec-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        rec.start(TakeSpec { dir: dir.clone(), format: RecFormat::Int24, raw: true, processed: false, processed_delay: 0 }).unwrap();
+        for _ in 0..24_000 {
+            raw.push(0.25);
+        }
+        thread::sleep(SAVE_EVERY + Duration::from_millis(600));
+        let copy = dir.join("copy.wav");
+        fs::copy(dir.join("Take 01 - raw.wav"), &copy).unwrap();
+        let (got, _) = read_mono(&copy).unwrap();
+        assert_eq!(got.len(), 24_000);
+        assert!((got[100] - 0.25).abs() < 1e-4);
+        assert!(!rec.control().has_failed());
+        rec.stop().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The disk stalls so long that sound is lost: the take keeps its length, and what comes
+    /// after the hole is at the right place.
+    #[test]
+    fn lost_samples_become_silence_of_the_same_length() {
+        let (tx, mut rx) = RingBuffer::<f32>::new(8);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut tap = Tap { tx, dropped: dropped.clone(), lost: 0 };
+        for i in 1..=20 {
+            tap.push(i as f32);
+        }
+        let mut got: Vec<f32> = Vec::new();
+        while let Ok(x) = rx.pop() {
+            got.extend(real_samples(x));
+        }
+        for x in [21.0, f32::NAN, 23.0] {
+            tap.push(x);
+        }
+        while let Ok(x) = rx.pop() {
+            got.extend(real_samples(x));
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 12);
+        let mut want: Vec<f32> = (1..=8).map(|i| i as f32).collect();
+        want.extend([0.0; 12]);
+        want.extend([21.0, 0.0, 23.0]);
+        assert_eq!(got, want);
+        assert_eq!(gap_len(gap_marker(GAP_MAX)), Some(GAP_MAX));
+        assert_eq!(gap_len(f32::INFINITY), None);
     }
 
     #[test]

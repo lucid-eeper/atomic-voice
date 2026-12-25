@@ -1,0 +1,682 @@
+//! The recording pages driven by real mouse and keyboard events, without a window or audio.
+
+use super::boxes_tests::Rig;
+use super::*;
+use egui::{Event, Key, Modifiers};
+
+const NONE: Modifiers = Modifiers::NONE;
+
+fn rig(page: AppPage) -> Rig {
+    let s = Settings { ws_audiobook: true, ws_booth: true, ws_edit: true, ..Settings::default() };
+    let mut r = Rig::with(s);
+    r.app.page = page;
+    r.rest();
+    r
+}
+
+fn tool(r: &Rig, id: &str) -> Rect {
+    let key = egui::Id::unique(("tool", id));
+    r.ctx.data(|d| d.get_temp::<Rect>(key)).unwrap_or_else(|| panic!("no button {id}"))
+}
+
+fn press(r: &mut Rig, id: &str) {
+    let at = tool(r, id).center();
+    r.click(at);
+}
+
+/// Takes whose files do not exist: enough for the list.
+fn fake_takes(r: &mut Rig, n: usize) {
+    for i in 1..=n {
+        r.app.session_takes.push(TakeReport {
+            name: format!("Take {i:02}"),
+            raw_path: None,
+            processed_path: Some(PathBuf::from(format!("no such take {i}.wav"))),
+            loudness: Loudness { seconds: 61.0, lufs: -19.5, peak_db: -4.0, ..Default::default() },
+            dropped_samples: 0,
+        });
+    }
+    r.app.selected_take = Some(n - 1);
+    r.rest();
+}
+
+#[test]
+fn booth_buttons_do_what_they_say() {
+    let mut r = rig(AppPage::Booth);
+    press(&mut r, "lyrics");
+    assert!(r.app.s.booth_show_lyrics);
+    r.click(Pos2::new(150.0, 300.0));
+    r.step(NONE, vec![Event::Text("la la".into())]);
+    assert_eq!(r.app.s.booth_lyrics, "la la");
+    // Typing a space in the lyrics must not start a take.
+    r.step(NONE, vec![Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: NONE }, Event::Text(" ".into())]);
+    assert_eq!(r.app.s.booth_lyrics, "la la ");
+    assert!(!r.app.tk.want && matches!(r.app.state, EngineState::Stopped));
+    press(&mut r, "lyrics");
+    press(&mut r, "freq");
+    assert!(!r.app.s.booth_show_lyrics && r.app.s.booth_show_freq);
+    r.app.s.ns_mode = NsMode::Light as u32;
+    press(&mut r, "sing");
+    assert_eq!(r.app.s.ns_mode, NsMode::Off as u32);
+}
+
+#[test]
+fn one_of_the_two_files_is_always_kept() {
+    let mut r = rig(AppPage::Booth);
+    assert!(r.app.s.rec_raw && r.app.s.rec_processed);
+    press(&mut r, "KEEP THE RAW MIC");
+    assert!(!r.app.s.rec_raw && r.app.s.rec_processed);
+    press(&mut r, "KEEP THE FINISHED VOICE");
+    assert!(r.app.s.rec_raw && !r.app.s.rec_processed);
+    press(&mut r, "KEEP THE RAW MIC");
+    assert!(!r.app.s.rec_raw && r.app.s.rec_processed);
+}
+
+#[test]
+fn takes_are_listed_newest_first_and_picked_with_a_click() {
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(1080.0, 660.0), egui::vec2(880.0, 540.0)] {
+        let mut r = rig(AppPage::Booth);
+        r.size = size;
+        fake_takes(&mut r, 12);
+        let at = |r: &Rig, i: usize| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("take", i))));
+        let (new, old) = (at(&r, 11).unwrap(), at(&r, 10).unwrap());
+        assert!(new.top() < old.top() && new.right() <= size.x && new.left() > size.x * 0.5);
+        assert!(at(&r, 0).is_none(), "takes out of sight are not drawn");
+        r.click(old.left_top() + egui::vec2(90.0, 20.0));
+        assert_eq!(r.app.selected_take, Some(10));
+        // Everything that is left keeps its place in the window.
+        if size.y > 600.0 {
+            for id in ["KEEP THE RAW MIC", "KEEP THE FINISHED VOICE", "folder", "record", "start_over", "play_take"] {
+                let b = tool(&r, id);
+                assert!(b.left() >= 0.0 && b.right() <= size.x && b.bottom() <= size.y, "{id} {b:?} in {size:?}");
+            }
+        }
+    }
+}
+
+/// Draws until `done`, as the folder is looked at about once a second.
+fn wait_for(r: &mut Rig, what: &str, done: impl Fn(&VoiceApp) -> bool) {
+    for _ in 0..400 {
+        r.step(NONE, vec![]);
+        if done(&r.app) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{what}: {:?}", r.app.session_takes.iter().map(|t| &t.name).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_take_list_follows_the_save_folder() {
+    let dir = std::env::temp_dir().join(format!("av_take_list_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = rig(AppPage::Booth);
+    let file = |i: usize, kind: &str| dir.join(format!("Take {i:02} - {kind}.wav"));
+    let add = |r: &mut Rig, i: usize| {
+        for kind in ["raw", "processed"] {
+            std::fs::write(file(i, kind), [0u8; 64]).unwrap();
+        }
+        r.app.session_takes.push(TakeReport { name: format!("Take {i:02}"), raw_path: Some(file(i, "raw")), processed_path: Some(file(i, "processed")), loudness: Default::default(), dropped_samples: 0 });
+    };
+    let names = |a: &VoiceApp| a.session_takes.iter().map(|t| t.name[5..].to_string()).collect::<Vec<_>>().join(" ");
+    for i in 1..=4 {
+        add(&mut r, i);
+    }
+    r.app.selected_take = Some(3);
+    // The first look has to have seen them.
+    r.step(NONE, vec![]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // One of its two files is not the whole take.
+    std::fs::remove_file(file(2, "processed")).unwrap();
+    wait_for(&mut r, "raw is left", |a| a.take_file(1) == Some(file(2, "raw")));
+    assert_eq!(names(&r.app), "01 02 03 04");
+    std::fs::remove_file(file(2, "raw")).unwrap();
+    wait_for(&mut r, "take 2 gone", |a| names(a) == "01 03 04");
+    assert_eq!(r.app.selected_take, Some(2), "still take 4");
+
+    // The picked one goes: the pick moves to its neighbour. Moved back, it returns in its place.
+    let away = dir.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    for kind in ["raw", "processed"] {
+        std::fs::rename(file(4, kind), away.join(kind)).unwrap();
+    }
+    wait_for(&mut r, "take 4 gone", |a| names(a) == "01 03");
+    assert_eq!(r.app.selected_take, Some(1));
+    add(&mut r, 2);
+    wait_for(&mut r, "a new take 2", |a| names(a) == "01 03 02");
+    for kind in ["raw", "processed"] {
+        std::fs::rename(away.join(kind), file(4, kind)).unwrap();
+    }
+    wait_for(&mut r, "take 4 back", |a| names(a) == "01 03 04 02");
+
+    // All of them, while the page is not open: noticed on coming back.
+    r.app.page = AppPage::Chain;
+    r.step(NONE, vec![]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    r.app.page = AppPage::Booth;
+    wait_for(&mut r, "all gone", |a| a.session_takes.is_empty());
+    assert_eq!(r.app.selected_take, None);
+    press(&mut r, "play_take");
+}
+
+#[test]
+fn record_without_devices_does_nothing_bad() {
+    let mut r = rig(AppPage::Booth);
+    r.app.s.input_device.clear();
+    r.app.s.output_device.clear();
+    press(&mut r, "record");
+    r.key(NONE, Key::Space);
+    assert!(!r.app.tk.want && matches!(r.app.state, EngineState::Stopped));
+    // Playing with no take, and starting over with no take
+    press(&mut r, "play_take");
+    press(&mut r, "start_over");
+    assert!(r.app.session_takes.is_empty());
+}
+
+/// A book of three chapters, put in directly: opening one would write it to disk.
+fn open_test_book(r: &mut Rig) {
+    let para = "One two three four five six. Seven eight nine ten eleven twelve! ".repeat(12);
+    let text: Vec<String> = (1..=3).map(|c| format!("Chapter {c}: Number {c}\n\n{para}\n\n{para}")).collect();
+    r.app.reader_doc = ReaderDoc::from_text("Test book", text.join("\n\n"));
+    r.app.reader_doc_gen += 1;
+    r.app.chapter_rec_counts = vec![0; 3];
+    r.app.reader_follower.jump_to(&r.app.reader_doc, 0);
+    r.rest();
+}
+
+#[test]
+fn chapters_pages_and_words_move_the_reader() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    assert_eq!(r.app.reader_doc.chapters.len(), 3);
+    let second = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("chapter", 1usize)))).unwrap();
+    r.click(second.center());
+    assert_eq!(r.app.reader_follower.cursor, r.app.reader_doc.chapters[1].start_word);
+    let page = r.app.reader_follower.current_page;
+    r.key(NONE, Key::ArrowRight);
+    assert_eq!(r.app.reader_follower.current_page, page + 1);
+    press(&mut r, "page_back");
+    assert_eq!(r.app.reader_follower.current_page, page);
+    // A click on a line of the page goes to the word there.
+    let before = r.app.reader_follower.cursor;
+    r.click(Pos2::new(480.0, 420.0));
+    assert!(r.app.reader_follower.cursor != before);
+    let word = r.app.reader_follower.cursor;
+    press(&mut r, "retake");
+    assert!(r.app.reader_follower.cursor <= word);
+}
+
+#[test]
+fn the_page_looks_the_way_it_is_set() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    assert_eq!(r.app.s.reader_font_size, 22.0);
+    press(&mut r, "text_more");
+    assert_eq!(r.app.s.reader_font_size, 24.0);
+    for _ in 0..12 {
+        press(&mut r, "text_less");
+    }
+    assert_eq!(r.app.s.reader_font_size, 14.0);
+    press(&mut r, "WHITE PAGE");
+    assert!(r.app.s.reader_white_pages);
+    let on = r.app.s.reader_follow_voice;
+    press(&mut r, "follow");
+    assert_eq!(r.app.s.reader_follow_voice, !on);
+    press(&mut r, "hide_chapters");
+    assert!(!r.app.book_show_chapters);
+    press(&mut r, "show_chapters");
+    assert!(r.app.book_show_chapters);
+}
+
+#[test]
+fn editing_the_text_can_be_cancelled() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let text = r.app.reader_doc.raw_text.clone();
+    press(&mut r, "open_book");
+    assert!(r.app.menu.is_some_and(|(m, _)| m == super::shell::Menu::Book));
+    r.key(NONE, Key::Escape);
+    assert!(r.app.menu.is_none());
+    r.app.reader_edit_mode = true;
+    r.app.reader_edit_buf = "something else".into();
+    r.rest();
+    press(&mut r, "edit_cancel");
+    assert!(!r.app.reader_edit_mode && r.app.reader_doc.raw_text == text);
+}
+
+#[test]
+fn pages_draw_at_every_size_without_a_book_or_takes() {
+    for page in [AppPage::Audiobook, AppPage::Booth, AppPage::Edit, AppPage::Workspaces] {
+        for size in [egui::vec2(1920.0, 1200.0), egui::vec2(1080.0, 660.0), egui::vec2(880.0, 540.0), egui::vec2(590.0, 360.0)] {
+            let mut r = rig(page);
+            r.size = size;
+            r.rest();
+            open_test_book(&mut r);
+        }
+    }
+}
+
+/// Two seconds of a quiet tone, opened in the editor.
+fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    (0..96_000).for_each(|i| w.write_sample(((i as f32 * 0.03).sin() * 8_000.0) as i16).unwrap());
+    w.finalize().unwrap();
+    r.app.edit_open(path.clone());
+    wait_open(r);
+    path
+}
+
+fn wait_open(r: &mut Rig) {
+    for _ in 0..400 {
+        r.rest();
+        if r.app.ed.src.is_some() && !r.app.ed.opening() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the sound did not open: {:?}", r.app.ed.status);
+}
+
+#[test]
+fn editor_selects_moves_edges_changes_level_and_asks_before_dropping_edits() {
+    let mut r = rig(AppPage::Edit);
+    open_test_sound(&mut r, "one.wav");
+    let y = 450.0;
+    r.drag(Pos2::new(360.0, y), Pos2::new(720.0, y));
+    let (a, b) = r.app.ed.sel.unwrap();
+    assert!((a as i64 - 24_000).abs() < 200 && (b as i64 - 48_000).abs() < 200, "{a} {b}");
+    // The right edge moves, the left one stays.
+    r.drag(Pos2::new(721.0, y), Pos2::new(1080.0, y));
+    let (a2, b2) = r.app.ed.sel.unwrap();
+    assert!(a2 == a && (b2 as i64 - 72_000).abs() < 200, "{a2} {b2}");
+    // APPLY LEVEL waits for a level.
+    let whole = r.app.ed.tl.clone();
+    press(&mut r, "apply_level");
+    assert_eq!(r.app.ed.tl, whole);
+    r.app.ed.level = -6.0;
+    r.rest();
+    press(&mut r, "apply_level");
+    assert!(r.app.ed.tl != whole && r.app.ed.level == 0.0);
+    press(&mut r, "undo");
+    assert_eq!(r.app.ed.tl, whole);
+    let fit = r.app.ed.fpp;
+    press(&mut r, "zoom_in");
+    assert!(r.app.ed.fpp < fit);
+    press(&mut r, "zoom_fit");
+    assert_eq!(r.app.ed.fpp, fit);
+    press(&mut r, "delete");
+    assert_eq!(r.app.ed.tl.len(), 96_000 - (b2 - a2));
+
+    // Another file asks first: keeping, then dropping.
+    let two = r.app.ed.src.as_ref().unwrap().original.with_file_name("two.wav");
+    std::fs::copy(&r.app.ed.src.as_ref().unwrap().original, &two).unwrap();
+    r.app.edit_open(two.clone());
+    r.rest();
+    press(&mut r, "ask_keep");
+    assert!(r.app.ed.src.as_ref().unwrap().original != two && !r.app.ed.opening());
+    r.app.edit_open(two.clone());
+    r.rest();
+    press(&mut r, "ask_open");
+    wait_open(&mut r);
+    assert_eq!(r.app.ed.src.as_ref().unwrap().original, two);
+    assert_eq!(r.app.ed.tl.len(), 96_000);
+}
+
+#[test]
+fn settings_change_what_they_say_and_every_section_draws() {
+    let mut r = rig(AppPage::Workspaces);
+    for sec in SettingsSection::ALL {
+        press(&mut r, sec.name());
+        assert!(r.app.settings_section == sec, "{}", sec.name());
+    }
+    // A choice of pictures counts for every page, and the earlier version gets the closest one.
+    use crate::settings::{VisualPanel, VisualStyle, VoicePictures};
+    r.app.s.visual_overrides.set(VisualPanel::Wave, Some(VisualStyle::Realistic));
+    press(&mut r, SettingsSection::Appearance.name());
+    let dots = segment(&r, "pictures", 1);
+    r.click(dots);
+    assert!(r.app.s.voice_pictures == VoicePictures::Dots && r.app.dots());
+    assert_eq!(r.app.s.visual_style, VisualStyle::Blueprint);
+    assert_eq!(r.app.s.visual_overrides, Default::default());
+    let studio = segment(&r, "pictures", 0);
+    r.click(studio);
+    use crate::settings::WaveMotion;
+    assert!(r.app.s.wave_movement == WaveMotion::Scrolling && !r.app.steady());
+    let slow = segment(&r, "wave_speed", 0);
+    r.click(slow);
+    assert_eq!(r.app.rows_per_point(), 4.0);
+    let steady = segment(&r, "motion", 1);
+    r.click(steady);
+    assert!(r.app.s.wave_movement == WaveMotion::Steady && r.app.steady());
+    r.app.s.wave_movement = WaveMotion::Scrolling;
+    r.app.motion.get_mut().calm = true;
+    assert!(r.app.steady(), "Windows asks for fewer animations");
+    assert_eq!((r.app.s.voice_pictures, r.app.s.visual_style), (VoicePictures::Studio, VisualStyle::Realistic));
+}
+
+fn segment(r: &Rig, id: &str, i: usize) -> Pos2 {
+    r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", id, i)))).unwrap_or_else(|| panic!("no choice {id} {i}")).center()
+}
+
+#[test]
+fn setup_guide_goes_forward_back_and_can_be_skipped() {
+    let mut r = rig(AppPage::Chain);
+    r.app.setup_step = Some(0);
+    r.rest();
+    for step in 1..5 {
+        press(&mut r, "NEXT");
+        assert_eq!(r.app.setup_step, Some(step));
+    }
+    press(&mut r, "BACK");
+    assert_eq!(r.app.setup_step, Some(3));
+    press(&mut r, "NEXT");
+    press(&mut r, "FINISH");
+    assert_eq!(r.app.setup_step, None);
+}
+
+/// With audio off and nothing going on, no page may ask to be drawn again by itself.
+#[test]
+fn idle_pages_do_not_redraw() {
+    for page in [AppPage::Chain, AppPage::Booth, AppPage::Audiobook, AppPage::Edit, AppPage::Workspaces] {
+        let mut r = rig(page);
+        // Edit may be reopening the last session's file (another test's); that is not idle.
+        for _ in 0..500 {
+            if !r.app.edit_opening() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            r.rest();
+        }
+        // Frames without any input: every event is answered with one more frame.
+        let mut wait = std::time::Duration::ZERO;
+        for _ in 0..10 {
+            r.time += 1.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)), time: Some(r.time), ..Default::default() };
+            let (app, frame) = (&mut r.app, &mut r.frame);
+            let mut out = r.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+            out.textures_delta.clear();
+            wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(wait > std::time::Duration::from_secs(3600), "{} asks for another frame after {wait:?}: {:?}", page.tab_name(), r.ctx.repaint_causes());
+    }
+}
+
+/// A tool covers its page and no other, so Settings can be reached to get a speech model.
+#[test]
+fn opening_another_page_closes_the_tool() {
+    let mut r = rig(AppPage::Chain);
+    r.app.open_voice_check();
+    r.rest();
+    assert!(r.app.tool.is_some(), "it stays on its own page");
+    r.app.page = AppPage::Workspaces;
+    r.rest();
+    assert!(r.app.tool.is_none());
+    r.app.open_voice_check();
+    r.rest();
+    assert!(r.app.tool.is_some(), "it opens again on another page");
+    r.step(NONE, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE }]);
+    r.rest();
+    assert!(r.app.tool.is_none());
+}
+
+/// To an app and back, with a change made by hand on the way, and never during a check.
+#[test]
+fn an_app_brings_its_preset_and_takes_it_away() {
+    let mut r = rig(AppPage::Workspaces);
+    r.app.s.ensure_presets_seeded();
+    assert!(r.app.s.load_custom_preset("NATURAL"));
+    r.app.s.comp_ratio = 7.5;
+    let rule = |exe: &str, preset: &str| crate::settings::AppPreset { exe: exe.into(), name: exe.into(), preset: preset.into() };
+    r.app.s.app_presets = vec![rule("call.exe", "NOISY"), rule("stream.exe", "BROADCAST")];
+    let go = |r: &mut Rig, exe: Option<&str>| {
+        r.app.apps.pretend(exe);
+        r.app.tick_apps();
+        r.rest();
+        r.app.tick_apps();
+        (r.app.s.preset.clone(), r.app.s.comp_ratio)
+    };
+    let noisy = r.app.s.custom_presets.iter().find(|p| p.name == "NOISY").unwrap().comp_ratio;
+    assert_eq!(go(&mut r, Some("call.exe")), ("custom:NOISY".into(), noisy));
+    assert_eq!(r.app.settings_to_save().comp_ratio, 7.5, "the own sound is saved");
+    assert_eq!(go(&mut r, Some("stream.exe")).0, "custom:BROADCAST");
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    // A change for the call is there again in the next one, and only there.
+    go(&mut r, Some("call.exe"));
+    r.app.s.comp_ratio = 3.25;
+    go(&mut r, Some("stream.exe"));
+    assert_eq!(go(&mut r, Some("call.exe")), ("custom:NOISY".into(), 3.25));
+    assert_eq!(go(&mut r, None).1, 7.5);
+    // A slider moved during the call does not take the own sound away, also when quitting then.
+    go(&mut r, Some("call.exe"));
+    r.app.s.comp_ratio = 4.75;
+    assert_eq!(r.app.settings_to_save().comp_ratio, 7.5);
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    // Giving the preset another name is not choosing another one.
+    go(&mut r, Some("call.exe"));
+    let old = r.app.s.preset.trim_start_matches("custom:").to_string();
+    r.app.s.rename_custom_preset(&old, "CALLS");
+    assert_eq!(r.app.s.preset, "custom:CALLS");
+    assert_eq!(r.app.settings_to_save().preset, "custom:NATURAL");
+    assert_eq!(go(&mut r, None), ("custom:NATURAL".into(), 7.5));
+    r.app.s.rename_custom_preset("CALLS", &old);
+    // Another preset chosen by hand stays.
+    go(&mut r, Some("call.exe"));
+    r.app.s.load_custom_preset("BROADCAST");
+    assert_eq!(r.app.settings_to_save().preset, "custom:BROADCAST");
+    assert_eq!(go(&mut r, None).0, "custom:BROADCAST");
+    r.app.s.load_custom_preset("NATURAL");
+    // Not while a tool is open.
+    r.app.open_voice_check();
+    r.app.apps.pretend(Some("call.exe"));
+    r.app.tick_apps();
+    assert_eq!(r.app.s.preset, "custom:NATURAL");
+    // A preset that is deleted takes its apps along.
+    r.app.s.delete_custom_preset("NOISY");
+    assert_eq!(r.app.s.app_presets.len(), 1);
+}
+
+/// Click a word, write how to say it: it is there next time, in the panel and on the page.
+#[test]
+fn a_word_note_is_written_shown_and_kept() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let at = r.app.reader_doc.tokens.iter().position(|t| t.word == "three").unwrap();
+    r.app.reader_follower.jump_to(&r.app.reader_doc, at);
+    r.rest();
+    press(&mut r, "words");
+    r.rest();
+    assert!(r.app.tool.is_some(), "open");
+    assert!(r.ctx.egui_wants_keyboard_input(), "ready to type");
+    r.step(NONE, vec![egui::Event::Text("thr-EE".into())]);
+    r.rest();
+    assert_eq!(r.app.word_notes.get("Three,"), Some("thr-EE"));
+    r.key(NONE, Key::Escape);
+    r.rest();
+    assert!(r.app.tool.is_none());
+    let dir = super::play::app_data_dir().unwrap();
+    assert_eq!(crate::wordnotes::WordNotes::load(&dir).get("three"), Some("thr-EE"));
+}
+
+/// Without devices nothing starts, and the list comes back. With a take it is ticked off.
+#[test]
+fn reading_a_slip_again_comes_back_to_the_list() {
+    for take in [false, true] {
+        let mut r = rig(AppPage::Audiobook);
+        r.app.s.input_device.clear();
+        r.app.s.output_device.clear();
+        open_test_book(&mut r);
+        let Some(super::tools::Tool::Script(c)) = Some(super::tools::tests::checked(5)) else { unreachable!() };
+        r.app.read_again(c, 5);
+        assert!(r.app.tool.is_none());
+        assert_eq!(Some(r.app.reader_follower.cursor), r.app.reader_doc.sentence_start(5));
+        if take {
+            r.app.pretend_recorded();
+            r.app.take_book.add_take("Take 2".into(), "b.wav".into(), &[(5, 0.0, 2.0)]);
+        }
+        r.rest();
+        assert_eq!(r.app.redone(), Some(if take { vec![5] } else { vec![] }));
+    }
+}
+
+/// Two of three chapters recorded: two files, and a way to what is missing.
+#[cfg(windows)]
+#[test]
+fn a_recorded_book_becomes_files() {
+    let mut r = rig(AppPage::Audiobook);
+    open_test_book(&mut r);
+    let dir = super::play::app_data_dir().unwrap().join("whole-book");
+    std::fs::create_dir_all(&dir).unwrap();
+    r.app.s.rec_dir = dir.display().to_string();
+    let doc = r.app.reader_doc.clone();
+    let wav = dir.join("take.wav");
+    let mut marks = Vec::new();
+    for ch in &doc.chapters[..2] {
+        for s in crate::bookout::to_read(&doc, ch) {
+            let t = marks.len() as f64;
+            marks.push((s, t, t + 1.0));
+        }
+    }
+    // Leave out the last sentence of chapter 2.
+    let last = marks.pop().unwrap().0;
+    let x: Vec<f32> = (0..(marks.len() + 1) * 48_000).map(|i| (i as f32 * 0.02).sin() * if i % 48_000 > 14_000 { 0.2 } else { 0.0002 }).collect();
+    crate::file::write_mono_48k(&wav, &x).unwrap();
+    r.app.take_book.add_take("Take 01".into(), wav, &marks);
+    press(&mut r, "save_book");
+    r.rest();
+    press(&mut r, "book_go_1");
+    r.rest();
+    assert!(r.app.tool.is_none());
+    assert_eq!(r.app.reader_doc.tokens[r.app.reader_follower.cursor].sentence_id, last);
+    press(&mut r, "save_book");
+    r.rest();
+    press(&mut r, "book_save");
+    for _ in 0..3000 {
+        if r.app.book_made().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    let made = r.app.book_made().expect("files");
+    assert_eq!(made.iter().map(|m| m.file.as_str()).collect::<Vec<_>>(), ["01_Chapter-1-Number-1.mp3"], "{made:?}");
+    assert!(made[0].result.is_ok(), "{made:?}");
+    assert!(dir.join("Test book for ACX").join(&made[0].file).is_file());
+    r.rest();
+    // CHECK opens the script check, and closing it comes back here.
+    press(&mut r, "book_check_0");
+    r.rest();
+    assert!(matches!(r.app.tool, Some(super::tools::Tool::Script(_))));
+    r.key(NONE, Key::Escape);
+    r.rest();
+    assert!(r.app.book_made().is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The whole way: open a file, run it, open the result. The original is untouched.
+#[test]
+fn a_file_goes_through_the_chain_and_opens() {
+    let mut r = rig(AppPage::Edit);
+    r.app.s.ns_mode = crate::params::NsMode::Light as u32;
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("take - raw.wav");
+    let x: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.03).sin() * 0.2).collect();
+    crate::file::write_mono_48k(&path, &x).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    r.app.edit_open(path.clone());
+    wait_open(&mut r);
+    press(&mut r, "chain");
+    r.rest();
+    press(&mut r, "redo_go");
+    for _ in 0..1000 {
+        if r.app.redo_done().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    let out = r.app.redo_done().expect("a new file");
+    assert_eq!(out, dir.join("take - raw (chain).wav"));
+    r.rest();
+    press(&mut r, "redo_open");
+    wait_open(&mut r);
+    assert!(r.app.tool.is_none());
+    let src = r.app.ed.src.clone().unwrap();
+    assert_eq!((src.original.clone(), src.frames), (out, 96_000));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+/// Three "words" with 2.5 s and 0.5 s between them.
+#[test]
+fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
+    let mut r = rig(AppPage::Edit);
+    let dir = super::play::app_data_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pauses.wav");
+    let mut x = Vec::new();
+    for gap in [1.0f32, 2.5, 0.5, 1.0] {
+        x.extend((0..(gap * 48_000.0) as usize).map(|i| ((i * 7919) % 101) as f32 * 1e-5));
+        if x.len() < 48_000 * 7 {
+            x.extend((0..48_000).map(|i| (i as f32 * 0.02).sin() * 0.3 * (i as f32 / 2_000.0).min((48_000 - i) as f32 / 2_000.0).min(1.0)));
+        }
+    }
+    crate::file::write_mono_48k(&path, &x).unwrap();
+    r.app.edit_open(path);
+    wait_open(&mut r);
+    let whole = r.app.ed.tl.clone();
+    press(&mut r, "tidy");
+    assert!(r.app.tool.is_some());
+    for _ in 0..500 {
+        if !r.app.tidy_working() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        r.rest();
+    }
+    r.rest();
+    press(&mut r, "tidy_go");
+    r.rest();
+    assert!(r.app.tool.is_none());
+    let cut = (whole.len() - r.app.ed.tl.len()) as f32 / 48_000.0;
+    assert!((cut - 1.0).abs() < 0.15, "{cut} s shorter, {:?}", r.app.ed.status);
+    press(&mut r, "undo");
+    assert_eq!(r.app.ed.tl, whole);
+}
+
+#[test]
+fn every_tool_opens_from_the_plus_menu() {
+    use settings_ui::GoTool;
+    let mut r = rig(AppPage::Chain);
+    // No file and no take: those only go to the right page. (The book is the sample.)
+    for t in GoTool::ALL {
+        r.app.go_to_tool(t);
+        r.rest();
+        assert!(r.app.page == t.page(), "{t:?}");
+        let book = matches!(t, GoTool::WordNotes | GoTool::SaveBook);
+        assert_eq!(r.app.tool.is_some(), book || t == GoTool::VoiceCheck, "{t:?}");
+        r.app.tool = None;
+    }
+    open_test_book(&mut r);
+    let f = open_test_sound(&mut r, "plus.wav");
+    for t in [GoTool::CleanUp, GoTool::UseChain, GoTool::WordNotes, GoTool::SaveBook] {
+        // From another tool on another page.
+        r.app.go_to_tool(GoTool::VoiceCheck);
+        r.rest();
+        r.app.go_to_tool(t);
+        r.rest();
+        assert!(r.app.page == t.page() && r.app.tool.is_some(), "{t:?}");
+    }
+    r.app.tool = None;
+    r.rest();
+    // All pages open: the + is still there and opens the list.
+    assert_eq!(r.app.open_tabs().len(), 4);
+    let plus = r.app.add_anchor.center();
+    r.click(plus);
+    r.rest();
+    assert!(r.app.add_menu_open);
+    let _ = std::fs::remove_file(f);
+}

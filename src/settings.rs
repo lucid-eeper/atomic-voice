@@ -78,7 +78,55 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// How the pictures of your voice on the CHAIN page are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VoicePictures {
+    /// True waveforms with dB scales.
+    #[default]
+    Studio,
+    /// The lighter, decorative dot pattern.
+    Dots,
+}
+
+/// How the live waves move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WaveMotion {
+    /// The whole wave travels.
+    #[default]
+    Scrolling,
+    /// The wave stays in place and a line crosses it, drawing the new sound.
+    Steady,
+}
+
+/// How fast a scrolling wave travels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WaveSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+/// The two ways to look at the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ChainView {
+    /// One wave passing through a column per effect.
+    #[default]
+    Voice,
+    /// Boxes and wires.
+    Boxes,
+}
+
+/// While `exe` is in use, `preset` is on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppPreset {
+    pub exe: String,
+    /// As shown.
+    pub name: String,
+    pub preset: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomPreset {
     pub name: String,
@@ -244,6 +292,8 @@ pub struct Settings {
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
     pub mute_key_mods: u32,
     pub mute_key_vk: u32,
+    /// The mic is open only while the shortcut is held.
+    pub mute_key_hold: bool,
     /// Show the red MIC MUTED overlay while muted; where the user put it (screen px, None =
     /// top centre) and its size in percent.
     pub mute_overlay: bool,
@@ -252,6 +302,9 @@ pub struct Settings {
     /// Icon-only overlay instead of the MIC MUTED box, and whether it flashes.
     pub mute_overlay_icon: bool,
     pub mute_overlay_flash: bool,
+    /// Say so on screen when someone talks while muted. None = never chosen: the same as
+    /// the indicator, so whoever switched that off gets nothing new on screen.
+    pub mute_talk_notice: Option<bool>,
     pub preset: String,
 
     pub bypass: bool,
@@ -291,6 +344,8 @@ pub struct Settings {
     pub monitor_gain_db: f32,
     pub monitor_processed: bool,
     pub custom_presets: Vec<CustomPreset>,
+    /// Presets that come on with an app.
+    pub app_presets: Vec<AppPreset>,
     pub presets_seeded: bool,
     pub graph_nodes: Vec<BlueprintNode>,
     pub graph_wires: Vec<BlueprintWire>,
@@ -318,12 +373,28 @@ pub struct Settings {
     pub reader_follow_voice: bool,
 
     pub patch_inspector_h: f32,
+    pub voice_pictures: VoicePictures,
+    pub wave_movement: WaveMotion,
+    pub wave_speed: WaveSpeed,
+    pub chain_view: ChainView,
+    /// Height of the effect editor on the CHAIN page; 0 = follow the window.
+    pub chain_editor_h: f32,
+    /// Boxes view: the controls of the selected box are shown beside the canvas.
+    pub chain_details: bool,
+    pub chain_grid: bool,
+    /// Boxes view: points per layout unit; 0 = work it out from the layout (`chain::box_space`).
+    pub chain_space: (f32, f32),
     pub patch_presets_w: f32,
     pub studio_split_ratio: f32,
     /// Height of the Audiobook waveform (drag the grip under it).
     pub ab_wave_h: f32,
     /// Height of the Booth frequency analyser (drag the grip above it).
     pub booth_freq_h: f32,
+    /// BOOTH: the frequency analyser under the wave is shown.
+    pub booth_show_freq: bool,
+    /// BOOTH lyrics pad: shown, and its text.
+    pub booth_show_lyrics: bool,
+    pub booth_lyrics: String,
 
     pub fx_on: bool,
     pub fx_preset: u32,
@@ -403,11 +474,13 @@ impl Settings {
             speech_model: String::new(),
             mute_key_mods: 0,
             mute_key_vk: 0,
+            mute_key_hold: false,
             mute_overlay: true,
             mute_overlay_pos: None,
             mute_overlay_scale: 100,
             mute_overlay_icon: false,
             mute_overlay_flash: true,
+            mute_talk_notice: None,
             preset: String::new(),
             bypass: r(&p.bypass),
             muted: r(&p.muted),
@@ -444,6 +517,7 @@ impl Settings {
             monitor_gain_db: p.monitor_gain_db.get(),
             monitor_processed: r(&p.monitor_processed),
             custom_presets: Vec::new(),
+            app_presets: Vec::new(),
             presets_seeded: false,
             graph_nodes: Self::default_graph().0,
             graph_wires: Self::default_graph().1,
@@ -452,16 +526,27 @@ impl Settings {
             reader_text: crate::reader::DEFAULT_SAMPLE_TEXT.to_string(),
             reader_word_idx: 0,
             reader_wpm: 155.0,
-            reader_font_size: 18.5,
+            reader_font_size: 22.0,
             reader_white_pages: false,
             reader_page_view: true,
             pdf_zoom: 1.0,
             reader_follow_voice: true,
             patch_inspector_h: 286.0,
+            voice_pictures: VoicePictures::default(),
+            wave_movement: WaveMotion::default(),
+            wave_speed: WaveSpeed::default(),
+            chain_view: ChainView::default(),
+            chain_editor_h: 0.0,
+            chain_details: true,
+            chain_grid: true,
+            chain_space: (0.0, 0.0),
             patch_presets_w: 250.0,
             studio_split_ratio: 0.64,
             ab_wave_h: 120.0,
             booth_freq_h: 96.0,
+            booth_show_freq: false,
+            booth_show_lyrics: false,
+            booth_lyrics: String::new(),
             fx_on: r(&p.fx_on),
             fx_preset: 0,
             fx_pitch_st: p.fx_pitch_st.get(),
@@ -487,17 +572,42 @@ impl Settings {
         }
     }
 
+    /// Up to v0.2.32 the starting layout had boxes on top of each other. A chain whose boxes
+    /// still sit exactly there gets the new places; one moved box means it was arranged by hand.
+    pub fn refresh_old_default_layout(&mut self) {
+        const OLD: [(BlueprintKind, f32, f32); 9] = [
+            (BlueprintKind::Input, 0.02, 0.30),
+            (BlueprintKind::Denoise, 0.17, 0.14),
+            (BlueprintKind::Gate, 0.34, 0.14),
+            (BlueprintKind::Eq, 0.24, 0.50),
+            (BlueprintKind::DeEss, 0.41, 0.50),
+            (BlueprintKind::Comp, 0.56, 0.50),
+            (BlueprintKind::Limiter, 0.69, 0.26),
+            (BlueprintKind::Output, 0.84, 0.26),
+            (BlueprintKind::Studio, 0.84, 0.64),
+        ];
+        let (new, wires) = Self::default_graph();
+        let untouched = self.graph_nodes.len() == OLD.len()
+            && self.graph_wires == wires
+            && self.graph_nodes.iter().zip(&new).zip(&OLD).all(|((n, d), o)| {
+                n.id == d.id && n.kind == o.0 && (n.x - o.1).abs() < 1e-4 && (n.y - o.2).abs() < 1e-4
+            });
+        if untouched {
+            self.graph_nodes = new;
+        }
+    }
+
     pub fn default_graph() -> (Vec<BlueprintNode>, Vec<BlueprintWire>) {
         let nodes = vec![
-            BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.30 },
-            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.17, y: 0.14 },
-            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.34, y: 0.14 },
-            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.24, y: 0.50 },
-            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.41, y: 0.50 },
-            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.56, y: 0.50 },
-            BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.69, y: 0.26 },
-            BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.84, y: 0.26 },
-            BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.84, y: 0.64 },
+            BlueprintNode { id: 1, kind: BlueprintKind::Input, x: 0.02, y: 0.12 },
+            BlueprintNode { id: 3, kind: BlueprintKind::Denoise, x: 0.235, y: 0.12 },
+            BlueprintNode { id: 4, kind: BlueprintKind::Gate, x: 0.45, y: 0.12 },
+            BlueprintNode { id: 5, kind: BlueprintKind::Eq, x: 0.665, y: 0.12 },
+            BlueprintNode { id: 6, kind: BlueprintKind::DeEss, x: 0.08, y: 0.62 },
+            BlueprintNode { id: 7, kind: BlueprintKind::Comp, x: 0.295, y: 0.62 },
+            BlueprintNode { id: 8, kind: BlueprintKind::Limiter, x: 0.51, y: 0.62 },
+            BlueprintNode { id: 9, kind: BlueprintKind::Output, x: 0.725, y: 0.62 },
+            BlueprintNode { id: 10, kind: BlueprintKind::Studio, x: 0.725, y: 1.0 },
         ];
         let wires = vec![
             BlueprintWire { from: 1, to: 3 },
@@ -512,62 +622,10 @@ impl Settings {
         (nodes, wires)
     }
 
-    /// Walk the wired path from `Input` to `Output` and return `Some(stages)` if connected.
+    /// The effects between `Input` and `Output` in order, or `None` if no wire path joins them.
     pub fn trace_chain(&self) -> Option<Vec<StageKind>> {
-        let start = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Input).map(|n| n.id)?;
-        let end = self.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Output).map(|n| n.id)?;
-        let mut visited = vec![start];
-        let mut stages = Vec::new();
-        if self.dfs_chain(start, end, &mut visited, &mut stages) {
-            Some(stages)
-        } else {
-            None
-        }
-    }
-
-    fn dfs_chain(
-        &self,
-        cur: u32,
-        end: u32,
-        visited: &mut Vec<u32>,
-        stages: &mut Vec<StageKind>,
-    ) -> bool {
-        if cur == end {
-            return true;
-        }
-        if visited.len() >= 32 {
-            return false;
-        }
-        for w in &self.graph_wires {
-            if w.from != cur || visited.contains(&w.to) {
-                continue;
-            }
-            let Some(node) = self.graph_nodes.iter().find(|n| n.id == w.to) else {
-                continue;
-            };
-            if node.kind == BlueprintKind::Studio {
-                continue;
-            }
-            visited.push(w.to);
-            let pushed = if let Some(st) = node.kind.as_stage() {
-                if stages.len() < MAX_CHAIN_STAGES {
-                    stages.push(st);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if self.dfs_chain(w.to, end, visited, stages) {
-                return true;
-            }
-            if pushed {
-                stages.pop();
-            }
-            visited.pop();
-        }
-        false
+        let path = self.trace_path()?;
+        Some(path.iter().filter_map(|&id| self.node(id)?.kind.as_stage()).take(MAX_CHAIN_STAGES).collect())
     }
 
     /// Walk the wired path from `Input` to `Output` and return the active DSP stage order.
@@ -773,8 +831,19 @@ impl Settings {
         if trimmed.is_empty() {
             return;
         }
-        let cp = CustomPreset {
-            name: trimmed.to_string(),
+        let cp = self.sound_as_preset(trimmed);
+        if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
+            *existing = cp;
+        } else {
+            self.custom_presets.push(cp);
+        }
+        self.preset = format!("custom:{trimmed}");
+    }
+
+    /// The sound as it is now.
+    pub fn sound_as_preset(&self, name: &str) -> CustomPreset {
+        CustomPreset {
+            name: name.to_string(),
             lowcut_on: self.lowcut_on,
             lowcut_hz: self.lowcut_hz,
             highcut_on: self.highcut_on,
@@ -799,23 +868,27 @@ impl Settings {
             output_gain_db: self.output_gain_db,
             eq_bands: self.eq_bands.clone(),
             fx2: Some(self.fx2.clone()),
-        };
-        if let Some(existing) = self.custom_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
-            *existing = cp;
-        } else {
-            self.custom_presets.push(cp);
         }
-        self.preset = format!("custom:{trimmed}");
     }
 
     pub fn load_custom_preset(&mut self, name: &str) -> bool {
         let Some(cp) = self.custom_presets.iter().find(|p| p.name == name).cloned() else {
             return false;
         };
+        self.use_sound(cp);
+        true
+    }
+
+    pub fn use_sound(&mut self, cp: CustomPreset) {
         self.lowcut_on = cp.lowcut_on;
         self.lowcut_hz = cp.lowcut_hz;
+        self.highcut_on = cp.highcut_on;
+        self.highcut_hz = cp.highcut_hz;
         self.gate_on = cp.gate_on;
         self.gate_threshold_db = cp.gate_threshold_db;
+        self.gate_range_db = cp.gate_range_db;
+        self.gate_hold_ms = cp.gate_hold_ms;
+        self.gate_release_ms = cp.gate_release_ms;
         self.eq_on = cp.eq_on;
         self.eq_gain_db = cp.eq_gain_db;
         if !cp.eq_bands.is_empty() {
@@ -850,7 +923,6 @@ impl Settings {
             self.fx2 = fx;
         }
         self.preset = format!("custom:{}", cp.name);
-        true
     }
 
     pub fn rename_custom_preset(&mut self, old_name: &str, new_name: &str) -> bool {
@@ -869,6 +941,9 @@ impl Settings {
             return false;
         };
         entry.name = trimmed.to_string();
+        for a in self.app_presets.iter_mut().filter(|a| a.preset == old_name) {
+            a.preset = trimmed.to_string();
+        }
         if self.preset == format!("custom:{old_name}") {
             self.preset = format!("custom:{trimmed}");
         }
@@ -877,6 +952,7 @@ impl Settings {
 
     pub fn delete_custom_preset(&mut self, name: &str) {
         self.custom_presets.retain(|p| p.name != name);
+        self.app_presets.retain(|a| a.preset != name);
         if self.preset == format!("custom:{name}") {
             self.preset.clear();
         }
@@ -917,6 +993,47 @@ mod tests {
         st.set_string("k", old);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
+
+    /// A file from before the new CHAIN page loads, and an older version can read ours.
+    #[test]
+    fn new_chain_page_settings_are_safe_both_ways() {
+        use eframe::Storage as _;
+        #[derive(serde::Deserialize)]
+        #[serde(default)]
+        struct OlderVersion {
+            patch_inspector_h: f32,
+            muted: bool,
+        }
+        impl Default for OlderVersion {
+            fn default() -> Self {
+                OlderVersion { patch_inspector_h: 0.0, muted: false }
+            }
+        }
+        let mut st = MemStorage::default();
+        let mut d = Settings::default();
+        d.voice_pictures = VoicePictures::Dots;
+        d.chain_view = ChainView::Boxes;
+        d.chain_editor_h = 300.0;
+        d.chain_details = false;
+        d.chain_grid = false;
+        d.chain_space = (1340.0, 500.0);
+        d.muted = true;
+        d.patch_inspector_h = 311.0;
+        eframe::set_value(&mut st, "k", &d);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!((back.voice_pictures, back.chain_view, back.chain_editor_h), (VoicePictures::Dots, ChainView::Boxes, 300.0));
+        let old: OlderVersion = eframe::get_value(&st, "k").unwrap();
+        assert!(old.muted && old.patch_inspector_h == 311.0);
+
+        let saved = st.get_string("k").unwrap();
+        let before = saved.replacen("voice_pictures:Dots,", "", 1).replacen("chain_view:Boxes,", "", 1).replacen("chain_editor_h:300.0,", "", 1).replacen("chain_details:false,", "", 1).replacen("chain_grid:false,", "", 1).replacen("chain_space:(1340.0,500.0),", "", 1);
+        assert!(!before.contains("voice_pictures") && !before.contains("chain_"), "{before}");
+        st.set_string("k", before);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert_eq!((back.voice_pictures, back.chain_view, back.chain_editor_h), (VoicePictures::Studio, ChainView::Voice, 0.0));
+        assert!(back.chain_details && back.chain_grid && back.chain_space == (0.0, 0.0));
+        assert!(back.muted);
     }
 
     #[test]
@@ -962,6 +1079,49 @@ mod tests {
 
         s.delete_custom_preset("MY CLEAN");
         assert!(!s.load_custom_preset("MY CLEAN"));
+    }
+
+    /// The layout a new user sees: no two boxes overlap or touch.
+    #[test]
+    fn default_chain_boxes_do_not_overlap() {
+        // Box size plus a gap for the cable, as a share of the canvas (see `patch_page_ui`).
+        let (w, h) = ((158.0 + 40.0) / 1026.0, (72.0 + 30.0) / 336.0);
+        let (nodes, _) = Settings::default_graph();
+        for (i, a) in nodes.iter().enumerate() {
+            for b in &nodes[i + 1..] {
+                assert!((a.x - b.x).abs() >= w || (a.y - b.y).abs() >= h, "{:?} and {:?}", a.kind, b.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_untouched_old_layout_is_replaced() {
+        let old = [(0.02, 0.30), (0.17, 0.14), (0.34, 0.14), (0.24, 0.50), (0.41, 0.50), (0.56, 0.50), (0.69, 0.26), (0.84, 0.26), (0.84, 0.64)];
+        let mut s = Settings::default();
+        for (n, (x, y)) in s.graph_nodes.iter_mut().zip(old) {
+            (n.x, n.y) = (x, y);
+        }
+        let mut moved = s.clone();
+        moved.graph_nodes[3].x += 0.01;
+        s.refresh_old_default_layout();
+        let new = Settings::default_graph().0;
+        assert!(s.graph_nodes.iter().zip(&new).all(|(a, b)| a.id == b.id && a.x == b.x && a.y == b.y));
+        moved.refresh_old_default_layout();
+        assert_eq!((moved.graph_nodes[0].x, moved.graph_nodes[0].y), (0.02, 0.30));
+    }
+
+    /// Everything a preset saves comes back when it is loaded.
+    #[test]
+    fn preset_restores_high_cut_and_gate_timing() {
+        let mut s = Settings::default();
+        (s.highcut_on, s.highcut_hz) = (true, 9_000.0);
+        (s.gate_range_db, s.gate_hold_ms, s.gate_release_ms) = (-24.0, 210.0, 330.0);
+        s.save_custom_preset("MINE");
+        (s.highcut_on, s.highcut_hz) = (false, 16_000.0);
+        (s.gate_range_db, s.gate_hold_ms, s.gate_release_ms) = (-60.0, 80.0, 150.0);
+        assert!(s.load_custom_preset("MINE"));
+        assert_eq!((s.highcut_on, s.highcut_hz), (true, 9_000.0));
+        assert_eq!((s.gate_range_db, s.gate_hold_ms, s.gate_release_ms), (-24.0, 210.0, 330.0));
     }
 
     #[test]

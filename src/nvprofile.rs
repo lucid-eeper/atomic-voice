@@ -109,6 +109,10 @@ struct Api {
 
 impl Api {
     fn load() -> Option<Api> {
+        // A test build must not add itself to the installed app's driver profile.
+        if crate::test_build::ON {
+            return None;
+        }
         let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
         // SAFETY: plain Win32 calls; nvapi64.dll ships with every NVIDIA driver and
         // exports nvapi_QueryInterface.

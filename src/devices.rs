@@ -201,7 +201,7 @@ pub fn pick_config(d: &Device, input: bool) -> Result<SupportedStreamConfig> {
     }
     best.with_context(|| {
         format!(
-            "\"{}\" does not offer 48 kHz. Set it to 48000 Hz in Windows Sound settings (or Focusrite Control / VB-Cable panel) and try again.",
+            "\"{}\" does not offer 48 kHz. Set it to 48000 Hz in Windows Sound settings (or in the device's own control panel) and try again.",
             device_name(d)
         )
     })

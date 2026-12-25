@@ -70,6 +70,9 @@ impl Updater {
     }
 
     pub fn check_now(&self) {
+        if crate::test_build::ON {
+            return;
+        }
         {
             let mut g = match self.state.lock() {
                 Ok(g) => g,
@@ -101,6 +104,9 @@ impl Updater {
     }
 
     pub fn download_and_install(&self, manifest: ReleaseManifest) {
+        if crate::test_build::ON {
+            return;
+        }
         {
             let mut g = match self.state.lock() {
                 Ok(g) => g,
@@ -523,6 +529,10 @@ fn newest_setup_log() -> Option<PathBuf> {
 
 /// What happened to the last update, read once at start. `None` when no update was pending.
 pub fn take_pending_result() -> Option<Result<String, String>> {
+    // The note belongs to the installed app, not to a test copy.
+    if std::env::var_os("AV_TEST_PROFILE").is_some() {
+        return None;
+    }
     let dir = update_dir();
     let marker = std::fs::read_to_string(dir.join("pending.json")).ok()?;
     let _ = std::fs::remove_file(dir.join("pending.json"));

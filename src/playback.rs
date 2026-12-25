@@ -32,11 +32,13 @@ pub struct Segment {
     /// fades and level changes). 1.0 for plain playback.
     pub g0: f32,
     pub g1: f32,
+    /// Mouth clicks of the file to repair on the way (frames of the file).
+    pub fixes: Arc<Vec<crate::tidy::Fix>>,
 }
 
 impl Segment {
     pub fn new(path: PathBuf, start: f64, end: f64, tag: usize) -> Self {
-        Segment { path, start, end, tag, g0: 1.0, g1: 1.0 }
+        Segment { path, start, end, tag, g0: 1.0, g1: 1.0, fixes: Default::default() }
     }
 }
 
@@ -58,6 +60,8 @@ struct Shared {
     rate: AtomicU64,
     error: Mutex<Option<String>>,
     generation: AtomicUsize,
+    /// The output device failed while playing (unplugged, switched off).
+    lost: AtomicBool,
 }
 
 /// Handle owned by the UI. Dropping it stops playback and ends the thread.
@@ -213,6 +217,7 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
     sh.played.store(0, Ordering::Relaxed);
     sh.rate.store(rate as u64, Ordering::Relaxed);
     sh.marks.lock().unwrap().clear();
+    sh.lost.store(false, Ordering::Relaxed);
     let done = Arc::new(AtomicBool::new(false));
     let stream = match sup.sample_format() {
         SampleFormat::F32 => out_stream::<f32>(&dev, &cfg, cons, sh.clone(), done.clone())?,
@@ -225,6 +230,7 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
     let mut queued: u64 = 0;
     let mut block: Vec<f32> = Vec::with_capacity(4096);
     let mut out: Vec<f32> = Vec::with_capacity(8192);
+    let mut kept: Option<Resampler> = None;
     for (si, seg) in segments.iter().enumerate() {
         let mut reader = match hound::WavReader::open(&seg.path) {
             Ok(r) => r,
@@ -237,13 +243,21 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
         let ch = spec.channels.max(1) as usize;
         let file_rate = spec.sample_rate as f64;
         let total = reader.duration() as f64;
-        let first = (seg.start.max(0.0) * file_rate).floor().min(total) as u32;
-        let last = if seg.end.is_finite() { (seg.end * file_rate).ceil().min(total) } else { total } as u64;
+        let first = (seg.start.max(0.0) * file_rate).round().min(total) as u32;
+        let last = if seg.end.is_finite() { (seg.end * file_rate).round().min(total) } else { total } as u64;
         if reader.seek(first).is_err() {
             continue;
         }
         sh.marks.lock().unwrap().push((queued, seg.tag, si));
-        let mut rs = Resampler::new(file_rate, rate as f64);
+        // Neighbours in the file, such as either side of a level change: no fade between them.
+        let joins = |o: Option<&Segment>, at: fn(&Segment) -> f64, here: f64| o.is_some_and(|o| o.path == seg.path && (at(o) - here).abs() * file_rate < 1.0);
+        let from_last = joins(si.checked_sub(1).and_then(|i| segments.get(i)), |s| s.end, seg.start);
+        let into_next = joins(segments.get(si + 1), |s| s.start, seg.end);
+        if !from_last || kept.is_none() {
+            kept = Some(Resampler::new(file_rate, rate as f64));
+        }
+        let Some(rs) = kept.as_mut() else { continue };
+        let mut mender = None;
         let mut pos = first as u64;
         let scale = match spec.sample_format {
             hound::SampleFormat::Float => 1.0,
@@ -294,11 +308,29 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
             if block.is_empty() {
                 break;
             }
+            if !seg.fixes.is_empty() {
+                let _ = crate::tidy::put_fixes(&seg.fixes, pos, 1, &mut block, |at, n| {
+                    if mender.is_none() {
+                        mender = Some(hound::WavReader::open(&seg.path)?);
+                    }
+                    let mut v = Vec::new();
+                    if let Some(r) = mender.as_mut() {
+                        crate::edit::read_wav_into(r, at, n, &mut v)?;
+                    }
+                    Ok(v.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect())
+                });
+            }
             for (i, v) in block.iter_mut().enumerate() {
                 let at = pos + i as u64;
                 let from_start = at - first as u64;
                 let to_end = last.saturating_sub(at + 1);
-                let g = (from_start.min(to_end) as f32 / fade.max(1) as f32).min(1.0);
+                let edge = match (from_last, into_next) {
+                    (false, false) => from_start.min(to_end),
+                    (true, false) => to_end,
+                    (false, true) => from_start,
+                    (true, true) => fade,
+                };
+                let g = (edge as f32 / fade.max(1) as f32).min(1.0);
                 let span = last.saturating_sub(first as u64).max(1) as f32;
                 let ramp = seg.g0 + (seg.g1 - seg.g0) * (from_start as f32 / span);
                 *v *= g * ramp;
@@ -307,7 +339,7 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
             out.clear();
             rs.process(&block, &mut out);
             queued += out.len() as u64;
-            if let Some(c) = push_all(&mut prod, &out, rx) {
+            if let Some(c) = push_all(&mut prod, &out, rx, &sh.lost)? {
                 drop(stream);
                 return Ok(Some(c));
             }
@@ -322,6 +354,7 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
         if p >= queued {
             break;
         }
+        check_device(&sh.lost)?;
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(c) => {
                 drop(stream);
@@ -336,16 +369,25 @@ fn play_once(rx: &Receiver<Cmd>, sh: &Arc<Shared>, device: &str, segments: &[Seg
     Ok(None)
 }
 
+/// Without this, playback waits for ever on a device that no longer takes audio.
+fn check_device(lost: &AtomicBool) -> Result<()> {
+    if lost.load(Ordering::Relaxed) {
+        bail!("the listening device stopped (unplugged or switched off)");
+    }
+    Ok(())
+}
+
 /// Push every sample, waiting while the ring is full. A command cuts it short.
-fn push_all(prod: &mut Producer<f32>, data: &[f32], rx: &Receiver<Cmd>) -> Option<Cmd> {
+fn push_all(prod: &mut Producer<f32>, data: &[f32], rx: &Receiver<Cmd>, lost: &AtomicBool) -> Result<Option<Cmd>> {
     let mut i = 0;
     while i < data.len() {
+        check_device(lost)?;
         let free = prod.slots();
         if free == 0 {
             match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(c) => return Some(c),
+                Ok(c) => return Ok(Some(c)),
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Some(Cmd::Stop),
+                Err(RecvTimeoutError::Disconnected) => return Ok(Some(Cmd::Stop)),
             }
         }
         let n = free.min(data.len() - i);
@@ -362,7 +404,7 @@ fn push_all(prod: &mut Producer<f32>, data: &[f32], rx: &Receiver<Cmd>) -> Optio
         }
         i += n;
     }
-    rx.try_recv().ok()
+    Ok(rx.try_recv().ok())
 }
 
 fn out_stream<T>(
@@ -376,6 +418,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let ch = cfg.channels.max(1) as usize;
+    let sh_err = sh.clone();
     Ok(dev.build_output_stream::<T, _, _>(
         *cfg,
         move |out: &mut [T], _| {
@@ -400,7 +443,13 @@ where
             }
             sh.played.fetch_add(got, Ordering::Relaxed);
         },
-        |e| eprintln!("[playback] {e}"),
+        move |e| {
+            eprintln!("[playback] {e}");
+            // A missed deadline or a denied priority is not the end of the stream.
+            if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
+                sh_err.lost.store(true, Ordering::Relaxed);
+            }
+        },
         None,
     )?)
 }
@@ -443,6 +492,21 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device that stops taking audio must end playback, not leave it "playing" for ever.
+    #[test]
+    fn unplugged_device_ends_playback() {
+        let (mut prod, _cons) = RingBuffer::<f32>::new(16);
+        let (_tx, rx) = bounded::<Cmd>(1);
+        let lost = Arc::new(AtomicBool::new(false));
+        let l = lost.clone();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            l.store(true, Ordering::Relaxed);
+        });
+        assert!(push_all(&mut prod, &[0.0; 64], &rx, &lost).is_err());
+        h.join().unwrap();
+    }
 
     #[test]
     fn resampler_keeps_length_ratio() {

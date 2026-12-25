@@ -20,43 +20,54 @@ use std::sync::Arc;
 /// Frames per peak at each level: ~190, ~12 and ~0.7 peaks per second at 48 kHz.
 pub const PEAK_BLOCKS: [u64; 3] = [256, 4096, 65536];
 
-/// Min / max of the mono mix per block, at three resolutions, as i16 (−32767..32767).
+/// Min, max and RMS of the mono mix per block, at three resolutions, as i16 (−32767..32767).
 #[derive(Clone, Debug, Default)]
 pub struct Peaks {
-    pub levels: [Vec<[i16; 2]>; 3],
+    pub levels: [Vec<[i16; 3]>; 3],
 }
 
 fn to_i16(v: f32) -> i16 {
     (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
+const EMPTY_BLOCK: (f32, f32, u64, f64) = (f32::MAX, f32::MIN, 0, 0.0);
+
+fn pack(c: &(f32, f32, u64, f64)) -> [i16; 3] {
+    [to_i16(c.0), to_i16(c.1), to_i16((c.3 / c.2.max(1) as f64).sqrt() as f32)]
+}
+
 /// Builds peaks while frames stream past.
 #[derive(Default)]
 pub struct PeakBuilder {
     peaks: Peaks,
-    cur: [(f32, f32, u64); 3],
+    /// Min, max, frames and sum of squares of the block being filled.
+    cur: [(f32, f32, u64, f64); 3],
 }
 
 impl PeakBuilder {
     pub fn new() -> Self {
-        PeakBuilder { peaks: Peaks::default(), cur: [(f32::MAX, f32::MIN, 0); 3] }
+        PeakBuilder { peaks: Peaks::default(), cur: [EMPTY_BLOCK; 3] }
     }
 
     /// Interleaved frames with `ch` channels.
     pub fn push(&mut self, data: &[f32], ch: usize) {
         for f in data.chunks_exact(ch.max(1)) {
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            let mut sum = 0.0;
             for &v in f {
                 lo = lo.min(v);
                 hi = hi.max(v);
+                sum += v;
             }
+            let sq = (sum as f64 / f.len() as f64).powi(2);
             for (lvl, c) in self.cur.iter_mut().enumerate() {
                 c.0 = c.0.min(lo);
                 c.1 = c.1.max(hi);
                 c.2 += 1;
+                c.3 += sq;
                 if c.2 == PEAK_BLOCKS[lvl] {
-                    self.peaks.levels[lvl].push([to_i16(c.0), to_i16(c.1)]);
-                    *c = (f32::MAX, f32::MIN, 0);
+                    self.peaks.levels[lvl].push(pack(c));
+                    *c = EMPTY_BLOCK;
                 }
             }
         }
@@ -65,7 +76,7 @@ impl PeakBuilder {
     pub fn finish(mut self) -> Peaks {
         for (lvl, c) in self.cur.iter().enumerate() {
             if c.2 > 0 {
-                self.peaks.levels[lvl].push([to_i16(c.0), to_i16(c.1)]);
+                self.peaks.levels[lvl].push(pack(c));
             }
         }
         self.peaks
@@ -73,20 +84,22 @@ impl PeakBuilder {
 }
 
 impl Peaks {
-    /// Min / max (as −1..1) of source frames `a..b`, using the coarsest level that still has
+    /// Min, max and RMS (as −1..1) of source frames `a..b`, using the coarsest level that still has
     /// at least one block per range. `None` when the range is finer than the finest level.
-    pub fn range(&self, a: u64, b: u64) -> Option<(f32, f32)> {
+    pub fn range(&self, a: u64, b: u64) -> Option<[f32; 3]> {
         let n = b.saturating_sub(a);
         let lvl = (0..3).rev().find(|&l| PEAK_BLOCKS[l] <= n.max(1))?;
         let bs = PEAK_BLOCKS[lvl];
         let v = &self.levels[lvl];
         let (i0, i1) = ((a / bs) as usize, b.div_ceil(bs) as usize);
-        let (mut lo, mut hi) = (i16::MAX, i16::MIN);
-        for p in v.get(i0.min(v.len())..i1.min(v.len()))? {
+        let (mut lo, mut hi, mut sq) = (i16::MAX, i16::MIN, 0.0f32);
+        let blocks = v.get(i0.min(v.len())..i1.min(v.len()))?;
+        for p in blocks {
             lo = lo.min(p[0]);
             hi = hi.max(p[1]);
+            sq += (p[2] as f32 / 32767.0).powi(2);
         }
-        (lo <= hi).then(|| (lo as f32 / 32767.0, hi as f32 / 32767.0))
+        (lo <= hi).then(|| [lo as f32 / 32767.0, hi as f32 / 32767.0, (sq / blocks.len() as f32).sqrt()])
     }
 }
 
@@ -128,7 +141,7 @@ impl Source {
     }
 }
 
-fn read_wav_into<R: std::io::Read + std::io::Seek>(r: &mut hound::WavReader<R>, start: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
+pub(crate) fn read_wav_into<R: std::io::Read + std::io::Seek>(r: &mut hound::WavReader<R>, start: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
     let spec = r.spec();
     let ch = spec.channels.max(1) as usize;
     let total = r.duration() as u64;
@@ -171,7 +184,7 @@ impl<T> Drop for Job<T> {
     }
 }
 
-fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f32) -> bool) -> Result<T> + Send + 'static) -> Job<T> {
+pub(crate) fn spawn_job<T: Send + 'static>(name: &str, f: impl FnOnce(&dyn Fn(f32) -> bool) -> Result<T> + Send + 'static) -> Job<T> {
     let (tx, rx): (Sender<JobMsg<T>>, _) = unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
@@ -267,6 +280,16 @@ pub fn open_in(path: &Path, dir: &Path, progress: &dyn Fn(f32) -> bool) -> Resul
 
 /// Decode any format Symphonia knows into a 32-bit float WAV (written to a temp name first).
 fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+    let tmp = out.with_extension("wav.part");
+    let r = decode_to_part(src, &tmp, progress).and_then(|()| Ok(std::fs::rename(&tmp, out)?));
+    if r.is_err() {
+        // Our own half-written file: a full disk must not stay full because of it.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn decode_to_part(src: &Path, tmp: &Path, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
     use symphonia::core::errors::Error as SErr;
@@ -292,7 +315,6 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
     let mut dec = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| anyhow!("this audio format isn't supported ({e})"))?;
-    let tmp = out.with_extension("wav.part");
     let mut writer: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>> = None;
     let mut done_frames = 0u64;
     let mut sbuf: Option<SampleBuffer<f32>> = None;
@@ -315,7 +337,7 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
         let ch = spec.channels.count().max(1);
         if writer.is_none() {
             let ws = hound::WavSpec { channels: ch as u16, sample_rate: spec.rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
-            writer = Some(hound::WavWriter::create(&tmp, ws)?);
+            writer = Some(hound::WavWriter::create(tmp, ws)?);
         }
         let need = decoded.capacity() as u64;
         if sbuf.as_ref().is_none_or(|b| b.capacity() < need as usize * ch) {
@@ -333,14 +355,11 @@ fn decode_to_wav(src: &Path, out: &Path, progress: &dyn Fn(f32) -> bool) -> Resu
             _ => (pkt.ts() as f32 / size as f32).min(0.99),
         };
         if !progress(p.min(1.0)) {
-            drop(writer);
-            let _ = std::fs::remove_file(&tmp);
             bail!("cancelled");
         }
     }
     let w = writer.ok_or_else(|| anyhow!("no audio could be decoded"))?;
     w.finalize()?;
-    std::fs::rename(&tmp, out)?;
     Ok(())
 }
 
@@ -373,11 +392,14 @@ impl Clip {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub clips: Vec<Clip>,
+    /// Mouth clicks of the source that are repaired wherever it is used.
+    #[serde(default)]
+    pub fixes: Vec<crate::tidy::Fix>,
 }
 
 impl Timeline {
     pub fn whole(frames: u64) -> Self {
-        Timeline { clips: if frames > 0 { vec![Clip { start: 0, len: frames, g0: 1.0, g1: 1.0 }] } else { Vec::new() } }
+        Timeline { clips: if frames > 0 { vec![Clip { start: 0, len: frames, g0: 1.0, g1: 1.0 }] } else { Vec::new() }, fixes: Vec::new() }
     }
 
     pub fn len(&self) -> u64 {
@@ -471,6 +493,30 @@ impl Timeline {
         self.compact();
     }
 
+    /// Turn `a..b` down by `db`, easing in and out over `ramp` frames.
+    pub fn dip(&mut self, a: u64, b: u64, db: f32, ramp: u64) {
+        let b = b.min(self.len());
+        if b <= a {
+            return;
+        }
+        let k = 10f32.powf(db / 20.0);
+        let ramp = ramp.min((b - a) / 2);
+        for (x0, x1, g0, g1) in [(a, a + ramp, 1.0, k), (a + ramp, b - ramp, k, k), (b - ramp, b, k, 1.0)] {
+            if x1 <= x0 {
+                continue;
+            }
+            let r = self.span(x0, x1);
+            let mut t = 0u64;
+            for c in &mut self.clips[r] {
+                let g = |t: u64| g0 + (g1 - g0) * (t as f32 / (x1 - x0) as f32);
+                c.g0 *= g(t);
+                t += c.len;
+                c.g1 *= g(t);
+            }
+        }
+        self.compact();
+    }
+
     /// Silence `a..b` (keeps its length).
     pub fn silence(&mut self, a: u64, b: u64) {
         let r = self.span(a, b);
@@ -515,6 +561,21 @@ impl Timeline {
         self.clips = out;
     }
 
+    /// Where to show a cut: every start of a clip but the first, except where the sound and its
+    /// level simply go on (the slopes of `dip`).
+    pub fn marks(&self) -> Vec<u64> {
+        let mut t = 0;
+        let mut out = Vec::new();
+        for w in self.clips.windows(2) {
+            t += w[0].len;
+            let goes_on = w[0].start + w[0].len == w[1].start && (w[0].g1 - w[1].g0).abs() < 1e-6 && !(w[0].flat() && w[1].flat());
+            if !goes_on {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     /// Render timeline frames `from..from+n` (interleaved, source channels).
     pub fn render(&self, src: &Source, from: u64, n: usize, out: &mut Vec<f32>) -> Result<()> {
         out.clear();
@@ -522,7 +583,19 @@ impl Timeline {
         let mut tmp = Vec::new();
         let mut t = 0u64;
         let end = from + n as u64;
+        // At a cut the sound before it plays on for 5 ms while the sound after it fades in:
+        // two takes joined edge to edge click. The length does not change.
+        let xf = (src.rate as u64 / 200).max(1);
+        let mut before: Option<Clip> = None;
+        let mut old = Vec::new();
+        let mended = |start: u64, x: &mut [f32]| {
+            crate::tidy::put_fixes(&self.fixes, start, ch, x, |at, n| {
+                let mut v = Vec::new();
+                src.read(at, n, &mut v).map(|()| v)
+            })
+        };
         for c in &self.clips {
+            let prev = before.replace(*c);
             let (cs, ce) = (t, t + c.len);
             t = ce;
             if ce <= from || cs >= end {
@@ -531,9 +604,24 @@ impl Timeline {
             let a = from.max(cs) - cs;
             let b = end.min(ce) - cs;
             src.read(c.start + a, (b - a) as usize, &mut tmp)?;
+            mended(c.start + a, &mut tmp)?;
             for (fi, f) in tmp.chunks_exact(ch).enumerate() {
                 let g = c.gain_at(a + fi as u64);
                 out.extend(f.iter().map(|v| v * g));
+            }
+            let fade = xf.min(c.len);
+            if let Some(p) = prev.filter(|p| p.start + p.len != c.start && a < fade) {
+                let at = out.len() - tmp.len() / ch * ch;
+                src.read(p.start + p.len + a, (fade.min(b) - a) as usize, &mut old)?;
+                mended(p.start + p.len + a, &mut old)?;
+                for fi in 0..(fade.min(b) - a) as usize {
+                    let k = (a + fi as u64 + 1) as f32 / (fade + 1) as f32;
+                    for i in fi * ch..(fi + 1) * ch {
+                        if let Some(v) = out.get_mut(at + i) {
+                            *v = *v * k + old.get(i).copied().unwrap_or(0.0) * p.g1 * (1.0 - k);
+                        }
+                    }
+                }
             }
             // A source shorter than expected: keep the timing with silence.
             let want = (b - a) as usize * ch;
@@ -544,11 +632,11 @@ impl Timeline {
         Ok(())
     }
 
-    /// Min / max of the mono mix over timeline frames `a..b` from the peaks (gain applied),
+    /// Min, max and RMS of the mono mix over timeline frames `a..b` from the peaks (gain applied),
     /// or `None` when zoomed in further than the finest peaks.
-    pub fn peak_range(&self, src: &Source, a: u64, b: u64) -> Option<(f32, f32)> {
+    pub fn peak_range(&self, src: &Source, a: u64, b: u64) -> Option<[f32; 3]> {
         let mut t = 0u64;
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        let (mut lo, mut hi, mut sq, mut n) = (f32::MAX, f32::MIN, 0.0f32, 0u64);
         for c in &self.clips {
             let (cs, ce) = (t, t + c.len);
             t = ce;
@@ -559,12 +647,14 @@ impl Timeline {
                 break;
             }
             let (x0, x1) = (a.max(cs) - cs, b.min(ce) - cs);
-            let (l, h) = src.peaks.range(c.start + x0, c.start + x1)?;
+            let [l, h, r] = src.peaks.range(c.start + x0, c.start + x1)?;
             let g = c.gain_at(x0).max(c.gain_at(x1));
             lo = lo.min(l * g);
             hi = hi.max(h * g);
+            sq += (r * g).powi(2) * (x1 - x0) as f32;
+            n += x1 - x0;
         }
-        (lo <= hi).then_some((lo, hi))
+        (lo <= hi).then(|| [lo, hi, (sq / n.max(1) as f32).sqrt()])
     }
 }
 
@@ -578,6 +668,8 @@ pub enum ExportFormat {
     Wav,
     /// 24-bit FLAC.
     Flac,
+    /// MP3 with the levels, room tone and format ACX asks for (192 kbit/s, 44.1 kHz).
+    AcxMp3,
 }
 
 impl ExportFormat {
@@ -585,6 +677,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Wav => "wav",
             ExportFormat::Flac => "flac",
+            ExportFormat::AcxMp3 => "mp3",
         }
     }
 }
@@ -600,6 +693,10 @@ pub fn export(src: Arc<Source>, tl: Timeline, out: PathBuf, fmt: ExportFormat) -
 }
 
 pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+    if fmt == ExportFormat::AcxMp3 {
+        crate::mp3::export_acx(&TimelineSound { src, tl }, out, progress)?;
+        return Ok(());
+    }
     let total = tl.len();
     let ch = src.channels.max(1) as usize;
     let tmp = out.with_extension(format!("{}.part", fmt.ext()));
@@ -607,6 +704,9 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
     let mut buf = Vec::new();
     match fmt {
         ExportFormat::Wav => {
+            if !crate::record::fits_wav(total, ch as u64, 3) {
+                bail!("this is longer than a WAV file can be. Save it in two parts, or as FLAC");
+            }
             let spec = hound::WavSpec { channels: ch as u16, sample_rate: src.rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
             let mut w = hound::WavWriter::create(&tmp, spec)?;
             let mut pos = 0u64;
@@ -645,9 +745,36 @@ pub fn export_now(src: &Source, tl: &Timeline, out: &Path, fmt: ExportFormat, pr
             }
             std::fs::write(&tmp, &bytes)?;
         }
+        ExportFormat::AcxMp3 => unreachable!("done above"),
     }
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+/// The rendered timeline in mono, for the MP3 export.
+struct TimelineSound<'a> {
+    src: &'a Source,
+    tl: &'a Timeline,
+}
+
+impl crate::mp3::Sound for TimelineSound<'_> {
+    fn rate(&self) -> u32 {
+        self.src.rate
+    }
+    fn play(&self, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
+        let ch = self.src.channels.max(1) as usize;
+        let (mut buf, mut mono) = (Vec::new(), Vec::new());
+        let (mut pos, total) = (0u64, self.tl.len());
+        while pos < total {
+            let n = 65536.min(total - pos) as usize;
+            self.tl.render(self.src, pos, n, &mut buf)?;
+            mono.clear();
+            mono.extend(buf.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+            sink(&mono)?;
+            pos += n as u64;
+        }
+        Ok(())
+    }
 }
 
 /// Feeds the rendered timeline to the FLAC encoder block by block.
@@ -770,6 +897,23 @@ mod tests {
     }
 
     #[test]
+    fn a_dip_eases_in_and_out_and_old_sessions_still_open() {
+        let mut t = Timeline::whole(1_000);
+        t.dip(300, 700, -20.0, 50);
+        assert_eq!((t.len(), t.clips.len()), (1_000, 5));
+        assert!(t.marks().is_empty(), "a softer breath is no cut");
+        assert!((t.clips[2].g0 - 0.1).abs() < 1e-6 && t.clips[2].flat());
+        assert_eq!((t.clips[1].g0, t.clips[3].g1), (1.0, 1.0));
+        // Too short for its ramps, and empty.
+        t.dip(0, 10, -20.0, 50);
+        t.dip(5, 5, -20.0, 50);
+        assert_eq!(t.len(), 1_000);
+        // A timeline saved before repairs existed.
+        let old = r#"{"clips":[{"start":0,"len":9,"g0":1.0,"g1":1.0}]}"#;
+        assert_eq!(serde_json::from_str::<Timeline>(old).unwrap(), Timeline::whole(9));
+    }
+
+    #[test]
     fn gain_and_fades_ramp_across_clips() {
         let mut tl = Timeline::whole(1000);
         tl.split(500);
@@ -788,6 +932,33 @@ mod tests {
     }
 
     #[test]
+    fn cuts_do_not_click_and_keep_their_length() {
+        let d = tmpdir("joins");
+        let p = d.join("tone.wav");
+        tone_wav(&p, 48000, 1.0);
+        let src = open_in(&p, &d.join("cache"), &|_| true).unwrap();
+        // A cut from the top of a wave to the bottom of another.
+        let mut tl = Timeline::whole(src.frames);
+        tl.delete(10_009, 20_100);
+        let mut whole = Vec::new();
+        tl.render(&src, 0, tl.len() as usize, &mut whole).unwrap();
+        assert_eq!(whole.len() as u64, 48_000 - 10_091);
+        let step = |v: &[f32]| v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        println!("largest step at the cut: {:.3}, inside the tone {:.3}", step(&whole[9_900..10_400]), step(&whole[..9_000]));
+        assert!(step(&whole[9_900..10_400]) < step(&whole[..9_000]) * 1.3);
+        // Rendering in small blocks gives exactly the same.
+        let (mut blocks, mut b, mut pos) = (Vec::new(), Vec::new(), 0u64);
+        while pos < tl.len() {
+            let n = 113.min(tl.len() - pos);
+            tl.render(&src, pos, n as usize, &mut b).unwrap();
+            blocks.extend_from_slice(&b);
+            pos += n;
+        }
+        assert_eq!(whole, blocks);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn opens_renders_and_exports_wav_and_flac() {
         let d = tmpdir("export");
         let src_path = d.join("tone.wav");
@@ -795,7 +966,8 @@ mod tests {
         let cache = d.join("cache");
         let src = open_in(&src_path, &cache, &|_| true).unwrap();
         assert_eq!((src.rate, src.channels, src.frames), (48000, 1, 48000));
-        let (lo, hi) = src.peaks.range(0, 48000).unwrap();
+        let [lo, hi, rms] = src.peaks.range(0, 48000).unwrap();
+        assert!(rms > 0.0 && rms <= hi.max(-lo), "{rms}");
         assert!(hi > 0.45 && lo < -0.45, "{lo} {hi}");
         let mut tl = Timeline::whole(src.frames);
         tl.delete(0, 24000);

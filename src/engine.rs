@@ -17,6 +17,7 @@ use crate::record::{RecFormat, Recorder, Tap, TakeSpec};
 use crate::dsp::{db_to_lin, DeEsser, Eq, HighPass, InputStage, LowPass, Smoother, SpectrumAnalyzer, ToneChain, SPECTRUM_BINS};
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{AtomicF32, NsMode, Params, StageKind};
+use crate::stages::{track_map, StageTap, FOCUS_OUT, NO_TRACK, TRACK_MIC, TRACK_OUT};
 use anyhow::{Context, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -73,6 +74,9 @@ pub const FX_LIVE_PITCH_CENTS: usize = 7;
 pub const FX_LIVE_N: usize = 8;
 
 pub struct Stats {
+    /// While the voice check listens: the mic as it comes in, before the input gain.
+    /// The audio side only ever tries the lock.
+    pub listen: std::sync::Mutex<Option<Producer<f32>>>,
     pub input_peak: AtomicF32,
     pub input_rms: AtomicF32,
     pub output_peak: AtomicF32,
@@ -139,6 +143,10 @@ pub struct Stats {
     /// 25 ms meter blocks of the processed output (Realistic meters and waveform).
     pub meter_tx: crossbeam_channel::Sender<crate::meters::MeterBlock>,
     pub meter_rx: crossbeam_channel::Receiver<crate::meters::MeterBlock>,
+    /// What the voice looked like at every step of the chain (Chain page).
+    pub stages: crate::stages::StageHistory,
+    /// Sound going into and out of the selected effect, for the analyser.
+    pub scope: crate::stages::Scope,
 }
 
 impl Default for Stats {
@@ -146,6 +154,7 @@ impl Default for Stats {
         // ~12 s of blocks; newer ones are dropped while the UI is not reading.
         let (meter_tx, meter_rx) = crossbeam_channel::bounded(480);
         Stats {
+            listen: std::sync::Mutex::new(None),
             input_peak: AtomicF32::zero(),
             input_rms: AtomicF32::zero(),
             output_peak: AtomicF32::zero(),
@@ -195,6 +204,8 @@ impl Default for Stats {
             proc_stalled: AtomicBool::new(false),
             meter_tx,
             meter_rx,
+            stages: Default::default(),
+            scope: Default::default(),
         }
     }
 }
@@ -294,6 +305,24 @@ macro_rules! with_sample_type {
     };
 }
 
+/// Stops the audio threads if `Engine::start` gives up part-way. Without it, every failed start
+/// left a processing thread behind (with its noise models, waking every few milliseconds), and
+/// the app retries a failed start several times on its own.
+struct StopOnError {
+    stop: Arc<AtomicBool>,
+    worker: thread::Thread,
+    armed: bool,
+}
+
+impl Drop for StopOnError {
+    fn drop(&mut self) {
+        if self.armed {
+            self.stop.store(true, Ordering::SeqCst);
+            self.worker.unpark();
+        }
+    }
+}
+
 impl Engine {
     pub fn start(cfg: EngineConfig, params: Arc<Params>) -> Result<Engine> {
         let out_host = devices::host(Backend::Wasapi)?;
@@ -377,7 +406,8 @@ impl Engine {
                         params.ns_post_filter.get(),
                         params.ns_rtx_intensity.get(),
                     ) {
-                        Ok(ns) => {
+                        Ok(mut ns) => {
+                            ns.load_in_background();
                             let _ = ready_tx.send(Ok((ns.has_dfn(), ns.has_rtx(), ns.dfn_lookahead_frames())));
                             ns
                         }
@@ -389,6 +419,7 @@ impl Engine {
                     processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx, rvc)
                 })?
         };
+        let mut stop_on_error = StopOnError { stop: stop.clone(), worker: worker.thread().clone(), armed: true };
         let (dfn_loaded, rtx_loaded, dfn_lookahead) = ready_rx
             .recv()
             .context("processing thread stopped while loading models")??;
@@ -550,6 +581,7 @@ impl Engine {
             spawn_audio_log(path.into(), &info, stats.clone(), params.clone(), stop.clone());
         }
 
+        stop_on_error.armed = false;
         Ok(Engine {
             capture_thread,
             cable_thread,
@@ -683,6 +715,7 @@ impl InputState {
                 0.0
             }
         };
+        let mut listen = self.stats.listen.try_lock().ok();
         for f in 0..frames {
             let mut x = 0f32;
             for c in 0..tracked_ch {
@@ -696,6 +729,9 @@ impl InputState {
                 x = sample_at(f, ch_idx);
             }
             self.rec_raw.push(x);
+            if let Some(tx) = listen.as_mut().and_then(|l| l.as_mut()) {
+                let _ = tx.push(x);
+            }
             nonzero |= x != 0.0;
             peak = peak.max(x.abs());
             sum_sq += x * x;
@@ -716,6 +752,7 @@ impl InputState {
                 }
             }
         }
+        drop(listen);
         if bad > 0 {
             self.stats.bad_input_samples.fetch_add(bad, Ordering::Relaxed);
         }
@@ -1155,7 +1192,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut resampler = DriftResampler::new();
+    let mut resampler = if is_cable { DriftResampler::new() } else { DriftResampler::for_ears() };
     let cb_stats = stats.clone();
     let err_stats = stats;
     let stream = dev.build_output_stream::<T, _, _>(
@@ -1227,7 +1264,7 @@ where
     T: SizedSample + Sample + FromSample<f32>,
 {
     let channels = cfg.channels as usize;
-    let mut resampler = DriftResampler::new();
+    let mut resampler = DriftResampler::for_ears();
     let mut last_use_proc = params.monitor_processed.load(Ordering::Relaxed);
     let cb_stats = stats.clone();
     let err_stats = stats;
@@ -1342,6 +1379,82 @@ impl Visuals {
     }
 }
 
+/// 48 kHz to 16 kHz for speech recognition. Everything the 16 kHz side cannot hold (above
+/// 8 kHz) is filtered out first; left in, "s" and "sh" fold down over the vowels.
+struct SpeechDecimator {
+    taps: [f32; DECIM_TAPS],
+    hist: [f32; DECIM_TAPS * 2],
+    pos: usize,
+    count: u8,
+}
+
+const DECIM_TAPS: usize = 63;
+
+impl SpeechDecimator {
+    fn new() -> Self {
+        // Windowed sinc, half level at 7.2 kHz.
+        let fc = 7_200.0 / SAMPLE_RATE as f64;
+        let mid = (DECIM_TAPS - 1) as f64 / 2.0;
+        let mut taps = [0.0f32; DECIM_TAPS];
+        let mut sum = 0.0;
+        for (i, t) in taps.iter_mut().enumerate() {
+            let x = i as f64 - mid;
+            let sinc = if x == 0.0 { 2.0 * fc } else { (std::f64::consts::TAU * fc * x).sin() / (std::f64::consts::PI * x) };
+            let a = std::f64::consts::TAU * i as f64 / (DECIM_TAPS - 1) as f64;
+            let v = sinc * (0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos());
+            sum += v;
+            *t = v as f32;
+        }
+        for t in &mut taps {
+            *t /= sum as f32;
+        }
+        SpeechDecimator { taps, hist: [0.0; DECIM_TAPS * 2], pos: 0, count: 0 }
+    }
+
+    /// Feed one 48 kHz sample; every third returns a 16 kHz one.
+    #[inline]
+    fn push(&mut self, x: f32) -> Option<f32> {
+        self.hist[self.pos] = x;
+        self.hist[self.pos + DECIM_TAPS] = x;
+        self.pos = (self.pos + 1) % DECIM_TAPS;
+        self.count += 1;
+        if self.count < 3 {
+            return None;
+        }
+        self.count = 0;
+        let win = &self.hist[self.pos..self.pos + DECIM_TAPS];
+        Some(win.iter().zip(&self.taps).map(|(a, b)| a * b).sum())
+    }
+}
+
+/// Runs one sample through `stages` and notes what comes out of each.
+#[inline]
+pub(crate) fn run_stages(
+    tone: &mut ToneChain,
+    tap: &mut StageTap,
+    stats: &Stats,
+    stages: &[Option<StageKind>],
+    tracks: &[usize],
+    focus: u32,
+    mut v: f32,
+) -> f32 {
+    for (st, &track) in stages.iter().zip(tracks) {
+        let Some(st) = *st else { continue };
+        // Noise removal and AI Voice work on whole blocks and are noted where they run.
+        if matches!(st, StageKind::Denoise | StageKind::AiVoice) {
+            continue;
+        }
+        let x = v;
+        v = tone.process_stage(st, x);
+        tap.push(&stats.stages, track, v, || tone.stage_meter(st));
+        // Only the first copy of a box used twice.
+        if focus as usize == track {
+            stats.scope.push(x, v);
+        }
+    }
+    v
+}
+
 fn processing_thread(
     sr: f32,
     mut ns: Suppressor,
@@ -1362,13 +1475,14 @@ fn processing_thread(
     let mut viz = Visuals::new(sr);
     let mut frame_in = [0f32; FRAME];
     let mut frame_out = [0f32; FRAME];
-    let mut decim_buf = [0.0f32; 3];
-    let mut decim_i = 0usize;
+    let mut decim = SpeechDecimator::new();
     let mut pcm_chunk = [0i16; 480];
     let mut pcm_i = 0usize;
     let mut meter_tap = crate::meters::MeterTap::new();
+    let mut stage_tap = StageTap::default();
     let mut last_frame_done: Option<Instant> = None;
     let mut ns_resets_seen = 0u64;
+    let mut ear = crate::muted_ear::MutedEar::default();
 
     while !stop.load(Ordering::Relaxed) {
         thread::park_timeout(Duration::from_millis(5));
@@ -1381,13 +1495,23 @@ fn processing_thread(
         }
         let (stages, stage_len) = p.read_chain();
         let active_stages = &stages[..stage_len];
+        let tracks = track_map(active_stages);
+        // Hidden window: nobody looks at the analyser.
+        let focus = if ui_visible { p.focus_stage.load(Ordering::Relaxed) } else { u32::MAX };
+        let ai_pos = active_stages.iter().position(|&s| s == Some(StageKind::AiVoice));
         let hpf_in_eq = !active_stages.contains(&Some(StageKind::Hpf));
         let dfn_pos = active_stages.iter().position(|&s| s == Some(StageKind::Denoise));
         let has_limiter = active_stages.contains(&Some(StageKind::Limiter));
         let bypass = p.bypass.load(Ordering::Relaxed);
         let muted = p.muted.load(Ordering::Relaxed);
         let connected = p.chain_connected.load(Ordering::Relaxed);
-        conn_gain.set_target(if connected { 1.0 } else { 0.0 });
+        // Mute is applied here too, after every effect, so it fades instead of cutting in
+        // bypass, and an echo placed after the limiter does not ring on while muted.
+        conn_gain.set_target(if connected && !muted { 1.0 } else { 0.0 });
+        if !muted {
+            ear.rest();
+            p.talking_muted.store(false, Ordering::Relaxed);
+        }
         let mut mode = if bypass || !connected || dfn_pos.is_none() { NsMode::Off } else { p.ns_mode() };
         if matches!(mode, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb) && !ns.has_rtx() {
             mode = if ns.has_dfn() { NsMode::Fast } else { NsMode::Light };
@@ -1434,15 +1558,20 @@ fn processing_thread(
             frame_in[..a.len()].copy_from_slice(a);
             frame_in[a.len()..n].copy_from_slice(b);
             chunk.commit_all();
+            if muted {
+                p.talking_muted.store(ear.hear(&frame_in[..n]), Ordering::Relaxed);
+            }
+            for &x in &frame_in[..n] {
+                stage_tap.push(&stats.stages, TRACK_MIC, x, || (0.0, 0.0));
+                if focus == 0 {
+                    stats.scope.push(x, x);
+                }
+            }
 
             if n == FRAME && mode != NsMode::Off {
                 if let Some(k) = dfn_pos {
                     for s in frame_in[..FRAME].iter_mut() {
-                        let mut v = *s;
-                        for st in active_stages[..k].iter().flatten() {
-                            v = tone.process_stage(*st, v);
-                        }
-                        *s = v;
+                        *s = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[..k], &tracks[..k], focus, *s);
                     }
                     let (vad, kb_g) = ns.process(mode, &frame_in, &mut frame_out, atten, pf_beta, kb_guard, rtx_int);
                     stats.voice_vad.set(vad);
@@ -1453,10 +1582,11 @@ fn processing_thread(
                             viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
-                        let mut v = pre_spec;
-                        for st in active_stages[k + 1..].iter().flatten() {
-                            v = tone.process_stage(*st, v);
+                        stage_tap.push(&stats.stages, tracks[k], pre_spec, || (0.0, 0.0));
+                        if focus == StageKind::Denoise as u32 {
+                            stats.scope.push(frame_in[i], pre_spec);
                         }
+                        let mut v = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[k + 1..], &tracks[k + 1..], focus, pre_spec);
                         if !has_limiter {
                             v = tone.process_output_only(v);
                         }
@@ -1479,10 +1609,11 @@ fn processing_thread(
                             viz.push(pre_spec, active_stages, hpf_in_eq, &stats);
                         }
 
-                        let mut v = pre_spec;
-                        for st in active_stages.iter().flatten() {
-                            v = tone.process_stage(*st, v);
+                        if focus == StageKind::Denoise as u32 {
+                            // Switched off: in and out are the same.
+                            stats.scope.push(pre_spec, pre_spec);
                         }
+                        let mut v = run_stages(&mut tone, &mut stage_tap, &stats, active_stages, &tracks, focus, pre_spec);
                         if !has_limiter {
                             v = tone.process_output_only(v);
                         }
@@ -1499,10 +1630,26 @@ fn processing_thread(
                             viz.push_spectra(s, s, &stats);
                         }
                     }
-                    if muted {
-                        for s in frame_out[..n].iter_mut() {
-                            *s = 0.0;
-                        }
+                }
+            }
+            if bypass {
+                // Nothing is processed: every step passes the mic on.
+                for &track in tracks[..stage_len].iter().filter(|t| **t != NO_TRACK) {
+                    for &x in &frame_out[..n] {
+                        stage_tap.push(&stats.stages, track, x, || (0.0, 0.0));
+                    }
+                }
+                if focus != 0 && focus < FOCUS_OUT {
+                    for &x in &frame_out[..n] {
+                        stats.scope.push(x, x);
+                    }
+                }
+            } else if let Some(k) = ai_pos.filter(|_| ai_active) {
+                // AI Voice runs last, wherever its box is.
+                for &x in &frame_out[..n] {
+                    stage_tap.push(&stats.stages, tracks[k], x, || (0.0, 0.0));
+                    if focus == StageKind::AiVoice as u32 {
+                        stats.scope.push(x, x);
                     }
                 }
             }
@@ -1525,14 +1672,14 @@ fn processing_thread(
                 let _ = tx.push(out_s);
                 rec.push(out_s);
                 meter_tap.push_to(out_s, &stats.meter_tx);
+                stage_tap.push(&stats.stages, TRACK_OUT, out_s, || (0.0, 0.0));
+                if focus == FOCUS_OUT {
+                    stats.scope.push(out_s, out_s);
+                }
                 if stt_active {
                     if let Some(stx) = &speech_tx {
-                        decim_buf[decim_i] = out_s;
-                        decim_i += 1;
-                        if decim_i >= 3 {
-                            decim_i = 0;
-                            let s16 = (0.25 * decim_buf[0] + 0.5 * decim_buf[1] + 0.25 * decim_buf[2]).clamp(-1.0, 1.0);
-                            pcm_chunk[pcm_i] = (s16 * 32767.0) as i16;
+                        if let Some(s16) = decim.push(out_s) {
+                            pcm_chunk[pcm_i] = (s16.clamp(-1.0, 1.0) * 32767.0) as i16;
                             pcm_i += 1;
                             if pcm_i >= 480 {
                                 pcm_i = 0;
@@ -1548,6 +1695,7 @@ fn processing_thread(
                     }
                 }
             }
+            stage_tap.end_block(&stats.stages, n);
             stats.gate_gain.set(tone.gate.last_gain);
             stats.deesser_gr_db.set(tone.deesser.last_gr_db);
             stats.comp_gr_db.set(tone.comp.last_gr_db);
@@ -1572,54 +1720,251 @@ fn processing_thread(
             }
         }
     }
+    params.talking_muted.store(false, Ordering::Relaxed);
 }
 
 /// Lock-free, zero-allocation adaptive sample-rate converter for output rings.
 ///
 /// Tracks the asynchronous clock skew between the capture device (e.g. Focusrite
 /// USB ASIO) and render device (e.g. VB-Cable) using a PI controller on ring fill
-/// and Catmull-Rom cubic interpolation, preventing periodic sample-drop clicks.
+/// and 32-tap windowed-sinc interpolation, preventing periodic sample-drop clicks
+/// without dulling the treble (a 4-point curve loses over 3 dB at 16 kHz, and by a
+/// different amount from moment to moment as the clocks drift past each other).
 pub(crate) struct DriftResampler {
-    s0: f32,
-    s1: f32,
-    s2: f32,
-    s3: f32,
+    /// The last `TAPS` input samples, stored twice so any window of them is one slice.
+    hist: [f32; TAPS * 2],
+    /// Next write position (0..TAPS); also where the oldest sample sits.
+    pos: usize,
+    kernel: &'static [[f32; TAPS]; PHASES + 1],
     phase: f64,
     fill_ema: f64,
     err_int: f64,
     primed: bool,
     fade_in: u32,
-    last_out: f32,
+    /// What the output fades from while `fade_in` runs: the old audio carried on past a
+    /// skip, or the held last sample after a gap.
+    fade_from: [f32; FADE],
     /// Extra safety margin (samples) learned from underruns: when processing is
     /// jittery (e.g. GPU noise removal while a game or call uses the GPU), the
     /// queue grows a little instead of running dry over and over.
     extra: usize,
-    /// Output samples since the last underrun, used to give the margin back slowly.
+    /// Output samples since the last underrun or the last look at `spare`.
     clean_samples: u64,
+    /// The least that was left in the ring in that time.
+    spare: usize,
+    relax_after: u64,
+    ears: bool,
+    patch: GapPatch,
 }
 
-/// Margin added after each underrun, the most it can grow to, and how long the
-/// output must run cleanly before 1 ms of it is given back.
+/// Stands in for sound that is late: carries the last moment of the voice on, one swing of the
+/// voice after another, and lets it fade. A few milliseconds of that pass unheard, where the
+/// same time of silence is a click or a hole in a word.
+struct GapPatch {
+    /// The last output, as a ring.
+    past: [f32; GAP_PAST],
+    at: usize,
+    /// The piece that is repeated, and how much of `piece` it is.
+    piece: [f32; GAP_LONGEST],
+    lag: usize,
+    /// Samples made since the gap began; 0 = no gap.
+    made: usize,
+    /// Step between the last real sample and the piece, taken away over the first moments.
+    step: f32,
+}
+
+const GAP_PAST: usize = 2048;
+/// Shortest and longest swing of a voice that is looked for: 400 and 66 Hz.
+const GAP_SHORTEST: usize = 120;
+const GAP_LONGEST: usize = 720;
+/// Stretch of sound that is compared (10 ms).
+const GAP_WINDOW: usize = 480;
+/// Full level for this long, then fading until the end.
+const GAP_HOLD: usize = 480; // 10 ms
+const GAP_END: usize = 2400; // 50 ms
+
+impl GapPatch {
+    fn new() -> Self {
+        GapPatch { past: [0.0; GAP_PAST], at: 0, piece: [0.0; GAP_LONGEST], lag: 0, made: 0, step: 0.0 }
+    }
+
+    #[inline]
+    fn heard(&mut self, v: f32) {
+        self.past[self.at] = v;
+        self.at = (self.at + 1) % GAP_PAST;
+    }
+
+    /// Finds the swing the voice is in and keeps the last one.
+    fn begin(&mut self) {
+        const N: usize = GAP_WINDOW + GAP_LONGEST + 1;
+        let mut x = [0.0f32; N];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = self.past[(self.at + GAP_PAST - N + i) % GAP_PAST];
+        }
+        let now = &x[N - GAP_WINDOW..];
+        let likeness = |lag: usize, every: usize| {
+            let then = &x[N - GAP_WINDOW - lag..N - lag];
+            let (mut ab, mut bb) = (0.0f32, 1e-9f32);
+            for (a, b) in now.iter().zip(then).step_by(every) {
+                ab += a * b;
+                bb += b * b;
+            }
+            ab / bb.sqrt()
+        };
+        // Every third length on a third of the samples first, then the ones around the best.
+        let best = |range: &mut dyn Iterator<Item = usize>, every: usize| {
+            range.map(|l| (likeness(l, every), l)).fold((f32::MIN, GAP_LONGEST), |m, c| if c.0 > m.0 { c } else { m })
+        };
+        let rough = best(&mut (GAP_SHORTEST..=GAP_LONGEST).step_by(3), 3).1;
+        let (ab, mut lag) = best(&mut (rough.saturating_sub(3).max(GAP_SHORTEST)..=(rough + 3).min(GAP_LONGEST)), 1);
+        let own = now.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if ab < own * 0.4 {
+            // Not a sung or spoken tone: a long piece, so its repeating is not heard as one.
+            lag = GAP_LONGEST;
+        }
+        self.lag = lag;
+        self.piece[..lag].copy_from_slice(&x[N - lag..]);
+        // Its end runs into what came before its start, so it repeats without a seam.
+        let m = lag / 4;
+        for i in 0..m {
+            let a = (i + 1) as f32 / m as f32;
+            let v = &mut self.piece[lag - m + i];
+            *v += (x[N - lag - m + i] - *v) * a;
+        }
+        self.step = x[N - 1] - x[N - 1 - lag];
+        self.made = 0;
+    }
+
+    #[inline]
+    fn next(&mut self) -> f32 {
+        if self.lag == 0 || self.made >= GAP_END {
+            return 0.0;
+        }
+        let level = 1.0 - self.made.saturating_sub(GAP_HOLD) as f32 / (GAP_END - GAP_HOLD) as f32;
+        let v = (self.piece[self.made % self.lag] + self.step) * level;
+        self.step *= 0.95;
+        self.made += 1;
+        v
+    }
+}
+
+/// Margin added after each underrun, the most it can grow to, and how long the output must
+/// run cleanly, never with less than `MARGIN_SPARE` left, before 1 ms of it is given back.
+/// The time is long because hiccups are rare: with 2 minutes the margin was always gone
+/// again before the next one, half an hour later.
 const MARGIN_STEP: usize = 96; // 2 ms
 const MARGIN_MAX: usize = 1440; // 30 ms
-const MARGIN_RELAX_AFTER: u64 = 48_000 * 120; // 2 minutes
+const MARGIN_RELAX_AFTER: u64 = 48_000 * 60 * 30; // 30 minutes
+const MARGIN_SPARE: usize = 96; // 2 ms
+/// The same for hearing yourself, where a short delay is worth more than a rare hiccup.
+const MARGIN_RELAX_EARS: u64 = 48_000 * 120; // 2 minutes
+
+/// Interpolator length. The output sits `TAPS / 2` samples (0.33 ms) behind the newest input.
+pub(crate) const TAPS: usize = 32;
+/// Fractional positions in the kernel table; positions between two rows are interpolated.
+pub(crate) const PHASES: usize = 256;
+/// Crossfade length after a skip or a gap (1.3 ms).
+const FADE: usize = 64;
+
+/// Kaiser-windowed sinc rows for fractional delays 0..=1, each with a gain of exactly 1 at DC.
+pub(crate) fn sinc_kernel() -> &'static [[f32; TAPS]; PHASES + 1] {
+    static K: std::sync::OnceLock<Box<[[f32; TAPS]; PHASES + 1]>> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        fn bessel_i0(x: f64) -> f64 {
+            let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+            while term > sum * 1e-12 {
+                term *= (x / (2.0 * k)) * (x / (2.0 * k));
+                sum += term;
+                k += 1.0;
+            }
+            sum
+        }
+        const BETA: f64 = 7.0;
+        let half = TAPS as f64 / 2.0;
+        let mut table = Box::new([[0.0f32; TAPS]; PHASES + 1]);
+        for (pi, row) in table.iter_mut().enumerate() {
+            let t = pi as f64 / PHASES as f64;
+            let mut taps = [0.0f64; TAPS];
+            for (i, h) in taps.iter_mut().enumerate() {
+                // Distance from this input sample to the output position.
+                let x = i as f64 - (half - 1.0) - t;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+                let w = (1.0 - (x / half) * (x / half)).max(0.0).sqrt();
+                *h = sinc * bessel_i0(BETA * w) / bessel_i0(BETA);
+            }
+            let sum: f64 = taps.iter().sum();
+            for (o, h) in row.iter_mut().zip(taps) {
+                *o = (h / sum) as f32;
+            }
+        }
+        table
+    })
+}
 
 impl DriftResampler {
     pub(crate) fn new() -> Self {
         Self {
-            s0: 0.0,
-            s1: 0.0,
-            s2: 0.0,
-            s3: 0.0,
+            hist: [0.0; TAPS * 2],
+            pos: 0,
+            kernel: sinc_kernel(),
             phase: 0.0,
             fill_ema: 0.0,
             err_int: 0.0,
             primed: false,
             fade_in: 0,
-            last_out: 0.0,
+            fade_from: [0.0; FADE],
             extra: 0,
             clean_samples: 0,
+            spare: usize::MAX,
+            relax_after: MARGIN_RELAX_AFTER,
+            ears: false,
+            patch: GapPatch::new(),
         }
+    }
+
+    /// For the headphones: gives the margin back soon, and always.
+    pub(crate) fn for_ears() -> Self {
+        Self { relax_after: MARGIN_RELAX_EARS, ears: true, ..Self::new() }
+    }
+
+    #[inline]
+    fn push_hist(&mut self, x: f32) {
+        self.hist[self.pos] = x;
+        self.hist[self.pos + TAPS] = x;
+        self.pos = (self.pos + 1) % TAPS;
+    }
+
+    /// The input at the current fractional position.
+    #[inline]
+    fn interpolate(&self) -> f32 {
+        let p = self.phase * PHASES as f64;
+        let row = (p as usize).min(PHASES - 1);
+        let frac = (p - row as f64) as f32;
+        let (k0, k1) = (&self.kernel[row], &self.kernel[row + 1]);
+        let win = &self.hist[self.pos..self.pos + TAPS];
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        for i in 0..TAPS {
+            a += win[i] * k0[i];
+            b += win[i] * k1[i];
+        }
+        let v = a + (b - a) * frac;
+        if v.is_finite() { v } else { 0.0 }
+    }
+
+    /// Step to the next output position. Returns false when the ring ran dry.
+    #[inline]
+    fn advance(&mut self, rx: &mut Consumer<f32>, ratio: f64) -> bool {
+        let mut ok = true;
+        self.phase += ratio;
+        while self.phase >= 1.0 {
+            self.phase -= 1.0;
+            let next = rx.pop().unwrap_or_else(|_| {
+                ok = false;
+                self.hist[self.pos + TAPS - 1] * 0.96
+            });
+            self.push_hist(next);
+        }
+        ok
     }
 
     /// Current learned safety margin in samples.
@@ -1633,6 +1978,8 @@ impl DriftResampler {
         self.err_int = 0.0;
         self.phase = 0.0;
         self.fade_in = 0;
+        // What comes next has nothing to do with the sound before it.
+        self.patch.lag = 0;
     }
 
     pub(crate) fn read_block<F: FnMut(usize, f32)>(
@@ -1649,29 +1996,47 @@ impl DriftResampler {
         let mut dropped = 0u64;
 
         if avail > high {
-            let drop = avail.saturating_sub(target + FRAME);
+            // Too much queued (a stall upstream): skip ahead. Play the old audio on for one
+            // fade length and crossfade from it, so the skip is not heard as a click.
+            let mut tail = [0.0f32; FADE];
+            if self.primed {
+                for v in &mut tail {
+                    *v = self.interpolate();
+                    self.advance(rx, 1.0);
+                }
+            }
+            let drop = rx.slots().saturating_sub(target + FRAME + TAPS);
             if let Ok(c) = rx.read_chunk(drop) {
                 c.commit_all();
-                dropped = drop as u64;
-                self.fade_in = 32;
             }
+            if self.primed {
+                for _ in 0..TAPS {
+                    let x = rx.pop().unwrap_or(0.0);
+                    self.push_hist(x);
+                }
+                self.fade_from = tail;
+                self.fade_in = FADE as u32;
+            }
+            dropped = (avail - rx.slots()) as u64;
         }
 
         if !self.primed {
-            if rx.slots() >= target + FRAME + 4 {
-                self.s0 = rx.pop().unwrap_or(0.0);
-                self.s1 = rx.pop().unwrap_or(0.0);
-                self.s2 = rx.pop().unwrap_or(0.0);
-                self.s3 = rx.pop().unwrap_or(0.0);
+            if rx.slots() > target + FRAME + TAPS / 2 {
+                self.hist = [0.0; TAPS * 2];
+                self.pos = 0;
+                for _ in 0..=TAPS / 2 {
+                    let x = rx.pop().unwrap_or(0.0);
+                    self.push_hist(x);
+                }
                 self.phase = 0.0;
                 self.fill_ema = rx.slots() as f64;
                 self.err_int = 0.0;
                 self.primed = true;
-                self.fade_in = 64;
+                self.fade_from = std::array::from_fn(|_| self.patch.next());
+                self.fade_in = FADE as u32;
             } else {
                 for f in 0..frames {
-                    self.last_out *= 0.96;
-                    emit(f, self.last_out);
+                    emit(f, self.patch.next());
                 }
                 return (dropped, false, 0.0, 0.0);
             }
@@ -1687,39 +2052,24 @@ impl DriftResampler {
         let mut underrun = false;
 
         for f in 0..frames {
-            let t = self.phase as f32;
-            let a0 = -0.5 * self.s0 + 1.5 * self.s1 - 1.5 * self.s2 + 0.5 * self.s3;
-            let a1 = self.s0 - 2.5 * self.s1 + 2.0 * self.s2 - 0.5 * self.s3;
-            let a2 = -0.5 * self.s0 + 0.5 * self.s2;
-            let a3 = self.s1;
-            let mut v = ((a0 * t + a1) * t + a2) * t + a3;
-            if !v.is_finite() {
-                v = 0.0;
+            if underrun {
+                emit(f, self.patch.next());
+                continue;
             }
-
+            let mut v = self.interpolate();
             if self.fade_in > 0 {
-                let alpha = (64 - self.fade_in.min(64)) as f32 / 64.0;
-                v = self.last_out * (1.0 - alpha) + v * alpha;
+                let i = FADE - self.fade_in as usize;
+                let alpha = (i + 1) as f32 / (FADE + 1) as f32;
+                v = self.fade_from[i] * (1.0 - alpha) + v * alpha;
                 self.fade_in -= 1;
             }
-            self.last_out = v;
+            self.patch.heard(v);
             peak = peak.max(v.abs());
             sum_sq += v * v;
             emit(f, v);
-
-            self.phase += ratio;
-            while self.phase >= 1.0 {
-                self.phase -= 1.0;
-                self.s0 = self.s1;
-                self.s1 = self.s2;
-                self.s2 = self.s3;
-                match rx.pop() {
-                    Ok(next) => self.s3 = next,
-                    Err(_) => {
-                        underrun = true;
-                        self.s3 *= 0.96;
-                    }
-                }
+            if !self.advance(rx, ratio) {
+                underrun = true;
+                self.patch.begin();
             }
         }
 
@@ -1727,12 +2077,15 @@ impl DriftResampler {
             self.primed = false;
             self.err_int = 0.0;
             self.extra = (self.extra + MARGIN_STEP).min(MARGIN_MAX);
-            self.clean_samples = 0;
+            (self.clean_samples, self.spare) = (0, usize::MAX);
         } else {
             self.clean_samples += frames as u64;
-            if self.clean_samples >= MARGIN_RELAX_AFTER && self.extra > 0 {
-                self.extra = self.extra.saturating_sub(MARGIN_STEP / 2);
-                self.clean_samples = 0;
+            self.spare = self.spare.min(rx.slots());
+            if self.clean_samples >= self.relax_after {
+                if self.ears || self.spare >= MARGIN_SPARE + MARGIN_STEP / 2 {
+                    self.extra = self.extra.saturating_sub(MARGIN_STEP / 2);
+                }
+                (self.clean_samples, self.spare) = (0, usize::MAX);
             }
         }
 
@@ -1744,6 +2097,331 @@ impl DriftResampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mic that is late by `late_ms` every `every` seconds: (dropouts, average cushion in ms,
+    /// the last one).
+    fn hiccups(mut r: DriftResampler, secs: usize, every: usize, late_ms: usize) -> (u32, f64, f64) {
+        const OUT: usize = 144;
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        let (mut dropouts, mut sum, mut n, mut sent, mut owed) = (0, 0.0, 0u64, 0usize, 0usize);
+        for block in 0..secs * 48_000 / OUT {
+            let now = block * OUT;
+            // The mic side hands over whole frames.
+            while (sent + 1) * FRAME <= now {
+                sent += 1;
+                owed += FRAME;
+            }
+            if now < every * 48_000 || now % (every * 48_000) > late_ms * 48 {
+                for _ in 0..std::mem::take(&mut owed) {
+                    let _ = tx.push(0.1);
+                }
+            }
+            let (_, under, ..) = r.read_block(&mut rx, OUT, 0, |_, _| {});
+            dropouts += under as u32;
+            sum += r.extra as f64 / 48.0;
+            n += 1;
+        }
+        (dropouts, sum / n as f64, r.extra as f64 / 48.0)
+    }
+
+    /// Plays `x` with the mic late by `late` samples every 0.7 s. Returns the sound and where
+    /// each gap began.
+    fn late_mic(x: &[f32], late: usize) -> (Vec<f32>, Vec<usize>) {
+        const OUT: usize = 144;
+        let mut r = DriftResampler::new();
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        let (mut out, mut gaps, mut sent) = (Vec::new(), Vec::new(), 0);
+        for block in 0..x.len() / OUT {
+            let now = block * OUT;
+            // The cushion would grow until nothing is late any more.
+            r.extra = 0;
+            if now < 33_600 || now % 33_600 > late {
+                while sent + FRAME <= now {
+                    x[sent..sent + FRAME].iter().for_each(|v| drop(tx.push(*v)));
+                    sent += FRAME;
+                }
+            }
+            let (_, under, ..) = r.read_block(&mut rx, OUT, 0, |_, v| out.push(v));
+            if under {
+                gaps.push(now);
+            }
+        }
+        (out, gaps)
+    }
+
+    #[test]
+    fn late_sound_is_filled_with_the_voice_before_it() {
+        // A voice-like tone of 110 Hz with overtones.
+        let x: Vec<f32> = (0..48_000 * 6)
+            .map(|i| (1..12).map(|k| (i as f32 * 110.0 * k as f32 / 48_000.0 * std::f32::consts::TAU).cos() * 0.15 / k as f32).sum())
+            .collect();
+        let steepest = |y: &[f32]| y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let rms = |y: &[f32]| (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32).sqrt();
+        let (y, gaps) = late_mic(&x, 720);
+        assert!(gaps.len() >= 6, "{gaps:?}");
+        for &g in &gaps {
+            // No hole, and no step a click would come from.
+            let quietest = y[g - 480..g + 2400].chunks(440).map(rms).fold(9.0, f32::min);
+            assert!(quietest > rms(&x) * 0.6, "{quietest}");
+            assert!(steepest(&y[g - 480..g + 2400]) < steepest(&x) * 1.6);
+        }
+        // Sound that stays away fades out.
+        let mut r = DriftResampler::new();
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(48_000);
+        x[..4800].iter().for_each(|v| drop(tx.push(*v)));
+        let mut y = Vec::new();
+        for _ in 0..100 {
+            r.read_block(&mut rx, 144, 0, |_, v| y.push(v));
+        }
+        assert!(y[12_000..].iter().all(|v| *v == 0.0) && rms(&y[..4000]) > 0.05);
+    }
+
+    /// `AV_WAV=<48 kHz mono speech>`: how deep the holes are when the mic is late, and how long
+    /// finding the voice takes.
+    #[test]
+    #[ignore]
+    fn late_mic_on_speech() {
+        let mut w = hound::WavReader::open(std::env::var("AV_WAV").unwrap()).unwrap();
+        let x: Vec<f32> = w.samples::<i16>().map(|v| v.unwrap() as f32 / 32768.0).collect();
+        let db = |y: &[f32]| 10.0 * (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32 + 1e-12).log10();
+        for late in [480, 720, 960, 1440] {
+            let (mut holes, mut steps) = (Vec::new(), Vec::new());
+            // One gap at a time: right after one the queue is fuller, and the next is short.
+            for from in (0..x.len() - 57_600).step_by(4_001) {
+                let (y, gaps) = late_mic(&x[from..from + 57_600], late);
+                let Some(&g) = gaps.first() else { continue };
+                let around = db(&y[g - 960..g]).min(db(&y[g + 1900..g + 2860]));
+                if around < -45.0 {
+                    continue; // a pause
+                }
+                let quiet = y[g - 100..g + 1900].chunks(240).map(db).fold(0.0, f32::min);
+                let usual = y[g - 960..g].chunks(240).map(db).fold(0.0, f32::min).min(y[g + 1900..g + 2860].chunks(240).map(db).fold(0.0, f32::min));
+                holes.push(usual - quiet);
+                let jump = |y: &[f32]| y.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(1e-6, f32::max);
+                steps.push(20.0 * (jump(&y[g - 100..g + 1900]) / jump(&y[g - 960..g]).max(jump(&y[g + 1900..g + 2860]))).log10());
+            }
+            for v in [&mut holes, &mut steps] {
+                v.sort_by(f32::total_cmp);
+            }
+            let mid = |v: &[f32]| (v[v.len() / 2], v[v.len() * 9 / 10]);
+            println!("late {} ms, {} gaps in speech: quietest 5 ms softer than around by (middle, worst tenth) {:.1?} dB, click {:.1?} dB", late / 48, holes.len(), mid(&holes), mid(&steps));
+        }
+        let mut p = GapPatch::new();
+        x[20_000..24_000].iter().for_each(|v| p.heard(*v));
+        let t = std::time::Instant::now();
+        for _ in 0..1000 {
+            p.begin();
+            std::hint::black_box(p.next());
+        }
+        println!("finding the voice takes {:.1} us", t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    /// The cushion stays while hiccups still use it, and goes when they stop. (Seconds stand
+    /// for minutes here.)
+    #[test]
+    fn the_cushion_stays_as_long_as_it_is_needed() {
+        let quick = || DriftResampler { relax_after: 48_000 * 3, ..DriftResampler::new() };
+        let (dropouts, _, cushion) = hiccups(quick(), 40, 2, 9);
+        assert!(dropouts <= 5 && cushion >= 4.0, "{dropouts} dropouts, {cushion} ms");
+        // For the ears it comes back down, so the same hiccups go on being heard.
+        let ears = DriftResampler { relax_after: 48_000, ..DriftResampler::for_ears() };
+        assert!(hiccups(ears, 40, 4, 9).0 >= 8);
+        let mut calm = quick();
+        calm.extra = 480;
+        assert_eq!(hiccups(calm, 60, 1_000, 0).2, 0.0, "no hiccups: all of it is given back");
+    }
+
+    #[test]
+    #[ignore]
+    fn cushion_over_hours() {
+        for (every, late) in [(30, 9), (30, 14), (60, 28), (5, 9)] {
+            let run = |r| hiccups(r, 6 * 3600, every * 60, late);
+            let (o, n) = (run(DriftResampler::for_ears()), run(DriftResampler::new()));
+            println!("{late} ms late every {every} min, 6 h: before {} dropouts, cushion {:.1} ms; now {} dropouts, cushion {:.1} ms, at the end {:.1}", o.0, o.1, n.0, n.1, n.2);
+        }
+    }
+
+    /// The pictures only watch: the sound is the same, bit for bit, with and without them.
+    #[test]
+    fn measuring_the_stages_does_not_change_the_sound() {
+        let params = Params::default();
+        params.set_chain(&[StageKind::Gate, StageKind::Eq, StageKind::DeEss, StageKind::Comp, StageKind::Limiter]);
+        let (mut seen, mut plain) = (ToneChain::new(48_000.0, true), ToneChain::new(48_000.0, true));
+        seen.update(&params);
+        plain.update(&params);
+        let (order, len) = params.read_chain();
+        let (chain, tracks) = (&order[..len], crate::stages::track_map(&order[..len]));
+        let (stats, mut tap) = (Stats::default(), StageTap::default());
+        let (mut watched, mut bare) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for block in 0..200 {
+            let x: Vec<f32> = (0..480).map(|i| ((block * 480 + i) as f32 * 0.031).sin() * (0.02 + 0.8 * ((block % 40) as f32 / 40.0))).collect();
+            let t = std::time::Instant::now();
+            let a: Vec<f32> = x.iter().map(|&v| run_stages(&mut seen, &mut tap, &stats, chain, &tracks[..len], StageKind::Comp as u32, v)).collect();
+            tap.end_block(&stats.stages, x.len());
+            watched += t.elapsed();
+            let t = std::time::Instant::now();
+            let b: Vec<f32> = x.iter().map(|&v| chain.iter().flatten().fold(v, |v, &st| plain.process_stage(st, v))).collect();
+            bare += t.elapsed();
+            assert!(a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()), "block {block}");
+        }
+        println!("per 10 ms block: {:?} watched, {:?} bare", watched / 200, bare / 200);
+        assert!(stats.stages.head() >= 470, "history was written");
+    }
+
+    /// What the sound thread costs, and a fingerprint of what it plays (to prove a speed-up
+    /// changed nothing). `AV_WAV=<voice.wav> cargo test --release --lib sound_thread_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sound_thread_cost() {
+        let voice = crate::file::read_mono_48k(std::path::Path::new(&std::env::var("AV_WAV").expect("AV_WAV"))).unwrap();
+        let n = 48_000 * 60;
+        let x: Vec<f32> = voice.iter().copied().cycle().take(n).collect();
+        let full = [
+            StageKind::Hpf, StageKind::Denoise, StageKind::Gate, StageKind::Eq, StageKind::DeEss, StageKind::Comp, StageKind::Limiter,
+        ];
+        for (name, mode, shown) in [
+            ("no noise removal, hidden", NsMode::Off, false),
+            ("no noise removal, shown", NsMode::Off, true),
+            ("light, hidden", NsMode::Light, false),
+            ("light, shown", NsMode::Light, true),
+            ("fast, hidden", NsMode::Fast, false),
+        ] {
+            let mut best = f64::MAX;
+            let mut print = 0u64;
+            for _ in 0..3 {
+                let params = Arc::new(Params::default());
+                params.set_chain(&full);
+                params.ns_mode.store(mode as u32, Ordering::Relaxed);
+                params.ui_visible.store(shown, Ordering::Relaxed);
+                params.focus_stage.store(StageKind::Comp as u32, Ordering::Relaxed);
+                params.deesser_on.store(true, Ordering::Relaxed);
+                params.lowcut_on.store(true, Ordering::Relaxed);
+                params.lowcut_hz.set(80.0);
+                for (i, g) in [2.0, -3.0, 2.5, 3.0].into_iter().enumerate() {
+                    params.eq_gain[i].set(g);
+                }
+                let stats = Arc::new(Stats::default());
+                let (mut tx, rx) = rtrb::RingBuffer::new(n);
+                let (out_tx, mut out_rx) = rtrb::RingBuffer::new(n);
+                for &s in &x {
+                    tx.push(s).unwrap();
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let (_rec, _raw, proc) = crate::record::Recorder::new().unwrap();
+                let worker = {
+                    let (params, stats, stop) = (params.clone(), stats.clone(), stop.clone());
+                    thread::spawn(move || {
+                        let ns = Suppressor::new(mode == NsMode::Fast, mode, 100.0, 0.0, 1.0).unwrap();
+                        let t = Instant::now();
+                        // `stop` is only looked at between batches, so the whole minute is one batch.
+                        processing_thread(48_000.0, ns, rx, out_tx, None, proc, params, stats, stop, None, None);
+                        t.elapsed()
+                    })
+                };
+                while out_rx.slots() < n {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                stop.store(true, Ordering::Relaxed);
+                best = best.min(worker.join().unwrap().as_secs_f64());
+                print = 0xcbf2_9ce4_8422_2325;
+                while let Ok(s) = out_rx.pop() {
+                    print = (print ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            println!("{name:<26} {:6.2} % of a core   {print:016x}", best / 60.0 * 100.0);
+        }
+    }
+
+    /// Level change (dB) of a sine at `hz` read at fractional position `t`.
+    fn interp_gain_db(hz: f64, t: f64, f: impl Fn(&[f32], f64) -> f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / SAMPLE_RATE as f64;
+        let mut sum = 0.0;
+        const N: usize = 4096;
+        for n in 0..N {
+            let win: Vec<f32> = (0..TAPS).map(|i| ((n + i) as f64 * w).sin() as f32).collect();
+            sum += f(&win, t).powi(2);
+        }
+        10.0 * (sum / N as f64 / 0.5).log10()
+    }
+
+    #[test]
+    fn resampler_keeps_treble_at_every_fraction() {
+        let k = sinc_kernel();
+        let sinc = |w: &[f32], t: f64| {
+            let row = &k[(t * PHASES as f64) as usize];
+            w.iter().zip(row).map(|(a, b)| (*a * *b) as f64).sum::<f64>()
+        };
+        // The 4-point curve used before, for comparison.
+        let cubic = |w: &[f32], t: f64| {
+            let s: Vec<f64> = w[14..18].iter().map(|v| *v as f64).collect();
+            let a0 = -0.5 * s[0] + 1.5 * s[1] - 1.5 * s[2] + 0.5 * s[3];
+            let a1 = s[0] - 2.5 * s[1] + 2.0 * s[2] - 0.5 * s[3];
+            let a2 = -0.5 * s[0] + 0.5 * s[2];
+            ((a0 * t + a1) * t + a2) * t + s[1]
+        };
+        for hz in [1000.0, 8000.0, 12000.0, 16000.0, 18000.0] {
+            println!("{hz} Hz at half a sample: before {:.2} dB, now {:.3} dB", interp_gain_db(hz, 0.5, cubic), interp_gain_db(hz, 0.5, sinc));
+            for t in [0.0, 0.125, 0.25, 0.5, 0.75, 0.875] {
+                let g = interp_gain_db(hz, t, sinc);
+                assert!(g.abs() < 0.1, "{hz} Hz at {t}: {g} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn speech_decimator_keeps_voice_and_removes_what_would_alias() {
+        let level = |hz: f32, new: bool| {
+            let mut d = SpeechDecimator::new();
+            let (mut sum, mut n, mut buf) = (0.0f64, 0, Vec::new());
+            for i in 0..48_000 {
+                let x = (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin();
+                let y = if new {
+                    d.push(x)
+                } else {
+                    buf.push(x);
+                    (buf.len() == 3).then(|| { let v = 0.25 * buf[0] + 0.5 * buf[1] + 0.25 * buf[2]; buf.clear(); v })
+                };
+                if let (Some(y), true) = (y, i > 1000) {
+                    sum += (y as f64).powi(2);
+                    n += 1;
+                }
+            }
+            10.0 * (sum / n as f64 / 0.5).log10()
+        };
+        for hz in [1000.0, 5000.0, 10_000.0, 13_000.0] {
+            println!("{hz} Hz: before {:.1} dB, now {:.1} dB", level(hz, false), level(hz, true));
+        }
+        assert!(level(1000.0, true).abs() < 0.1 && level(5000.0, true).abs() < 0.5);
+        assert!(level(10_000.0, true) < -50.0 && level(13_000.0, true) < -50.0);
+    }
+
+    /// Skipping ahead when too much audio is queued must not step the waveform.
+    #[test]
+    fn resampler_skip_has_no_click() {
+        let (mut tx, mut rx) = RingBuffer::<f32>::new(48_000);
+        let mut n = 0usize;
+        let mut feed = |tx: &mut Producer<f32>, count: usize| {
+            for _ in 0..count {
+                let _ = tx.push((n as f32 * 200.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5);
+                n += 1;
+            }
+        };
+        let mut r = DriftResampler::new();
+        let mut out = Vec::new();
+        let mut dropped = 0;
+        feed(&mut tx, 1200);
+        for i in 0..100 {
+            if i == 50 {
+                feed(&mut tx, 4000);
+            }
+            feed(&mut tx, 480);
+            dropped += r.read_block(&mut rx, 480, 240, |_, v| out.push(v)).0;
+        }
+        assert!(dropped > 1000, "nothing was skipped ({dropped})");
+        let step = out[2000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        // The sine itself moves at most 0.013 per sample.
+        assert!(step < 0.035, "step of {step}");
+    }
 
     #[test]
     fn monitor_never_exceeds_minus_1_dbfs() {

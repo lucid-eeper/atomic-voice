@@ -70,7 +70,9 @@ impl SpeechRecognizer {
     pub fn start() -> Self {
         let (audio_tx, audio_rx) = bounded::<Pcm16Chunk>(64);
         let (event_tx, event_rx) = bounded::<SpeechEvent>(64);
-        let vocab_path = std::env::temp_dir().join("atomic_voice_script_vocab.txt");
+        // Tests must not write over the list of a running app.
+        let name = if cfg!(test) { "atomic_voice_script_vocab_test.txt" } else { "atomic_voice_script_vocab.txt" };
+        let vocab_path = std::env::temp_dir().join(name);
         write_atomic(&vocab_path, "atomic voice\n");
         SpeechRecognizer {
             audio_tx,

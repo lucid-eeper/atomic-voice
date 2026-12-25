@@ -1,13 +1,18 @@
 # Privacy Policy — Atomic Voice
 
-_Last updated: 20 December 2026_
+_Last updated: 25 December 2026_
 
 Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC. There is no account and no sign-in, and the app collects no analytics.
 
 ## What stays on your PC
 - **Audio:** Microphone capture, noise suppression (RNNoise, DeepFilterNet3, NVIDIA RTX when installed), EQ, dynamics, monitoring and recording all run on your PC. Atomic Voice never uploads your audio.
 - **Speech recognition (Voice Follow):** The script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.
-- **Your files:** Scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC, mainly in `%APPDATA%\Atomic Voice` and `%LOCALAPPDATA%\Atomic Voice`. Uninstalling removes the program; your recordings stay where you saved them.
+- **Voice check:** While you read the test lines, your voice is kept in memory only. When it is done, two short sound files (before and after) are saved in your Windows temp folder so you can listen to them. They are deleted when you close the voice check, use its settings or quit the app. If the app crashes, they are deleted the next time it opens. What stays is the preset with your settings, not your voice.
+- **Script check:** Listens to a take you already recorded with an offline speech model on your PC and compares the words with your script. The list of findings is kept in memory only and is gone when you close it. The take itself is not changed.
+- **EDIT clean-up:** Pauses, breaths and mouth clicks are found and changed on your PC. Your original file is not changed.
+- **Talking while muted:** While you are muted, the app still listens for whether someone is talking, so it can show YOU ARE MUTED. That happens in memory: nothing is recorded, turned into words or sent, and the virtual mic stays silent. You can switch the notice off in Settings > Mute.
+- **Presets for apps:** Only if you pick a preset for an app (Settings > Audio), Atomic Voice looks once a second at which program is in front, to know when to switch. It reads the program's file name, not its window title or contents, and does not keep, log or send it. The apps you chose are saved with your settings.
+- **Your files:** Scripts, books, PDFs, OCR results, word notes, recordings, edit sessions, settings and presets stay on your PC, mainly in `%APPDATA%\Atomic Voice` and `%LOCALAPPDATA%\Atomic Voice`. Uninstalling removes the program; your recordings stay where you saved them.
 - **No telemetry:** No usage statistics, crash reports, device IDs or personal details are collected or sent.
 - **Mute shortcut:** A shortcut made of a normal key or key combination is registered with Windows' hotkey function. A mouse button or a modifier key on its own (such as Right Ctrl) needs a Windows keyboard or mouse hook instead. That hook only checks whether your chosen mute key or button is pressed; it never records, stores or sends any other key or click.
 

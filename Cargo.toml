@@ -20,6 +20,8 @@ asio = ["cpal/asio"]
 # AI Voice (RVC). Off in public builds until its legal requirements are reviewed;
 # developer builds: cargo build --release --features ai-voice
 ai-voice = []
+# A test copy that runs beside the installed app and cannot update it (src/test_build.rs).
+look-test = []
 
 [dependencies]
 cpal = "0.18"
@@ -27,7 +29,7 @@ rtrb = "0.3"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nnnoiseless = { version = "0.5", default-features = false }
-deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", default-features = false, features = ["tract"] }
+deep_filter = { path = "vendor/deep_filter" }
 ndarray = "0.15"
 hound = "3"
 crossbeam-channel = "0.5"
@@ -52,7 +54,7 @@ flacenc = { version = "0.5.1", default-features = false }
 winreg = "0.56"
 wasapi = "0.28"
 # Same version wasapi uses (no new crates): mic endpoint mute check, opting out of power throttling.
-windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Threading", "Win32_Media_MediaFoundation", "Win32_System_LibraryLoader", "Win32_Foundation"] }
 
 [profile.release]
 opt-level = 3
@@ -62,6 +64,11 @@ debug = false
 
 [profile.dev]
 opt-level = 2
+
+# tract checks for doubled layer names only with debug assertions, and the "Best" noise model has
+# one, so tests could not load a model that works in every release.
+[profile.dev.package.tract-core]
+debug-assertions = false
 
 [patch.crates-io]
 asio-sys = { path = "vendor/asio-sys" }
