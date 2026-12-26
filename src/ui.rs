@@ -57,6 +57,8 @@ mod bookout_ui;
 mod redo_ui;
 #[path = "ui_apps.rs"]
 mod apps_ui;
+#[path = "ui_micsetup.rs"]
+mod micsetup;
 #[path = "ui_booth.rs"]
 mod booth;
 #[path = "ui_settings.rs"]
@@ -254,6 +256,10 @@ pub struct VoiceApp {
     outputs: Vec<String>,
     /// The mic our plugin is set up on (cable-free mode); `None` without the plugin.
     plugin_mic: Option<String>,
+    /// The plugin's own setup: its files are there, Windows undid part of it, and its pop-up.
+    mic_setup_there: bool,
+    mic_setup_broken: Arc<AtomicBool>,
+    mic_setup: Option<micsetup::MicSetup>,
     /// The mute the plugin was last told while the audio is off.
     mute_told: Option<bool>,
     asio_drivers: Vec<String>,
@@ -562,6 +568,7 @@ impl VoiceApp {
         std::thread::spawn(|| tools::delete_old_recordings(&std::env::temp_dir(), if std::env::var_os("AV_TEST_PROFILE").is_some() { Duration::from_secs(3600) } else { Duration::ZERO }));
         crate::audio_watch::start();
         app.refresh_devices();
+        app.look_at_mic_setup();
         app.apply_test_env();
         app.watch_apps(&cc.egui_ctx);
         if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
@@ -591,6 +598,9 @@ impl VoiceApp {
             inputs: vec![],
             outputs: vec![],
             plugin_mic: None,
+            mic_setup_there: false,
+            mic_setup_broken: Arc::default(),
+            mic_setup: None,
             mute_told: None,
             asio_drivers: vec![],
             applied_theme: None,
@@ -1156,9 +1166,14 @@ impl VoiceApp {
         asio_drivers: Vec<String>,
         preserve_missing: bool,
     ) {
+        // A mic that was plugged in again may have got its settings back from Windows.
+        let plugged = self.plugin_mic.as_ref().is_some_and(|m| inputs.contains(m) && !self.inputs.contains(m));
         self.inputs = inputs;
         self.outputs = outputs;
         self.plugin_mic = crate::mic_link::plugin_mic(self.plugin_mic.take().or_else(|| Some(self.s.input_device.clone())));
+        if plugged {
+            self.look_at_mic_setup();
+        }
         self.asio_drivers = asio_drivers;
         // Windows renames a device that comes back on another USB port ("2- Yeti ..."):
         // follow the new name instead of treating the mic as missing.
@@ -2711,6 +2726,7 @@ impl VoiceApp {
         self.tick_words();
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
+        self.tick_mic_setup();
         self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
         let since = self.last_frame.elapsed().as_secs_f64();
@@ -2962,6 +2978,7 @@ impl VoiceApp {
         } else if self.s.nv_profile_consent.is_none() && NsMode::from_u32(self.s.ns_mode).is_nvidia() {
             self.nv_profile_prompt_ui(&ctx, pal);
         }
+        self.mic_setup_ui(&ctx, pal);
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
         // The new pages draw right up to the window's edges; the others keep a margin.

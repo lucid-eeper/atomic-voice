@@ -313,6 +313,13 @@ pub(crate) fn name_of_mic(id: &str) -> Option<String> {
         .and_then(|d| d.get_friendlyname().ok())
 }
 
+/// The part of a mic's id that names it in Windows' own list, "{...}".
+pub(crate) fn id_of_mic(name: &str) -> Option<String> {
+    let _ = wasapi::initialize_mta();
+    let id = find_device(&DeviceEnumerator::new().ok()?, Direction::Capture, name)?.get_id().ok()?;
+    id.rfind('{').map(|at| id[at..].to_string())
+}
+
 /// Find an active device of either direction by friendly name.
 pub(crate) fn find_device(en: &DeviceEnumerator, dir: Direction, name: &str) -> Option<wasapi::Device> {
     let col = en.get_device_collection(dir).ok()?;

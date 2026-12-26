@@ -102,5 +102,19 @@ $S install "$A" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
 says "leftovers of an unfinished run do not block the next" 'test $? -eq 0 && show "$A" | grep -qi "$ME"'
 $S remove --registry-only >/dev/null
 says "and all is gone afterwards" 'clean && test "$(show "$A")" = "$before"'
+
+# What the app asks before and after: does it fit, and does all of it still stand?
+says "a usable microphone fits" '$S fits "$B" >/dev/null'
+says "an unknown one does not, with a reason" '$S fits "{00000000-0000-0000-0000-0000000000ff}" | grep -q "FAILED: ."'
+says "nothing installed: not intact" '! $S intact >/dev/null'
+$S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+says "installed: intact" '$S intact >/dev/null'
+reg add "$K\\$B\\Properties" /v "$RAW" /t REG_BINARY /d 0B00000001000000FFFF0000 /f
+says "Windows offers the raw stream again: the app is told" '$S intact | grep -q "was changed"'
+$S remove --registry-only >/dev/null
+$S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+reg delete "$K\\$B\\FxProperties" /v "$FX,15" /f
+says "a new driver wiped the list: the app is told" '$S intact | grep -q "was changed"'
+$S remove --registry-only >/dev/null
 [ $fails -eq 0 ] && echo "all passed"
 exit $fails

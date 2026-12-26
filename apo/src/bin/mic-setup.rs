@@ -26,7 +26,7 @@ fn main() {
         Ok(()) => 0,
         Err(e) => {
             win::say(&format!("FAILED: {e}"));
-            1
+            win::exit_code()
         }
     });
 }
@@ -105,6 +105,11 @@ mod win {
             // For the tests: the registry part alone.
             ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
             ["check"] => may_register(),
+            // These two change nothing and need no administrator.
+            ["fits", id] => place(id).map(|_| ()),
+            ["intact"] => intact(),
+            // Windows or a driver undid part of it: off and on again.
+            ["repair", id, dll] => remove(true).and_then(|()| install(id, Path::new(dll), true)),
             ["remove"] => remove(true),
             ["remove", "--registry-only"] => remove(false),
             ["trial", id, dll, log] => {
@@ -118,7 +123,7 @@ mod win {
                 *LOG.lock().unwrap() = Some(f);
                 compare(working, id, Path::new(dll))
             }
-            _ => Err("usage: mic-setup list | check | install <id> <dll> | remove | trial <id> <dll> <log> | compare <id with an effect> <id> <dll> <log>".into()),
+            _ => Err("usage: mic-setup list | check | fits <id> | install <id> <dll> | intact | repair <id> <dll> | remove | trial <id> <dll> <log> | compare <id with an effect> <id> <dll> <log>".into()),
         }
     }
 
@@ -428,6 +433,30 @@ mod win {
         } else {
             Err(problems.join("; "))
         }
+    }
+
+    /// 1: it did not work, and nothing of ours is there. 2: something still is.
+    pub fn exit_code() -> i32 {
+        if leftovers().is_empty() { 1 } else { 2 }
+    }
+
+    /// Whether everything we wrote on the microphone still stands. Windows brings the raw stream
+    /// back when a mic is plugged in again, and a new driver can wipe the whole effect list.
+    fn intact() -> Res<()> {
+        let notes = open(NOTES, KEY_READ).map_err(|_| "not installed".to_string())?;
+        let id: String = notes.get_value("Microphone").map_err(|e| e.to_string())?;
+        for note in notes.enum_keys().flatten() {
+            let (sub, value) = note.split_once('|').ok_or("damaged note")?;
+            let new = notes.open_subkey(&note).and_then(|k| k.get_raw_value("new")).map_err(|e| e.to_string())?;
+            let Ok(at) = open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ) else { return Ok(()) }; // unplugged for good
+            let now = at.get_raw_value(value).ok().map(|v| RegValue { bytes: v.bytes.to_vec().into(), vtype: v.vtype });
+            // Others may add to a list; our own name must be in it.
+            let listed = texts(&at, value).iter().any(|c| c.eq_ignore_ascii_case(&clsid()));
+            if now != value_of(&new.bytes)? && !listed {
+                return Err(format!("{sub} {value} was changed"));
+            }
+        }
+        Ok(())
     }
 
     /// What of ours is on this PC right now.

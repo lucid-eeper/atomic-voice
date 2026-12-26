@@ -948,7 +948,13 @@ impl VoiceApp {
                 self.s.input_device = mic;
                 done = true;
             }
-            menu_rule(ui, pal);
+        }
+        if !hear {
+            let rows = self.plugin_mic.is_some() || (self.mic_setup_there && !self.s.input_device.is_empty() && self.rec_now().is_none());
+            done |= self.mic_setup_rows(ui, pal);
+            if rows {
+                menu_rule(ui, pal);
+            }
         }
         for d in self.outputs.clone() {
             if menu_row(ui, pal, &d, "", d == cur) {

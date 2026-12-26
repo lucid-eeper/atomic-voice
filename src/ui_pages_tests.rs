@@ -378,6 +378,34 @@ fn setup_guide_goes_forward_back_and_can_be_skipped() {
     assert_eq!(r.app.setup_step, None);
 }
 
+#[test]
+fn cable_free_setup_asks_first_and_then_says_how_it_went() {
+    use super::micsetup::MicSetup;
+    use crate::mic_setup::{Job, Outcome};
+    let job = Job::Install { mic: "Mic".into() };
+    let mut r = rig(AppPage::Chain);
+    r.app.mic_setup = Some(MicSetup::Ask(job.clone()));
+    r.rest();
+    press(&mut r, "NOT NOW");
+    assert!(r.app.mic_setup.is_none(), "nothing starts without a yes");
+
+    // Only a clean end switches the app over, and a finished setup shows up by itself.
+    for (end, on) in [(Outcome::Undone, false), (Outcome::Refused, false), (Outcome::Done, true)] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.app.mic_setup = Some(MicSetup::Working { job: job.clone(), end: rx, was_live: false });
+        r.rest();
+        assert!(matches!(r.app.mic_setup, Some(MicSetup::Working { .. })));
+        tx.send(end).unwrap();
+        r.rest();
+        assert!(matches!(r.app.mic_setup, Some(MicSetup::Ended(..))));
+        assert_eq!(r.app.s.mic_plugin, on);
+        press(&mut r, "OK");
+        assert!(r.app.mic_setup.is_none());
+    }
+    r.app.mic_plugin_after(&Job::Remove, &Outcome::Done);
+    assert!(!r.app.s.mic_plugin);
+}
+
 /// With audio off and nothing going on, no page may ask to be drawn again by itself.
 #[test]
 fn idle_pages_do_not_redraw() {

@@ -854,6 +854,10 @@ impl VoiceApp {
                 });
                 body(ui, "The line under each channel shows its level once audio is on.");
             }
+            2 if self.cable_free() => {
+                body(ui, &format!("Your apps hear Atomic Voice through your mic itself, so you need no virtual cable. In Discord, Zoom, OBS and games, choose \"{}\" as your microphone.", self.mic_name()));
+                body(ui, "Turn off noise removal, echo removal and automatic volume in those apps, such as Krisp in Discord. Two noise removers at once can make a voice sound robotic.");
+            }
             2 => {
                 body(ui, "Other apps, like Discord, Zoom, OBS and games, hear Atomic Voice through a virtual audio cable. Pick its playback side here, usually called \"CABLE Input\". Then, in those apps, choose its recording side, usually \"CABLE Output\", as your microphone.");
                 body(ui, "Turn off noise removal, echo removal and automatic volume in those apps, such as Krisp in Discord. Two noise removers at once can make a voice sound robotic.");
@@ -862,9 +866,12 @@ impl VoiceApp {
                 }
                 if !self.outputs.iter().any(|o| o.to_ascii_lowercase().contains("cable")) {
                     para(ui, "No virtual cable found. Install a free one, then look again.", 13.0, pal.amber);
-                    if ink_button_w(ui, pal, "LOOK AGAIN", false, true, 0.0, 32.0) {
-                        self.refresh_devices();
-                    }
+                    ui.horizontal(|ui| {
+                        if ink_button_w(ui, pal, "LOOK AGAIN", false, true, 0.0, 32.0) {
+                            self.refresh_devices();
+                        }
+                        self.no_cable_button(ui, pal);
+                    });
                 }
                 // Credit asked for by VB-Audio's licensing page.
                 ui.horizontal_wrapped(|ui| {

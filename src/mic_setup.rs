@@ -1,0 +1,153 @@
+//! Puts the plugin for cable-free mode on a mic and takes it off again. The work needs
+//! administrator rights, so a small program beside ours, mic-setup.exe, does it.
+
+/// What mic-setup.exe is asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Job {
+    Install { mic: String },
+    /// Off and on again, after Windows or a driver undid part of it.
+    Repair { mic: String },
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Done,
+    /// The person chose No when Windows asked.
+    Refused,
+    /// This mic can't take the plugin; nothing was changed.
+    Unfit(String),
+    /// It did not work, and everything is back as it was.
+    Undone,
+    /// It did not work, and part of the plugin is still there.
+    Left,
+}
+
+/// The exit codes of mic-setup.exe.
+fn outcome(code: u32) -> Outcome {
+    match code {
+        0 => Outcome::Done,
+        1 => Outcome::Undone,
+        _ => Outcome::Left,
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The setup program and the plugin, both from our own folder.
+    fn files() -> Option<(PathBuf, PathBuf)> {
+        let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let (tool, dll) = (here.join("mic-setup.exe"), here.join("atomic_voice_apo.dll"));
+        (tool.is_file() && dll.is_file()).then_some((tool, dll))
+    }
+
+    pub fn available() -> bool {
+        files().is_some()
+    }
+
+    /// Asks without administrator rights. `Err` holds the reason, if there is one.
+    fn ask(args: &[&str]) -> Result<(), String> {
+        let (tool, _) = files().ok_or("")?;
+        let out = std::process::Command::new(tool).args(args).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Err(text.lines().rev().find_map(|l| l.strip_prefix("FAILED: ")).unwrap_or_default().to_string())
+    }
+
+    pub fn needs_repair() -> bool {
+        available() && ask(&["intact"]).is_err()
+    }
+
+    pub fn run(job: &Job) -> Outcome {
+        let Some((tool, dll)) = files() else { return Outcome::Undone };
+        let args = match job {
+            Job::Install { mic } | Job::Repair { mic } => {
+                let Some(id) = crate::wasapi_in::id_of_mic(mic) else {
+                    return Outcome::Unfit("Windows can't find this mic right now".into());
+                };
+                if let Err(why) = ask(&["fits", &id]) {
+                    return Outcome::Unfit(why);
+                }
+                let verb = if matches!(job, Job::Repair { .. }) { "repair" } else { "install" };
+                format!("{verb} {id} \"{}\"", dll.display())
+            }
+            Job::Remove => "remove".to_string(),
+        };
+        let (file, args) = (HSTRING::from(tool.as_path()), HSTRING::from(args));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: 0, // no console window
+            ..Default::default()
+        };
+        // SAFETY: the strings live until the call returns, and the handle is ours to close.
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let started = ShellExecuteExW(&mut info);
+            let result = match started {
+                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Outcome::Refused,
+                Err(_) => Outcome::Undone,
+                Ok(()) => {
+                    let mut code = u32::MAX;
+                    WaitForSingleObject(info.hProcess, INFINITE);
+                    let _ = GetExitCodeProcess(info.hProcess, &mut code);
+                    let _ = CloseHandle(info.hProcess);
+                    outcome(code)
+                }
+            };
+            if com {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use win::{available, needs_repair, run};
+
+#[cfg(not(windows))]
+pub(crate) fn available() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub(crate) fn needs_repair() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub(crate) fn run(_: &Job) -> Outcome {
+    Outcome::Undone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clean_end_counts_as_done() {
+        assert_eq!(outcome(0), Outcome::Done);
+        assert_eq!(outcome(1), Outcome::Undone);
+        // Unfinished undo, a crash, or a program that was ended from outside.
+        for code in [2, 101, 0xC000_0005, u32::MAX] {
+            assert_eq!(outcome(code), Outcome::Left);
+        }
+    }
+}

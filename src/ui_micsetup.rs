@@ -1,0 +1,192 @@
+//! Setting up cable-free mode from inside the app: what it does, the wait, and how it went.
+
+use super::settings_ui::{dialog, para};
+use super::shell::*;
+use super::*;
+use crate::mic_setup::{self, Job, Outcome};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+
+pub(super) enum MicSetup {
+    Ask(Job),
+    Working { job: Job, end: Receiver<Outcome>, was_live: bool },
+    Ended(Job, Outcome),
+}
+
+/// The heading and the text once it is over.
+fn ending(job: &Job, end: &Outcome) -> (&'static str, String) {
+    let back = "Everything is back as it was.";
+    match (job, end) {
+        (Job::Remove, Outcome::Done) => ("The plugin is off your mic", "Your apps hear your plain mic again. To use Atomic Voice in them, pick a virtual cable, or set your mic up again.".into()),
+        (Job::Install { mic } | Job::Repair { mic }, Outcome::Done) => ("Your mic is ready", format!("In Discord, games and other apps, use \"{mic}\" as the microphone. Go live here, and they hear your finished voice.")),
+        (Job::Remove, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to take the plugin off.".into()),
+        (_, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to put the plugin on your mic.".into()),
+        (_, Outcome::Unfit(why)) if why.is_empty() => ("This mic can't be used this way", "Nothing was changed. Use a virtual cable with it instead.".into()),
+        (_, Outcome::Unfit(why)) => ("This mic can't be used this way", format!("The reason: {why}. Nothing was changed.")),
+        (Job::Remove, _) => ("The plugin is not fully off", "Restart your PC, then try again.".into()),
+        (_, Outcome::Undone) => ("It didn't work with this mic", format!("{back} Use a virtual cable with it instead.")),
+        (_, Outcome::Left) => ("It didn't work with this mic", "Part of the plugin is still there. Restart your PC, then remove it from the list where you choose what your apps hear.".into()),
+    }
+}
+
+impl VoiceApp {
+    /// The rows about the plugin in the list of what the apps hear.
+    pub(super) fn mic_setup_rows(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
+        // It restarts Windows' sound, so never offer it during a recording.
+        if !self.mic_setup_there || self.rec_now().is_some() {
+            return false;
+        }
+        let job = match &self.plugin_mic {
+            Some(mic) => {
+                let mut job = None;
+                if self.mic_setup_broken.load(Ordering::Relaxed) && menu_row(ui, pal, "Repair your mic's plugin", "Windows changed its settings, so some apps may miss your finished voice.", false) {
+                    job = Some(Job::Repair { mic: mic.clone() });
+                }
+                if menu_row(ui, pal, "Remove the plugin", &format!("Takes it off \"{mic}\"."), false) {
+                    job = Some(Job::Remove);
+                }
+                job
+            }
+            None => {
+                let mic = self.s.input_device.clone();
+                let what = format!("No cable: apps keep using \"{mic}\" and hear your finished voice.");
+                (!mic.is_empty() && menu_row(ui, pal, "Set up your mic itself", &what, false)).then_some(Job::Install { mic })
+            }
+        };
+        let picked = job.is_some();
+        if let Some(job) = job {
+            self.mic_setup = Some(MicSetup::Ask(job));
+        }
+        picked
+    }
+
+    /// The same offer in the setup guide.
+    pub(super) fn no_cable_button(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let ready = self.mic_setup_there && self.plugin_mic.is_none() && !self.s.input_device.is_empty();
+        if ready && ink_button_w(ui, pal, "USE MY MIC WITHOUT A CABLE", false, true, 0.0, 32.0) {
+            self.mic_setup = Some(MicSetup::Ask(Job::Install { mic: self.s.input_device.clone() }));
+        }
+    }
+
+    fn begin_mic_setup(&mut self, ctx: &egui::Context, job: Job) {
+        let was_live = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
+        self.stop();
+        let (tx, end) = channel();
+        let (ctx, work) = (ctx.clone(), job.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(mic_setup::run(&work));
+            ctx.request_repaint();
+        });
+        self.mic_setup = Some(MicSetup::Working { job, end, was_live });
+    }
+
+    /// Each frame, also while the window is hidden.
+    pub(super) fn tick_mic_setup(&mut self) {
+        let Some(MicSetup::Working { job, end, was_live }) = &self.mic_setup else { return };
+        let end = match end.try_recv() {
+            Ok(end) => end,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Outcome::Left,
+        };
+        let (job, was_live) = (job.clone(), *was_live);
+        crate::applog::event("audio", format!("Cable-free setup, {job:?}: {end:?}"));
+        self.refresh_devices();
+        self.look_at_mic_setup();
+        self.mic_plugin_after(&job, &end);
+        self.mic_setup = Some(MicSetup::Ended(job, end));
+        if was_live && self.devices_ready() {
+            self.start();
+        }
+    }
+
+    pub(super) fn mic_plugin_after(&mut self, job: &Job, end: &Outcome) {
+        match (job, end) {
+            (Job::Install { .. }, Outcome::Done) => self.s.mic_plugin = true,
+            (Job::Remove, Outcome::Done) => self.s.mic_plugin = false,
+            _ => {}
+        }
+    }
+
+    /// At start and after a change. The second look starts a small program, so it has its own thread.
+    pub(super) fn look_at_mic_setup(&mut self) {
+        self.mic_setup_there = mic_setup::available();
+        let (broken, on) = (self.mic_setup_broken.clone(), self.plugin_mic.is_some());
+        broken.store(false, Ordering::Relaxed);
+        if on && self.mic_setup_there {
+            std::thread::spawn(move || broken.store(mic_setup::needs_repair(), Ordering::Relaxed));
+        }
+    }
+
+    /// AV_MIC_SETUP=ask|working|done|undone: this pop-up, for screenshots.
+    pub(super) fn demo_mic_setup(&mut self) {
+        let mic = "Microphone (USB Audio)".to_string();
+        let job = Job::Install { mic: mic.clone() };
+        self.mic_setup = match std::env::var("AV_MIC_SETUP").as_deref() {
+            Ok("ask") => Some(MicSetup::Ask(job)),
+            Ok("working") => {
+                let (tx, end) = channel();
+                std::mem::forget(tx);
+                Some(MicSetup::Working { job, end, was_live: false })
+            }
+            Ok("done") => Some(MicSetup::Ended(job, Outcome::Done)),
+            Ok("undone") => Some(MicSetup::Ended(job, Outcome::Undone)),
+            Ok("row") => {
+                (self.mic_setup_there, self.s.input_device) = (true, mic);
+                None
+            }
+            _ => None,
+        };
+    }
+
+    pub(super) fn mic_setup_ui(&mut self, ctx: &egui::Context, pal: Palette) {
+        let Some(now) = self.mic_setup.take() else { return };
+        // `None` closes it.
+        let mut next: Option<Option<bool>> = None;
+        dialog(ctx, pal, "mic_setup", 580.0, |ui, _| {
+            let mut buttons = |ui: &mut egui::Ui, all: &[(&str, Option<bool>)]| {
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (k, (label, act)) in all.iter().enumerate() {
+                        if ink_button_w(ui, pal, label, k == 0, true, 110.0, 36.0) {
+                            next = Some(*act);
+                        }
+                    }
+                });
+            };
+            match &now {
+                MicSetup::Ask(Job::Remove) => {
+                    para(ui, "Take the plugin off your mic?", 16.0, pal.ink);
+                    para(ui, "Your apps hear your plain mic again. Windows asks for your permission, and all sound on this PC stops for a few seconds, so finish calls, games and recordings first.", 13.0, pal.dim());
+                    buttons(ui, &[("REMOVE", Some(true)), ("NOT NOW", None)]);
+                }
+                MicSetup::Ask(job) => {
+                    let (Job::Install { mic } | Job::Repair { mic }) = job else { return };
+                    let repair = matches!(job, Job::Repair { .. });
+                    para(ui, if repair { "Repair the plugin on your mic?" } else { "Use your mic without a cable?" }, 16.0, pal.ink);
+                    if !repair {
+                        para(ui, &format!("Atomic Voice puts a small plugin on \"{mic}\". Your apps keep using that mic and hear your finished voice, with no virtual cable."), 13.0, pal.dim());
+                    }
+                    para(ui, "Windows asks for your permission. Then all sound on this PC stops for a few seconds, up to four times, so finish calls, games and recordings first.", 13.0, pal.dim());
+                    if !repair {
+                        para(ui, "This is new and doesn't work with every mic. If it doesn't with yours, everything is put back. You can remove it from the same list at any time.", 13.0, pal.dim());
+                    }
+                    buttons(ui, &[(if repair { "REPAIR" } else { "SET UP" }, Some(true)), ("NOT NOW", None)]);
+                }
+                MicSetup::Working { job, .. } => {
+                    para(ui, if *job == Job::Remove { "Taking the plugin off..." } else { "Setting up your mic..." }, 16.0, pal.ink);
+                    para(ui, "Choose Yes when Windows asks. This takes up to a minute, and sound stops for a few seconds at a time.", 13.0, pal.dim());
+                }
+                MicSetup::Ended(job, end) => {
+                    let (head, text) = ending(job, end);
+                    para(ui, head, 16.0, pal.ink);
+                    para(ui, &text, 13.0, pal.dim());
+                    buttons(ui, &[("OK", None)]);
+                }
+            }
+        });
+        match (next, now) {
+            (Some(Some(true)), MicSetup::Ask(job)) => self.begin_mic_setup(ctx, job),
+            (Some(_), _) => {}
+            (None, now) => self.mic_setup = Some(now),
+        }
+    }
+}
