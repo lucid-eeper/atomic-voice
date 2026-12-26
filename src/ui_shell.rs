@@ -998,6 +998,7 @@ pub(super) fn tab_label(pg: AppPage) -> &'static str {
         AppPage::Audiobook => "Audiobook",
         AppPage::Booth => "Booth",
         AppPage::Edit => "Edit",
+        AppPage::Headphones => "Headphones",
         AppPage::Workspaces => "Settings",
     }
 }

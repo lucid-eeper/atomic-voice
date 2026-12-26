@@ -707,7 +707,7 @@ fn every_tool_opens_from_the_plus_menu() {
     r.app.tool = None;
     r.rest();
     // All pages open: the + is still there and opens the list.
-    assert_eq!(r.app.open_tabs().len(), 4);
+    assert_eq!(r.app.open_tabs().len(), 5);
     let plus = r.app.add_anchor.center();
     r.click(plus);
     r.rest();

@@ -267,6 +267,7 @@ impl VoiceApp {
                 }
             }
             Ok("edit") => self.open_workspace(AppPage::Edit),
+            Ok("headphones") => self.open_workspace(AppPage::Headphones),
             _ => {}
         }
         // AV_BOOK=<file>: load this script as if it was dropped on the window.

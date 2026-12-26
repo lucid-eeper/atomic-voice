@@ -289,6 +289,9 @@ pub struct Settings {
     pub ws_booth: bool,
     /// The EDIT workspace (closed until opened from the + tab or a take's EDIT button).
     pub ws_edit: bool,
+    /// The HEADPHONES tab, and the sound set there.
+    pub ws_headphones: bool,
+    pub phones: crate::phones::Phones,
     /// Voice Follow recognizer: a downloaded model's id, or empty for Windows speech.
     pub speech_model: String,
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
@@ -529,6 +532,8 @@ impl Settings {
             ws_audiobook: true,
             ws_booth: true,
             ws_edit: false,
+            ws_headphones: true,
+            phones: Default::default(),
             speech_model: String::new(),
             mute_key_mods: 0,
             mute_key_vk: 0,
@@ -817,7 +822,8 @@ impl Settings {
     /// Seed the 3 starter presets into `custom_presets` once so users can edit, rename, or delete them.
     /// Numbers that are none (a damaged file) get their standard value; one of them would make
     /// the sound or the window disappear, and they would be saved again and again.
-    pub fn repaired(self) -> Self {
+    pub fn repaired(mut self) -> Self {
+        self.phones.repair();
         let standard = Settings::default();
         let (Ok(mut v), Ok(d)) = (serde_json::to_value(&self), serde_json::to_value(&standard)) else { return self };
         if !fill_gaps(&mut v, &d) {

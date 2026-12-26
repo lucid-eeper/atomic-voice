@@ -8,7 +8,9 @@
 //! allocate, lock or wait. No panic may leave this file: it would end Windows' audio engine.
 
 use crate::link::PluginEnd;
+use crate::keep::Watch;
 use crate::media::{self, FLOAT};
+use crate::player::{Player, MAX_CHANNELS};
 use crate::shared::Shared;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -24,6 +26,16 @@ use windows_core::{implement, IUnknown, IUnknown_Vtbl, Interface, Ref, BOOL, GUI
 
 /// `{C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94}`. Never change it: installed PCs refer to it.
 pub const CLSID: GUID = GUID::from_u128(0xC2C6A4F1_6E0B_4D0C_9A53_7D1E5B8F2A94);
+
+/// The headphone effect. Never change it either.
+pub const PHONES: GUID = GUID::from_u128(0x7B1F0C5E_2D64_4E8B_A7C9_16E3D05B4F38);
+
+/// The two effects in this DLL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Mic,
+    Phones,
+}
 
 /// A note for a trial; nothing in the DLL that ships.
 macro_rules! note {
@@ -110,14 +122,73 @@ impl Drop for Linked {
     }
 }
 
+/// The headphone effect for one stream.
+struct Phones {
+    player: Player,
+    /// `None` when the settings can't be reached: the plain sound then.
+    watch: Option<Watch>,
+    /// Frames of silence in a row, up to `rest`.
+    quiet: usize,
+    /// After this many the tails are gone and the effect rests.
+    rest: usize,
+    broken: bool,
+}
+
+impl Phones {
+    fn new(rate: u32, channels: usize) -> Option<Phones> {
+        if channels > MAX_CHANNELS {
+            return None;
+        }
+        let (sound, watch) = match Watch::new(rate as f32) {
+            Ok((s, w)) => (s, Some(w)),
+            Err(_e) => {
+                note!("headphone settings: {_e}");
+                (crate::sound::Sound { on: false, ..Default::default() }, None)
+            }
+        };
+        Some(Phones { player: Player::new(rate as f32, channels, &sound), watch, quiet: 0, rest: rate as usize, broken: false })
+    }
+
+    /// One block; `silent` when Windows says it holds nothing. False when silence went out.
+    /// Never blocks, never allocates.
+    fn run(&mut self, sound: &mut [f32], frames: usize, silent: bool) -> bool {
+        self.quiet = if silent { self.quiet.saturating_add(frames) } else { 0 };
+        if self.quiet > self.rest || self.broken {
+            return !silent;
+        }
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            if let Some((sound, headroom)) = self.watch.as_mut().and_then(Watch::news) {
+                self.player.set(&sound, headroom);
+            }
+            self.player.run(sound);
+        }));
+        if done.is_err() {
+            // A bug, not a reason to take the PC's sound down: plain sound from the next block on.
+            self.broken = true;
+            sound.fill(0.0);
+        }
+        true
+    }
+}
+
+/// What the effect does while a stream is locked.
 #[derive(Default)]
+enum Work {
+    /// Nothing: the sound passes as it is.
+    #[default]
+    Plain,
+    Mic(Box<Linked>),
+    Phones(Box<Phones>),
+}
+
 struct State {
+    class: Class,
     initialized: bool,
     locked: bool,
     channels: usize,
     rate: u32,
     max_frames: usize,
-    linked: Option<Linked>,
+    work: Work,
 }
 
 #[repr(C)]
@@ -231,10 +302,12 @@ unsafe extern "system" fn get_latency(this: *mut c_void, time: *mut i64) -> HRES
     }
     let s = state::<APO>(this);
     note!("GetLatency");
-    *time = match &s.linked {
-        Some(l) if s.rate > 0 => l.shared.block().wait.load(Ordering::Relaxed) as i64 * 10_000_000 / s.rate as i64,
-        _ => 0,
+    let frames = match &s.work {
+        Work::Plain => 0,
+        Work::Mic(l) => l.shared.block().wait.load(Ordering::Relaxed) as i64,
+        Work::Phones(p) => p.player.delay() as i64,
     };
+    *time = frames * 10_000_000 / s.rate.max(1) as i64;
     S_OK
 }
 
@@ -246,7 +319,7 @@ fn wide(text: &str) -> [u16; 256] {
     out
 }
 
-unsafe extern "system" fn get_registration(_this: *mut c_void, out: *mut *mut APO_REG_PROPERTIES) -> HRESULT {
+unsafe extern "system" fn get_registration(this: *mut c_void, out: *mut *mut APO_REG_PROPERTIES) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
@@ -256,10 +329,14 @@ unsafe extern "system" fn get_registration(_this: *mut c_void, out: *mut *mut AP
     }
     note!("GetRegistrationProperties");
     // The installer writes the same values to the registry.
+    let (clsid, name) = match state::<APO>(this).class {
+        Class::Mic => (CLSID, "Atomic Voice microphone"),
+        Class::Phones => (PHONES, "Atomic Voice headphones"),
+    };
     (*out).write(APO_REG_PROPERTIES {
-        clsid: CLSID,
+        clsid,
         Flags: APO_FLAG(APO_FLAG_DEFAULT.0 | APO_FLAG_INPLACE.0),
-        szFriendlyName: wide("Atomic Voice microphone"),
+        szFriendlyName: wide(name),
         szCopyrightInfo: wide("Atomic Voice contributors, MIT OR Apache-2.0"),
         u32MajorVersion: 1,
         u32MinorVersion: 0,
@@ -429,9 +506,13 @@ unsafe fn lock_stream(
     s.channels = fi.dwSamplesPerFrame as usize;
     s.rate = fi.fFramesPerSecond as u32;
     s.max_frames = frames_in;
-    // Without a link (unusual format, no memory) the mic still works, just plain.
-    s.linked = Linked::new(s.rate, frames_in);
-    note!("ready: {} channels, {} Hz, blocks of {}, linked {}", s.channels, s.rate, frames_in, s.linked.is_some());
+    // Without a link or settings (unusual format, no memory) the sound still passes, just plain.
+    s.work = match s.class {
+        Class::Mic => Linked::new(s.rate, frames_in).map(|l| Work::Mic(Box::new(l))),
+        Class::Phones => Phones::new(s.rate, s.channels).map(|p| Work::Phones(Box::new(p))),
+    }
+    .unwrap_or_default();
+    note!("ready: {:?}, {} channels, {} Hz, blocks of {}, working {}", s.class, s.channels, s.rate, frames_in, !matches!(s.work, Work::Plain));
     s.locked = true;
     Ok(())
 }
@@ -461,7 +542,7 @@ unsafe extern "system" fn unlock(this: *mut c_void) -> HRESULT {
         return APOERR_ALREADY_UNLOCKED;
     }
     s.locked = false;
-    let _ = catch_unwind(AssertUnwindSafe(|| s.linked = None));
+    let _ = catch_unwind(AssertUnwindSafe(|| s.work = Work::Plain));
     S_OK
 }
 
@@ -498,16 +579,19 @@ unsafe extern "system" fn process(
     } else if !std::ptr::eq(source, target) {
         std::ptr::copy(source, target, samples);
     }
-    let linked = if let Some(l) = &mut s.linked {
-        l.run(std::slice::from_raw_parts_mut(target, samples), s.channels);
-        true
-    } else {
-        false
+    let sound = std::slice::from_raw_parts_mut(target, samples);
+    // Silence stays marked as silence only when nothing could have been added to it.
+    let heard = match &mut s.work {
+        Work::Plain => flags == BUFFER_VALID,
+        Work::Mic(l) => {
+            l.run(sound, s.channels);
+            true
+        }
+        Work::Phones(p) => p.run(sound, frames, flags != BUFFER_VALID),
     };
     let o = output.as_mut();
     o.u32ValidFrameCount = frames as u32;
-    // Silence stays marked as silence only when nothing could have been added to it.
-    o.u32BufferFlags = if linked || flags == BUFFER_VALID { BUFFER_VALID } else { BUFFER_SILENT };
+    o.u32BufferFlags = if heard { BUFFER_VALID } else { BUFFER_SILENT };
 }
 
 unsafe extern "system" fn same_frames(_this: *mut c_void, frames: u32) -> u32 {
@@ -529,7 +613,7 @@ static EFFECTS_TABLE: IAudioSystemEffects_Vtbl = IAudioSystemEffects_Vtbl { base
 ///
 /// # Safety
 /// `iid` and `out` are valid; `outer` is null or a live `IUnknown`.
-pub unsafe fn create_instance(outer: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+pub unsafe fn create_instance(class: Class, outer: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     if iid.is_null() || out.is_null() {
         return E_POINTER;
     }
@@ -545,7 +629,7 @@ pub unsafe fn create_instance(outer: *mut c_void, iid: *const GUID, out: *mut *m
         inner: &INNER_TABLE,
         refs: AtomicU32::new(1),
         outer,
-        state: UnsafeCell::new(State::default()),
+        state: UnsafeCell::new(State { class, initialized: false, locked: false, channels: 0, rate: 0, max_frames: 0, work: Work::Plain }),
     }));
     let inner = object.cast::<u8>().add(INNER).cast::<c_void>();
     if outer.is_null() {
@@ -557,14 +641,14 @@ pub unsafe fn create_instance(outer: *mut c_void, iid: *const GUID, out: *mut *m
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory(Class);
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> windows_core::Result<()> {
         let outer = outer.as_ref().map_or(null_mut(), |o| o.as_raw());
         // SAFETY: COM's promise for this call.
-        let made = unsafe { create_instance(outer, iid, out) };
-        note!("CreateInstance: inside another {}, {made:?}", !outer.is_null());
+        let made = unsafe { create_instance(self.0, outer, iid, out) };
+        note!("CreateInstance {:?}: inside another {}, {made:?}", self.0, !outer.is_null());
         made.ok()
     }
 
@@ -583,10 +667,12 @@ pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, iid: *const 
     *out = null_mut();
     #[cfg(feature = "trace")]
     let _ = catch_unwind(crate::trace::start);
-    if *class != CLSID {
-        return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    let factory: IClassFactory = Factory.into();
+    let class = match *class {
+        CLSID => Class::Mic,
+        PHONES => Class::Phones,
+        _ => return CLASS_E_CLASSNOTAVAILABLE,
+    };
+    let factory: IClassFactory = Factory(class).into();
     factory.query(iid, out)
 }
 

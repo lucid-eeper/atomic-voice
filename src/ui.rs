@@ -61,6 +61,8 @@ mod apps_ui;
 mod micsetup;
 #[path = "ui_booth.rs"]
 mod booth;
+#[path = "ui_phones.rs"]
+mod phones_ui;
 #[path = "ui_settings.rs"]
 mod settings_ui;
 use settings_ui::{ink_switch, settings_row};
@@ -68,12 +70,14 @@ use settings_ui::{ink_switch, settings_row};
 #[path = "ui_boxes_tests.rs"]
 mod boxes_tests;
 #[cfg(test)]
+#[path = "ui_phones_tests.rs"]
+mod phones_tests;
+#[cfg(test)]
 #[path = "ui_pages_tests.rs"]
 mod pages_tests;
 #[cfg(test)]
 #[path = "ui_monkey.rs"]
 mod monkey;
-
 const SETTINGS_KEY: &str = "voice-settings";
 const BOOK_FONT: &str = "Literata";
 const BOOK_BOLD: &str = "Literata Bold";
@@ -155,6 +159,8 @@ enum AppPage {
     Audiobook,
     Booth,
     Edit,
+    /// Sound effects for the headphones.
+    Headphones,
     /// The + tab: lists workspaces to open or close.
     Workspaces,
 }
@@ -166,6 +172,7 @@ impl AppPage {
             AppPage::Audiobook => "AUDIOBOOK",
             AppPage::Booth => "BOOTH",
             AppPage::Edit => "EDIT",
+            AppPage::Headphones => "HEADPHONES",
             AppPage::Workspaces => "SETTINGS",
         }
     }
@@ -263,6 +270,7 @@ pub struct VoiceApp {
     mic_setup_there: bool,
     mic_setup_broken: Arc<AtomicBool>,
     mic_setup: Option<micsetup::MicSetup>,
+    ph: phones_ui::PhonesPage,
     /// The mute the plugin was last told while the audio is off.
     mute_told: Option<bool>,
     asio_drivers: Vec<String>,
@@ -610,6 +618,7 @@ impl VoiceApp {
             mic_setup_there: false,
             mic_setup_broken: Arc::default(),
             mic_setup: None,
+            ph: Default::default(),
             mute_told: None,
             asio_drivers: vec![],
             applied_theme: None,
@@ -1043,6 +1052,9 @@ impl VoiceApp {
         if self.s.ws_edit {
             tabs.push(AppPage::Edit);
         }
+        if self.s.ws_headphones {
+            tabs.push(AppPage::Headphones);
+        }
         tabs
     }
 
@@ -1051,6 +1063,7 @@ impl VoiceApp {
             AppPage::Audiobook => self.s.ws_audiobook,
             AppPage::Booth => self.s.ws_booth,
             AppPage::Edit => self.s.ws_edit,
+            AppPage::Headphones => self.s.ws_headphones,
             AppPage::Chain | AppPage::Workspaces => true,
         }
     }
@@ -1063,6 +1076,7 @@ impl VoiceApp {
             }
             AppPage::Booth => self.s.ws_booth = true,
             AppPage::Edit => self.s.ws_edit = true,
+            AppPage::Headphones => self.s.ws_headphones = true,
             _ => {}
         }
         self.page = pg;
@@ -1086,6 +1100,7 @@ impl VoiceApp {
                 self.reader_follower = VoiceFollower::default();
             }
             AppPage::Booth => self.s.ws_booth = false,
+            AppPage::Headphones => self.s.ws_headphones = false,
             AppPage::Edit if self.s.ws_edit => {
                 self.s.ws_edit = false;
                 self.edit_close();
@@ -2775,6 +2790,7 @@ impl VoiceApp {
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
         self.tick_mic_setup();
+        self.tick_phones();
         self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
         let since = self.last_frame.elapsed().as_secs_f64();
@@ -3023,6 +3039,7 @@ impl VoiceApp {
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
                 AppPage::Edit => self.edit_page_ui(ui, pal),
+                AppPage::Headphones => self.phones_page_ui(ui, pal),
                 AppPage::Workspaces => self.settings_page_ui(ui, pal),
             });
         prof::add("page", t_page.elapsed());

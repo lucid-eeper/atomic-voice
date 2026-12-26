@@ -8,6 +8,16 @@ pub(crate) enum Job {
     /// Off and on again, after Windows or a driver undid part of it.
     Repair { mic: String },
     Remove,
+    /// The headphone effect on the playback device `id`; `again` when it is on some device already.
+    Phones { id: String, name: String, again: bool },
+    PhonesOff,
+}
+
+impl Job {
+    /// About the headphones, not the mic.
+    pub(crate) fn phones(&self) -> bool {
+        matches!(self, Job::Phones { .. } | Job::PhonesOff)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +122,13 @@ mod win {
                 format!("{verb} {id} \"{}\"", dll.display())
             }
             Job::Remove => "remove".to_string(),
+            Job::Phones { id, again, .. } => {
+                if let Err(why) = ask(&["headphones", "fits", id]) {
+                    return Outcome::Unfit(why);
+                }
+                format!("headphones {} {id} \"{}\"", if *again { "repair" } else { "install" }, dll.display())
+            }
+            Job::PhonesOff => "headphones remove".to_string(),
         };
         let (file, args) = (HSTRING::from(tool.as_path()), HSTRING::from(args));
         let mut info = SHELLEXECUTEINFOW {

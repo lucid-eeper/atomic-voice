@@ -30,6 +30,14 @@ fn ending(job: &Job, end: &Outcome) -> (&'static str, String) {
         (Job::Remove, Outcome::Done) => ("The plugin is off your mic", "Your apps hear your plain mic again. To use Atomic Voice in them, pick a virtual cable, or set your mic up again from the same list.".into()),
         (Job::Install { mic } | Job::Repair { mic }, Outcome::Done) => ("Your mic is ready", format!("In Discord, games and other apps, use \"{mic}\" as the microphone. Go live here, and they hear your finished voice.")),
         (Job::Remove, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to take the plugin off.".into()),
+        (Job::Phones { name, .. }, Outcome::Done) => ("Your headphone effects are on", format!("Everything Windows plays on \"{name}\" goes through them, also while Atomic Voice is closed.")),
+        (Job::PhonesOff, Outcome::Done) => ("The effects are off this PC", "Your headphones play the plain sound again. Your settings on the Headphones page are kept.".into()),
+        (Job::Phones { .. } | Job::PhonesOff, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission for this.".into()),
+        (Job::Phones { .. }, Outcome::Unfit(why)) if why.is_empty() => ("This device can't be used", "Nothing was changed.".into()),
+        (Job::Phones { .. }, Outcome::Unfit(why)) => ("This device can't be used", format!("The reason: {why}. Nothing was changed.")),
+        (Job::Phones { .. }, Outcome::Undone) => ("It didn't work with this device", format!("{back} Try another device in the list on the Headphones page.")),
+        (Job::Phones { .. }, Outcome::Left) => ("It didn't work with this device", "Part of the plugin is still there. Restart your PC, then remove the effects on the Headphones page, under Headphones.".into()),
+        (Job::PhonesOff, _) => ("The effects are not fully off", "Restart your PC, then try again.".into()),
         (_, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to put the plugin on your mic.".into()),
         (_, Outcome::Unfit(why)) if why.is_empty() => ("This mic can't be used this way", "Nothing was changed. Use a virtual cable with it instead.".into()),
         (_, Outcome::Unfit(why)) => ("This mic can't be used this way", format!("The reason: {why}. Nothing was changed.")),
@@ -86,6 +94,10 @@ impl VoiceApp {
         }
     }
 
+    pub(super) fn ask_setup(&mut self, job: Job) {
+        self.mic_setup = Some(MicSetup::Ask(job));
+    }
+
     fn begin_mic_setup(&mut self, ctx: &egui::Context, job: Job) {
         let was_live = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. });
         self.stop();
@@ -111,6 +123,9 @@ impl VoiceApp {
         self.refresh_devices();
         self.look_at_mic_setup();
         self.mic_plugin_after(&job, &end);
+        if job.phones() {
+            self.phones_changed();
+        }
         self.mic_setup = Some(MicSetup::Ended(job, end));
         if was_live && self.devices_ready() {
             self.start();
@@ -184,6 +199,18 @@ impl VoiceApp {
                     para(ui, "Your apps hear your plain mic again. Windows asks for your permission, and all sound on this PC stops for a few seconds, so finish calls, games and recordings first.", 13.0, pal.dim());
                     buttons(ui, &[("REMOVE", Some(true)), ("NOT NOW", None)]);
                 }
+                MicSetup::Ask(Job::Phones { name, again, .. }) => {
+                    para(ui, if *again { "Move the effects to this device?" } else { "Turn on the headphone effects?" }, 16.0, pal.ink);
+                    para(ui, &format!("Atomic Voice puts a small plugin on \"{name}\". Everything Windows plays there goes through it, also while Atomic Voice is closed."), 13.0, pal.dim());
+                    para(ui, "Windows asks for your permission. Then all sound on this PC stops for a few seconds, a few times in a row, so finish calls, games and recordings first.", 13.0, pal.dim());
+                    para(ui, "This is new and doesn't work with every device. If it doesn't with yours, everything is put back. You can remove it on this page at any time.", 13.0, pal.dim());
+                    buttons(ui, &[(if *again { "MOVE" } else { "TURN ON" }, Some(true)), ("NOT NOW", None)]);
+                }
+                MicSetup::Ask(Job::PhonesOff) => {
+                    para(ui, "Remove the headphone effects?", 16.0, pal.ink);
+                    para(ui, "Your headphones play the plain sound again, and your settings are kept. Windows asks for your permission, and all sound on this PC stops for a few seconds, so finish calls, games and recordings first.", 13.0, pal.dim());
+                    buttons(ui, &[("REMOVE", Some(true)), ("NOT NOW", None)]);
+                }
                 MicSetup::Ask(job) => {
                     let repair = matches!(job, Job::Repair { .. });
                     let (Job::Install { mic } | Job::Repair { mic }) = job else { return };
@@ -201,7 +228,12 @@ impl VoiceApp {
                     buttons(ui, &[(if repair { "REPAIR" } else { "SET UP" }, Some(true)), ("NOT NOW", None)]);
                 }
                 MicSetup::Working { job, .. } => {
-                    para(ui, if *job == Job::Remove { "Taking the plugin off" } else { "Setting up your mic" }, 16.0, pal.ink);
+                    para(ui, match job {
+                        Job::Remove => "Taking the plugin off",
+                        Job::Phones { .. } => "Turning on the effects",
+                        Job::PhonesOff => "Removing the effects",
+                        _ => "Setting up your mic",
+                    }, 16.0, pal.ink);
                     working_bar(ui, pal);
                     para(ui, "Choose Yes when Windows asks. This takes up to a minute, and sound stops for a few seconds at a time.", 13.0, pal.dim());
                 }

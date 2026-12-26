@@ -60,6 +60,17 @@ Atomic Voice incorporates and links against the following open-source libraries 
 
 ---
 
+## Headphone Corrections (Bundled Data)
+
+- **OPRA**, the correction list on the HEADPHONES page (`assets/headphones/opra.txt.gz`)
+  - An open directory of headphones and corrections for them, kept by its community
+  - License: `CC BY-SA 4.0` — <https://creativecommons.org/licenses/by-sa/4.0/>
+  - Source: <https://github.com/opra-project/OPRA>
+  - Each correction keeps the credit of the person or project who made it. The app shows it under the correction you pick.
+  - Changes: names, credits and filter values were packed into one text file by `assets/headphones/make.py`; corrections with filters the app cannot play were left out. That packed file is available under the same license.
+
+---
+
 ## Optional Speech Models (Downloaded In-App, Not Bundled)
 
 These models are not included in the installer. When you press Download on the Workspaces page, the app fetches them directly from the official sherpa-onnx release on GitHub and checks a pinned SHA-256 before use.

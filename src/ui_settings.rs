@@ -611,6 +611,7 @@ impl VoiceApp {
             (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
             (AppPage::Audiobook, "Read a book aloud with chapters, a page that follows your voice, DROP-IN recording and ACX checks."),
             (AppPage::Edit, "Open any audio file to cut, fade, change its level and save it as WAV or FLAC."),
+            (AppPage::Headphones, "Equaliser, correction for your headphone model, bass and levelling for everything this PC plays."),
         ] {
             let open = self.workspace_is_open(pg);
             settings_row(ui, pal, rw, tab_label(pg), desc, |ui| {
@@ -972,6 +973,7 @@ impl VoiceApp {
                             (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
                             (AppPage::Audiobook, "Read a book aloud on a page that follows your voice, with ACX checks."),
                             (AppPage::Edit, "Cut, fade and save any audio file."),
+                            (AppPage::Headphones, "Equaliser, correction for your headphone model, bass and levelling for everything this PC plays."),
                         ] {
                             if !self.workspace_is_open(pg) {
                                 closed = true;

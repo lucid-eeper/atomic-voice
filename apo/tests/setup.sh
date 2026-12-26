@@ -31,6 +31,8 @@ reg add "$K\\$C\\FxProperties" /v "$FX,7" /t REG_SZ /d "$OTHER" /f
 reg add "$K\\$E\\FxProperties" /v "$OFF" /t REG_DWORD /d 1 /f
 reg add "$K\\$F" /v DeviceState /t REG_DWORD /d 1 /f
 
+# Every Windows has this one; a fresh Wine may not.
+reg add 'HKLM\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects' /f
 for m in "$A" "$B"; do
   before=$(show "$m")
   $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null

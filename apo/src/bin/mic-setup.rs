@@ -9,7 +9,13 @@
 //!                                        a trial next to that effect; if Windows loads the plugin
 //!                                        there, a trial on the other microphone as well
 //!
-//! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` before the change:
+//! The same words behind `headphones` do it for the headphone effect on a playback device:
+//!
+//!     mic-setup headphones list | fits <id> | install <id> <dll> | intact | repair <id> <dll>
+//!                          | remove | trial <id> <dll> <log>
+//!
+//! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` (`Headphones` for the
+//! headphone effect) before the change:
 //! the effect list of the one microphone, whether that microphone offers apps a "raw" stream that
 //! skips effects, the registration of the DLL, and a copy of it under Program Files. If the mic
 //! does not work afterwards, `install` undoes itself. It never turns off the signature checks of
@@ -36,14 +42,15 @@ mod win {
     use atomic_voice_apo::block::mode;
     use atomic_voice_apo::link::AppEnd;
     use atomic_voice_apo::shared::Shared;
-    use atomic_voice_apo::CLSID;
+    use atomic_voice_apo::sound::Sound;
+    use atomic_voice_apo::{keep, CLSID, PHONES};
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
-    use windows::core::HSTRING;
+    use windows::core::{GUID, HSTRING};
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::Foundation::CloseHandle;
@@ -63,8 +70,47 @@ mod win {
 
     type Res<T> = Result<T, String>;
 
-    const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
-    const NOTES: &str = r"SOFTWARE\Atomic Voice\Mic";
+    /// What differs between the microphone plugin and the headphone effect.
+    struct Side {
+        class: GUID,
+        /// Where Windows keeps the devices.
+        devices: &'static str,
+        /// What we changed, for undoing.
+        notes: &'static str,
+        /// Its own copy of the DLL, so that one can go while the other stays.
+        folder: &'static str,
+        title: &'static str,
+        device: &'static str,
+        phones: bool,
+    }
+
+    static MIC: Side = Side {
+        class: CLSID,
+        devices: r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture",
+        notes: r"SOFTWARE\Atomic Voice\Mic",
+        folder: "Atomic Voice Mic",
+        title: "Atomic Voice microphone",
+        device: "microphone",
+        phones: false,
+    };
+
+    static HEADPHONES: Side = Side {
+        class: PHONES,
+        devices: r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render",
+        notes: r"SOFTWARE\Atomic Voice\Headphones",
+        folder: "Atomic Voice Headphones",
+        title: "Atomic Voice headphones",
+        device: "device",
+        phones: true,
+    };
+
+    /// Set once, from the first word of the command.
+    static SIDE: OnceLock<&'static Side> = OnceLock::new();
+
+    fn side() -> &'static Side {
+        SIDE.get().copied().unwrap_or(&MIC)
+    }
+
     /// Where Windows looks up DLLs and audio effects. We add one key of our own to each.
     const CLASSES: &str = r"SOFTWARE\Classes\CLSID";
     const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
@@ -88,7 +134,12 @@ mod win {
     }
 
     fn clsid() -> String {
-        format!("{{{CLSID:?}}}")
+        format!("{{{:?}}}", side().class)
+    }
+
+    /// A device's key: its `FxProperties` or `Properties`.
+    fn key_of(id: &str, sub: &str) -> String {
+        format!(r"{}\{id}\{sub}", side().devices)
     }
 
     fn hklm() -> RegKey {
@@ -100,7 +151,11 @@ mod win {
     }
 
     pub fn run(args: &[String]) -> Res<()> {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if args.first() == Some(&"headphones") {
+            args.remove(0);
+            let _ = SIDE.set(&HEADPHONES);
+        }
         match args[..] {
             ["list"] => list(),
             ["install", id, dll] => install(id, Path::new(dll), true),
@@ -141,6 +196,9 @@ mod win {
         /// The place from before Windows 8.1. On a microphone whose driver brings no effects at all,
         /// Windows 11 passes over the newer ones (seen on 26H2) but still honours this one.
         Old,
+        /// As old, but for each app's sound before Windows mixes it. For playback only: some bare
+        /// devices honour just this one.
+        OldApps,
     }
 
     fn texts(key: &RegKey, name: &str) -> Vec<String> {
@@ -148,17 +206,17 @@ mod win {
     }
 
     fn place(id: &str) -> Res<Place> {
-        let fx = open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ).map_err(|_| "Windows keeps no effect list for this microphone".to_string())?;
+        let fx = open(&key_of(id, "FxProperties"), KEY_READ).map_err(|_| format!("Windows keeps no effect list for this {}", side().device))?;
         // Virtual cables hang from no real bus.
-        let bus = open(&format!(r"{CAPTURE}\{id}\Properties"), KEY_READ).and_then(|k| k.get_value::<String, _>(BUS).map_err(|e| e.to_string())).unwrap_or_default();
+        let bus = open(&key_of(id, "Properties"), KEY_READ).and_then(|k| k.get_value::<String, _>(BUS).map_err(|e| e.to_string())).unwrap_or_default();
         if bus.eq_ignore_ascii_case("ROOT") || bus.eq_ignore_ascii_case("SWD") {
-            return Err("this is a virtual device, not a real microphone".into());
+            return Err(if side().phones { "this is a virtual device, not real headphones or speakers" } else { "this is a virtual device, not a real microphone" }.into());
         }
         let off = |sub: &str| {
-            open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ).is_ok_and(|k| k.get_value::<u32, _>(NO_EFFECTS).is_ok_and(|v| v == 1))
+            open(&key_of(id, sub), KEY_READ).is_ok_and(|k| k.get_value::<u32, _>(NO_EFFECTS).is_ok_and(|v| v == 1))
         };
         if off("Properties") || off("FxProperties") {
-            return Err("audio enhancements are switched off for this microphone in Windows' sound settings".into());
+            return Err(format!("audio enhancements are switched off for this {} in Windows' sound settings", side().device));
         }
         let used = |n: u32| {
             texts(&fx, &format!("{EFFECT},{n}")).iter().any(|c| !c.is_empty() && !c.starts_with("{00000000-") && !c.eq_ignore_ascii_case(&clsid()))
@@ -179,13 +237,13 @@ mod win {
     }
 
     fn name(id: &str) -> String {
-        let Ok(p) = open(&format!(r"{CAPTURE}\{id}\Properties"), KEY_READ) else { return "?".into() };
+        let Ok(p) = open(&key_of(id, "Properties"), KEY_READ) else { return "?".into() };
         let get = |n: &str| p.get_value::<String, _>(n).unwrap_or_default();
         format!("{} ({})", get("{a45c254e-df1c-4efd-8020-67d146a850e0},2"), get("{b3f8fa53-0004-438e-9003-51a46e139bfc},6"))
     }
 
     fn list() -> Res<()> {
-        let root = open(CAPTURE, KEY_READ)?;
+        let root = open(side().devices, KEY_READ)?;
         for id in root.enum_keys().flatten() {
             let on = root.open_subkey_with_flags(&id, KEY_READ | KEY_WOW64_64KEY).is_ok_and(|k| k.get_value::<u32, _>("DeviceState").is_ok_and(|v| v == 1));
             if on {
@@ -228,7 +286,7 @@ mod win {
 
     /// Set a value of the microphone, after noting what was there and what we put there.
     fn change(notes: &RegKey, id: &str, sub: &str, value: &str, new: RegValue<'static>) -> Res<()> {
-        let path = format!(r"{CAPTURE}\{id}\{sub}");
+        let path = key_of(id, sub);
         let old = open(&path, KEY_READ)?.get_raw_value(value).ok().map(|v| RegValue { bytes: v.bytes.to_vec().into(), vtype: v.vtype });
         if old.as_ref() == Some(&new) {
             return Ok(());
@@ -258,7 +316,7 @@ mod win {
     fn program_folder() -> Res<PathBuf> {
         let key = open(r"SOFTWARE\Microsoft\Windows\CurrentVersion", KEY_READ)?;
         let base: String = key.get_value("ProgramFilesDir").map_err(|e| e.to_string())?;
-        Ok(PathBuf::from(base).join("Atomic Voice Mic"))
+        Ok(PathBuf::from(base).join(side().folder))
     }
 
     /// Asks for the rights that registering needs, and names each one Windows refuses.
@@ -283,12 +341,12 @@ mod win {
             hklm().create_subkey_with_flags(&path, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map(|(k, _)| k).map_err(|e| format!("{path}: {e}"))
         };
         let class = own(CLASSES)?;
-        class.set_value("", &"Atomic Voice microphone").map_err(e)?;
+        class.set_value("", &side().title).map_err(e)?;
         let (server, _) = class.create_subkey("InprocServer32").map_err(e)?;
         server.set_value("", &dll.as_os_str()).map_err(e)?;
         server.set_value("ThreadingModel", &"Both").map_err(e)?;
         let apo = own(EFFECTS)?;
-        apo.set_value("FriendlyName", &"Atomic Voice microphone").map_err(e)?;
+        apo.set_value("FriendlyName", &side().title).map_err(e)?;
         apo.set_value("Copyright", &"Atomic Voice contributors, MIT OR Apache-2.0").map_err(e)?;
         apo.set_value("APOInterface0", &"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}").map_err(e)?;
         for (n, v) in [
@@ -313,9 +371,9 @@ mod win {
 
     fn install(id: &str, dll: &Path, live: bool) -> Res<()> {
         if !is_id(id) {
-            return Err(format!("{id} is not a microphone id"));
+            return Err(format!("{id} is not a device id"));
         }
-        if let Ok(k) = open(NOTES, KEY_READ) {
+        if let Ok(k) = open(side().notes, KEY_READ) {
             if k.enum_keys().next().is_some() {
                 let on: String = k.get_value("Microphone").unwrap_or_default();
                 return Err(format!("already installed on {on}; run \"mic-setup remove\" first"));
@@ -325,30 +383,31 @@ mod win {
         }
         let first = place(id)?;
         may_register().map_err(|e| format!("Windows refuses the registration, so nothing was changed: {e}"))?;
-        // A mic that is broken before we come must not be blamed on, or hidden by, the plugin.
-        let before = if live { Some(record(id, 1, false).map_err(|e| format!("the microphone does not work now, so nothing was changed: {e}"))?) } else { None };
+        // A device that is broken before we come must not be blamed on, or hidden by, the plugin.
+        let before = if live { Some(try_out(id).map_err(|e| format!("the {} does not work now, so nothing was changed: {e}", side().device))?) } else { None };
         // Windows says nothing when it passes over an effect, so look, and try the other place.
         let second = match first {
             Place::Single => Some(Place::Old),
+            Place::Old if side().phones => Some(Place::OldApps),
             Place::Old => Some(Place::Single),
-            Place::List => None,
+            Place::List | Place::OldApps => None,
         };
         let mut problem = String::new();
         for place in [Some(first), second].into_iter().flatten() {
             let result = put(id, dll, &place, live).and_then(|()| {
                 let Some(before) = &before else { return Ok(true) };
-                let after = record(id, 1, false)?;
-                if after.sound.len() * 2 < before.sound.len() {
-                    return Err("the microphone stopped giving sound".into());
+                let after = try_out(id)?;
+                if after.frames * 2 < before.frames {
+                    return Err(format!("the {} stopped working", side().device));
                 }
-                in_use()
+                Ok(after.effect)
             });
             if let Ok(true) = result {
                 say(&format!("installed on {} as {place:?}", name(id)));
                 return Ok(());
             }
             let ignored = result.is_ok();
-            problem = result.err().unwrap_or_else(|| "Windows does not run the plugin on this microphone".into());
+            problem = result.err().unwrap_or_else(|| format!("Windows does not run the plugin on this {}", side().device));
             say(&format!("as {place:?}: {problem}; undoing"));
             remove(live).map_err(|left| format!("{problem}. Undoing it did not finish: {left}. Still there: {}", leftovers().join(", ")))?;
             if !ignored {
@@ -359,18 +418,22 @@ mod win {
     }
 
     fn put(id: &str, dll: &Path, place: &Place, live: bool) -> Res<()> {
-        let (notes, _) = hklm().create_subkey_with_flags(NOTES, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map_err(|e| format!("{NOTES}: {e}"))?;
+        let (notes, _) = hklm().create_subkey_with_flags(side().notes, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map_err(|e| format!("{}: {e}", side().notes))?;
         notes.set_value("Microphone", &id).map_err(|e| e.to_string())?;
         let folder = program_folder()?;
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let target = folder.join("atomic_voice_apo.dll");
         std::fs::copy(dll, &target).map_err(|e| format!("{}: {e}", target.display()))?;
         register(&target)?;
+        if side().phones {
+            keep::create().map_err(|e| format!("{}: {e}", keep::PATH))?;
+        }
 
-        let fx = open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ)?;
+        let fx = open(&key_of(id, "FxProperties"), KEY_READ)?;
         match place {
             Place::Single => change(&notes, id, "FxProperties", &format!("{EFFECT},7"), single(&clsid()))?,
             Place::Old => change(&notes, id, "FxProperties", &format!("{EFFECT},2"), single(&clsid()))?,
+            Place::OldApps => change(&notes, id, "FxProperties", &format!("{EFFECT},1"), single(&clsid()))?,
             Place::List => {
                 let mut all = texts(&fx, &format!("{EFFECT},15"));
                 all.retain(|c| !c.eq_ignore_ascii_case(&clsid()));
@@ -380,13 +443,14 @@ mod win {
         }
         let mut modes = texts(&fx, MODES);
         // Any of the newer values would make Windows pass over the old place.
-        if *place != Place::Old && !modes.iter().any(|m| m.eq_ignore_ascii_case(DEFAULT_MODE)) {
+        if matches!(place, Place::Single | Place::List) && !modes.iter().any(|m| m.eq_ignore_ascii_case(DEFAULT_MODE)) {
             modes.push(DEFAULT_MODE.into());
             change(&notes, id, "FxProperties", MODES, multi(&modes))?;
         }
         // Browsers and chat apps take the raw stream when a mic offers one, and would miss the voice.
-        let props = open(&format!(r"{CAPTURE}\{id}\Properties"), KEY_READ)?;
-        if props.get_raw_value(RAW).is_ok_and(|v| v.bytes.len() >= 10 && v.bytes[8..10] != [0, 0]) {
+        let props = open(&key_of(id, "Properties"), KEY_READ)?;
+        // Players that ask for raw sound mean it, so on headphones that stays.
+        if !side().phones && props.get_raw_value(RAW).is_ok_and(|v| v.bytes.len() >= 10 && v.bytes[8..10] != [0, 0]) {
             change(&notes, id, "Properties", RAW, RegValue { bytes: RAW_NO.to_vec().into(), vtype: REG_BINARY })?;
         }
         if live { restart_audio() } else { Ok(()) }
@@ -397,7 +461,7 @@ mod win {
         let mut problems = vec![];
         // Without a change to the microphone Windows never loaded the DLL, so the sound can stay on.
         let mut attached = true;
-        if let Ok(notes) = open(NOTES, KEY_READ) {
+        if let Ok(notes) = open(side().notes, KEY_READ) {
             attached = notes.enum_keys().next().is_some();
             let id: String = notes.get_value("Microphone").unwrap_or_default();
             for n in notes.enum_keys().flatten() {
@@ -418,6 +482,9 @@ mod win {
                 problems.push(format!("{what}: {e}"));
             }
         };
+        if side().phones {
+            check("settings", hklm().delete_subkey_all(keep::PATH));
+        }
         check("class", hklm().delete_subkey_all(format!(r"{CLASSES}\{}", clsid())));
         check("effect", hklm().delete_subkey_all(format!(r"{EFFECTS}\{}", clsid())));
         let folder = program_folder()?;
@@ -433,7 +500,7 @@ mod win {
         check("folder", std::fs::remove_dir(&folder));
         if problems.is_empty() {
             // The notes go last: with them a second try can finish the work.
-            let _ = hklm().delete_subkey_all(NOTES);
+            let _ = hklm().delete_subkey_all(side().notes);
             let _ = hklm().delete_subkey(r"SOFTWARE\Atomic Voice");
             say("removed, everything is back as it was");
             Ok(())
@@ -450,12 +517,12 @@ mod win {
     /// Whether everything we wrote on the microphone still stands. Windows brings the raw stream
     /// back when a mic is plugged in again, and a new driver can wipe the whole effect list.
     fn intact() -> Res<()> {
-        let notes = open(NOTES, KEY_READ).map_err(|_| "not installed".to_string())?;
+        let notes = open(side().notes, KEY_READ).map_err(|_| "not installed".to_string())?;
         let id: String = notes.get_value("Microphone").map_err(|e| e.to_string())?;
         for note in notes.enum_keys().flatten() {
             let (sub, value) = note.split_once('|').ok_or("damaged note")?;
             let new = notes.open_subkey(&note).and_then(|k| k.get_raw_value("new")).map_err(|e| e.to_string())?;
-            let Ok(at) = open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ) else { return Ok(()) }; // unplugged for good
+            let Ok(at) = open(&key_of(&id, sub), KEY_READ) else { return Ok(()) }; // unplugged for good
             let now = at.get_raw_value(value).ok().map(|v| RegValue { bytes: v.bytes.to_vec().into(), vtype: v.vtype });
             // Others may add to a list; our own name must be in it.
             let listed = texts(&at, value).iter().any(|c| c.eq_ignore_ascii_case(&clsid()));
@@ -468,7 +535,7 @@ mod win {
 
     /// What of ours is on this PC right now.
     fn leftovers() -> Vec<String> {
-        let mut left: Vec<String> = [NOTES.to_string(), format!(r"{CLASSES}\{}", clsid()), format!(r"{EFFECTS}\{}", clsid())]
+        let mut left: Vec<String> = [side().notes.to_string(), format!(r"{CLASSES}\{}", clsid()), format!(r"{EFFECTS}\{}", clsid())]
             .into_iter()
             .filter(|k| match hklm().open_subkey_with_flags(k, KEY_READ | KEY_WOW64_64KEY) {
                 Ok(_) => true,
@@ -476,6 +543,7 @@ mod win {
                 Err(e) => e.kind() != std::io::ErrorKind::NotFound,
             })
             .collect();
+        left.extend((side().phones && open(keep::PATH, KEY_READ).is_ok()).then(|| keep::PATH.to_string()));
         left.extend(program_folder().ok().filter(|f| f.exists()).map(|f| f.display().to_string()));
         left
     }
@@ -485,7 +553,7 @@ mod win {
         let key = notes.open_subkey(note).map_err(|e| e.to_string())?;
         let read = |n: &str| key.get_raw_value(n).map_err(|e| e.to_string()).and_then(|v| value_of(&v.bytes));
         let (old, new) = (read("old")?, read("new")?);
-        let path = format!(r"{CAPTURE}\{id}\{sub}");
+        let path = key_of(id, sub);
         let Ok(at) = open(&path, KEY_READ) else { return Ok(()) }; // the microphone is gone for good
         let now = at.get_raw_value(value).ok().map(|v| RegValue { bytes: v.bytes.to_vec().into(), vtype: v.vtype });
         let put = open(&path, KEY_SET_VALUE)?;
@@ -551,6 +619,56 @@ mod win {
         })
     }
 
+    /// What one second of ordinary use showed.
+    struct Tried {
+        frames: usize,
+        /// Windows ran our DLL meanwhile.
+        effect: bool,
+    }
+
+    fn try_out(id: &str) -> Res<Tried> {
+        if side().phones {
+            return play(id, 1);
+        }
+        let frames = record(id, 1, false)?.sound.len();
+        Ok(Tried { frames, effect: in_use().unwrap_or(false) })
+    }
+
+    /// Play silence like an ordinary app, and count how much of it the device took.
+    fn play(id: &str, secs: u64) -> Res<Tried> {
+        // SAFETY: COM calls on live objects; the buffer is only filled through its silent flag.
+        unsafe {
+            let e = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
+            let all = enumerator().map_err(e("audio devices"))?;
+            let device = all.GetDevice(&HSTRING::from(format!("{{0.0.0.00000000}}.{id}"))).map_err(e("device"))?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(e("opening the device"))?;
+            let format = client.GetMixFormat().map_err(e("format"))?;
+            let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, None);
+            CoTaskMemFree(Some(format as *const _));
+            started.map_err(e("starting the device"))?;
+            let event = CreateEventW(None, false, false, None).map_err(e("event"))?;
+            client.SetEventHandle(event).map_err(e("event"))?;
+            let room = client.GetBufferSize().map_err(e("buffer"))?;
+            let render: IAudioRenderClient = client.GetService().map_err(e("playing"))?;
+            client.Start().map_err(e("start"))?;
+            let (mut frames, mut effect) = (0, false);
+            let end = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < end {
+                let free = room - client.GetCurrentPadding().map_err(e("playing"))?;
+                if free > 0 {
+                    render.GetBuffer(free).map_err(e("playing"))?;
+                    render.ReleaseBuffer(free, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32).map_err(e("playing"))?;
+                    frames += free as usize;
+                }
+                WaitForSingleObject(event, 100);
+                effect = effect || in_use().unwrap_or(false);
+            }
+            let _ = client.Stop();
+            let _ = CloseHandle(event);
+            Ok(Tried { frames, effect })
+        }
+    }
+
     struct Take {
         /// First channel, as an ordinary app gets it.
         sound: Vec<f32>,
@@ -611,9 +729,9 @@ mod win {
     fn picture(id: &str) -> Vec<String> {
         let mut out = vec![];
         for sub in ["FxProperties", "Properties"] {
-            if let Ok(k) = open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ) {
+            if let Ok(k) = open(&key_of(id, sub), KEY_READ) {
                 // Windows keeps times of its own under this one.
-                let ours = |n: &str| !n.starts_with("{194ef948-7cdb-403e-9f47-19418f7b24fd}");
+                let ours = |n: &str| !n.starts_with("{194ef948-7cdb-403e-9f47-19418f7b24fd}") && n != "{1e94c58f-3e40-4ddb-b10c-a86d8b870a31},2";
                 out.extend(k.enum_values().flatten().filter(|(n, _)| ours(n)).map(|(n, v)| format!("{sub} {n} {:?} {:?}", v.vtype, v.bytes)));
             }
         }
@@ -626,6 +744,7 @@ mod win {
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
         let (measured, removed) = match install(id, dll, true) {
+            Ok(()) if side().phones => (settings_arrive(id), remove(true)),
             Ok(()) => (std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
             Err(e) => (Err(e), Ok(())),
@@ -634,10 +753,22 @@ mod win {
         say(&format!("left on this PC: {}", if left.is_empty() { "nothing".into() } else { left.join(", ") }));
         std::thread::sleep(Duration::from_secs(1));
         let changed: Vec<String> = picture(id).into_iter().filter(|l| !before.contains(l)).collect();
-        say(&format!("settings of the microphone after removing: {}", if changed.is_empty() && picture(id).len() == before.len() { "the same as before".into() } else { format!("DIFFERENT: {changed:?}") }));
-        let works = record(id, 1, false).map(|t| t.sound.len());
-        say(&format!("microphone after removing: {works:?} samples in 1 s"));
+        say(&format!("settings of the {} after removing: {}", side().device, if changed.is_empty() && picture(id).len() == before.len() { "the same as before".into() } else { format!("DIFFERENT: {changed:?}") }));
+        let works = try_out(id).map(|t| t.frames);
+        say(&format!("{} after removing: {works:?} samples in 1 s", side().device));
         measured.and(removed).and(works.map(|_| ()))
+    }
+
+    /// The app's way to the effect: settings go in without administrator rights being needed
+    /// for the value, and come back the same.
+    fn settings_arrive(id: &str) -> Res<()> {
+        let mut sound = Sound::default();
+        sound.eq[0].gain = 3.0;
+        keep::write(&sound).map_err(|e| format!("settings: {e}"))?;
+        let back = keep::read().map_err(|e| format!("settings: {e}"))?;
+        let tried = play(id, 2)?;
+        say(&format!("settings kept: {}, plugin loaded: {}, played {} frames in 2 s", back == sound, tried.effect, tried.frames));
+        if back == sound && tried.effect { Ok(()) } else { Err("the effect did not take its settings".into()) }
     }
 
     #[cfg(feature = "trace")]

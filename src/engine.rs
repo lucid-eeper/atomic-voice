@@ -288,7 +288,7 @@ pub(crate) mod pretend {
             let (stats, stop) = (stats.clone(), stop.clone());
             thread::spawn(move || {
                 let ns = Suppressor::new(false, NsMode::Light, 100.0, 0.0, 1.0).unwrap();
-                processing_thread(48_000.0, ns, rx, out_tx, None, proc, params, stats, stop, None, None)
+                processing_thread(48_000.0, ns, rx, VoiceOut::Cable(out_tx), None, proc, params, stats, stop, None, None)
             })
         };
         let st = stats.clone();

@@ -116,6 +116,7 @@ impl VoiceApp {
                 if s.ws_audiobook { v.push("AUDIOBOOK") }
                 if s.ws_booth { v.push("BOOTH") }
                 if s.ws_edit { v.push("EDIT") }
+                if s.ws_headphones { v.push("HEADPHONES") }
                 v.join(", ")
             }),
             ("preset", if s.preset.is_empty() { "none".into() } else if builtin_preset { s.preset.clone() } else { "a custom preset".into() }),

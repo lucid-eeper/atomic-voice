@@ -10,12 +10,19 @@
 //!
 //! The plugin only passes sound to the app and back. Everything heavy stays in the app, so a
 //! fault there cannot take Windows' sound down: the plugin then plays the plain mic, in time.
+//!
+//! The same DLL holds the headphone effect (sound, player, keep): equaliser, correction, bass and
+//! levelling for everything the PC plays. That one works alone, also while the app is closed.
 
 pub mod block;
 pub mod link;
+pub mod player;
+pub mod sound;
 
 #[cfg(windows)]
 mod com;
+#[cfg(windows)]
+pub mod keep;
 #[cfg(windows)]
 mod media;
 #[cfg(windows)]
@@ -24,4 +31,4 @@ pub mod shared;
 pub mod trace;
 
 #[cfg(windows)]
-pub use com::{create_instance, CLSID};
+pub use com::{create_instance, Class, CLSID, PHONES};

@@ -26,7 +26,8 @@ mod win {
     use atomic_voice_apo::block::mode;
     use atomic_voice_apo::link::AppEnd;
     use atomic_voice_apo::shared::Shared;
-    use atomic_voice_apo::CLSID;
+    use atomic_voice_apo::sound::Sound;
+    use atomic_voice_apo::{keep, CLSID, PHONES};
     use std::ffi::c_void;
     use std::mem::ManuallyDrop;
     use std::process::{Child, Command};
@@ -134,9 +135,13 @@ mod win {
         }
 
         fn lock(&mut self, rate: usize, period: usize) {
+            self.lock_wide(rate, 1, period);
+        }
+
+        fn lock_wide(&mut self, rate: usize, channels: u32, period: usize) {
             let d = APO_CONNECTION_DESCRIPTOR {
                 u32MaxFrameCount: period as u32,
-                pFormat: ManuallyDrop::new(Some(media(rate, 1, 32))),
+                pFormat: ManuallyDrop::new(Some(media(rate, channels, 32))),
                 ..Default::default()
             };
             let list = [&d as *const _];
@@ -236,16 +241,89 @@ mod win {
         println!("ok   {what}");
     }
 
+    /// The headphone effect: takes its settings, follows changes, and rests in silence.
+    fn phones(factory: &IClassFactory) {
+        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(keep::PATH);
+        let mut p = Plugin::new(factory);
+        unsafe {
+            let r = p.apo.GetRegistrationProperties().unwrap();
+            assert_eq!((*r).clsid, PHONES);
+            CoTaskMemFree(Some(r as *const c_void));
+        }
+        // A quiet 1 kHz tone, and its level as it comes out.
+        let level = |p: &Plugin, blocks: usize, flags: APO_BUFFER_FLAGS| {
+            let (mut last, mut out) = (0f32, flags);
+            for k in 0..blocks {
+                let mut b: Vec<f32> = (0..N * 2).map(|i| ((((k * N + i / 2) % 48) as f64 / 48.0 * std::f64::consts::TAU).sin() * 0.1) as f32).collect();
+                let mut c = APO_CONNECTION_PROPERTY { pBuffer: b.as_mut_ptr() as usize, u32ValidFrameCount: N as u32, u32BufferFlags: flags, u32Signature: 0 };
+                let mut to = &mut c as *mut _;
+                let from = to as *const _;
+                unsafe { p.rt.APOProcess(1, &from, 1, &mut to) };
+                last = b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32;
+                out = c.u32BufferFlags;
+            }
+            (10.0 * (last * 2.0 / 0.01).log10(), out)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+
+        p.lock_wide(RATE, 2, N);
+        assert!(near(level(&p, 10, BUFFER_VALID).0, 0.0));
+        p.unlock();
+        ok("headphones without settings: the plain sound");
+
+        keep::create().unwrap();
+        assert_eq!(keep::read().unwrap(), Sound::default());
+        let mut sound = Sound::default();
+        sound.eq[2].gain = -6.0;
+        keep::write(&sound).unwrap();
+        p.lock_wide(RATE, 2, N);
+        assert!(near(level(&p, 50, BUFFER_VALID).0, -6.0), "{:?}", level(&p, 50, BUFFER_VALID));
+        assert_eq!(unsafe { p.apo.GetLatency() }.unwrap(), 10_000);
+        ok("headphones: settings are there from the first sound, 1 ms of delay");
+
+        for gain in [-12.0, 0.0, -3.0] {
+            sound.eq[2].gain = gain;
+            keep::write(&sound).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let now = level(&p, 50, BUFFER_VALID).0;
+            assert!(near(now, gain), "{now} dB, not {gain}");
+        }
+        ok("headphones: a change is heard while playing");
+
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey_with_flags(keep::PATH, winreg::enums::KEY_SET_VALUE).unwrap().set_value("Sound", &"nonsense").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(near(level(&p, 50, BUFFER_VALID).0, -3.0));
+        ok("headphones: nonsense in the settings changes nothing");
+
+        assert_eq!(level(&p, 20, BUFFER_SILENT).1, BUFFER_VALID);
+        assert_eq!(level(&p, 100, BUFFER_SILENT).1, BUFFER_SILENT);
+        assert!(near(level(&p, 50, BUFFER_VALID).0, -3.0));
+        ok("headphones: rests in silence and wakes again");
+
+        for _ in 0..200 {
+            p.unlock();
+            p.lock_wide(RATE, 2, N);
+            level(&p, 1, BUFFER_VALID);
+        }
+        p.unlock();
+        p.lock_wide(RATE, 12, N);
+        p.unlock();
+        ok("headphones: 200 streams in a row, and more channels than it takes");
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(keep::PATH).unwrap();
+    }
+
     pub fn host(dll: &str) {
         type GetClass = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
         let path = std::fs::canonicalize(dll).unwrap();
-        let factory: IClassFactory = unsafe {
+        let factory = |class: GUID| -> IClassFactory { unsafe {
             let lib = LoadLibraryW(&HSTRING::from(path.as_os_str())).unwrap();
             let get: GetClass = std::mem::transmute(GetProcAddress(lib, PCSTR(c"DllGetClassObject".as_ptr().cast())).unwrap());
             let mut out = std::ptr::null_mut();
-            get(&CLSID, &IClassFactory::IID, &mut out).ok().unwrap();
+            get(&class, &IClassFactory::IID, &mut out).ok().unwrap();
             IClassFactory::from_raw(out)
-        };
+        } };
+        phones(&factory(PHONES));
+        let factory = factory(CLSID);
         let mut p = Plugin::new(&factory);
         ok("made inside another object, as Windows does");
 

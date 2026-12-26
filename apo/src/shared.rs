@@ -76,17 +76,21 @@ pub struct Shared {
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
-struct Access(PSECURITY_DESCRIPTOR);
+pub(crate) struct Access(PSECURITY_DESCRIPTOR);
 
 impl Access {
-    fn new(sddl: &str) -> Result<Access> {
+    pub(crate) fn new(sddl: &str) -> Result<Access> {
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: `sd` receives memory that `drop` frees.
         unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(sddl), SDDL_REVISION_1, &mut sd, None)? };
         Ok(Access(sd))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn descriptor(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0 .0,

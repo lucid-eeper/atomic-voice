@@ -88,4 +88,8 @@ begin
     if not ShellExec('runas', ExpandConstant('{app}\mic-setup.exe'), 'remove', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       SuppressibleMsgBox('The Atomic Voice plugin is still on your microphone. It does no harm: apps hear your plain mic.' + #13#10#13#10 +
         'To take it off, install Atomic Voice again and choose "Remove the plugin" where you pick what your apps hear.', mbInformation, MB_OK, IDOK);
+  if (Step = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Headphones') then
+    if not ShellExec('runas', ExpandConstant('{app}\mic-setup.exe'), 'headphones remove', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      SuppressibleMsgBox('The Atomic Voice headphone effects are still on your headphones, with your last settings.' + #13#10#13#10 +
+        'To take them off, install Atomic Voice again and choose "Remove the effects" on the Headphones page.', mbInformation, MB_OK, IDOK);
 end;

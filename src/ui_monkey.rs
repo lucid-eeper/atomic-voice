@@ -59,6 +59,7 @@ fn page_name(p: AppPage) -> &'static str {
         AppPage::Audiobook => "audiobook",
         AppPage::Booth => "booth",
         AppPage::Edit => "edit",
+        AppPage::Headphones => "headphones",
         AppPage::Workspaces => "settings",
     }
 }
@@ -231,7 +232,7 @@ fn strange_settings_break_nothing() {
     crate::hands::keep_off();
     let (first, count, steps) = (number("AV_SEED", 1), number("AV_SEEDS", 10), number("AV_STEPS", 12));
     let (mut failed, mut read) = (Vec::new(), 0);
-    let mut plain = Settings { ws_audiobook: true, ws_booth: true, ws_edit: true, ..Settings::default() };
+    let mut plain = Settings { ws_audiobook: true, ws_booth: true, ws_edit: true, ws_headphones: true, ..Settings::default() };
     plain.ensure_presets_seeded();
     let plain = serde_json::to_value(plain).unwrap();
     for seed in first..first + count {
@@ -258,6 +259,7 @@ fn run(seed: u64, steps: usize) -> Result<(), String> {
         ws_audiobook: true,
         ws_booth: true,
         ws_edit: true,
+        ws_headphones: true,
         chain_view: d.one(&[ChainView::Voice, ChainView::Boxes]),
         ..Settings::default()
     };

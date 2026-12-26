@@ -49,13 +49,13 @@ fn along(poly: &[Pos2], at: f32) -> Option<(Pos2, egui::Vec2)> {
     None
 }
 
-fn arrowhead(p: &egui::Painter, c: Pos2, d: egui::Vec2, z: f32, col: Color32) {
+pub(super) fn arrowhead(p: &egui::Painter, c: Pos2, d: egui::Vec2, z: f32, col: Color32) {
     let (l, n) = (d * 8.0 * z, d.rot90() * 7.0 * z);
     p.add(egui::Shape::convex_polygon(vec![c + l, c - l + n, c - l - n], col, Stroke::NONE));
 }
 
 /// Grid lines of the whole canvas: `origin` is where layout place 0, 0 is.
-fn grid_lines(area: Rect, origin: Pos2, z: f32, pal: Palette) -> egui::Mesh {
+pub(super) fn grid_lines(area: Rect, origin: Pos2, z: f32, pal: Palette) -> egui::Mesh {
     let (minor, major) = if pal.dark {
         (Color32::from_rgb(26, 29, 34), Color32::from_rgb(44, 48, 55))
     } else {
