@@ -2,6 +2,7 @@
 //!
 //!     mic-setup list                     microphones, and whether the plugin fits (no rights needed)
 //!     mic-setup install <id> <dll>       attach, restart Windows audio, check that the mic works
+//!     mic-setup check                    may this program register the plugin? (changes nothing)
 //!     mic-setup remove                   put everything back as it was
 //!     mic-setup trial <id> <dll> <log>   install, measure for a few seconds, remove, compare
 //!
@@ -50,6 +51,9 @@ mod win {
 
     const CAPTURE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture";
     const NOTES: &str = r"SOFTWARE\Atomic Voice\Mic";
+    /// Where Windows looks up DLLs and audio effects. We add one key of our own to each.
+    const CLASSES: &str = r"SOFTWARE\Classes\CLSID";
+    const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
     const EFFECT: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}";
     const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
     const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
@@ -86,6 +90,7 @@ mod win {
             ["install", id, dll] => install(id, Path::new(dll), true),
             // For the tests: the registry part alone.
             ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
+            ["check"] => may_register(),
             ["remove"] => remove(true),
             ["remove", "--registry-only"] => remove(false),
             ["trial", id, dll, log] => {
@@ -93,7 +98,7 @@ mod win {
                 *LOG.lock().unwrap() = Some(f);
                 trial(id, Path::new(dll))
             }
-            _ => Err("usage: mic-setup list | install <id> <dll> | remove | trial <id> <dll> <log>".into()),
+            _ => Err("usage: mic-setup list | check | install <id> <dll> | remove | trial <id> <dll> <log>".into()),
         }
     }
 
@@ -219,15 +224,33 @@ mod win {
         Ok(PathBuf::from(base).join("Atomic Voice Mic"))
     }
 
+    /// Asks for the rights that registering needs, and names each one Windows refuses.
+    fn may_register() -> Res<()> {
+        let mut refused = vec![];
+        for path in [CLASSES, EFFECTS] {
+            for (what, right) in [("read", KEY_READ), ("add a key", KEY_CREATE_SUB_KEY)] {
+                match open(path, right) {
+                    Ok(_) => say(&format!("{path}: may {what}")),
+                    Err(e) => refused.push(format!("may not {what} in {e}")),
+                }
+            }
+        }
+        if refused.is_empty() { Ok(()) } else { Err(refused.join("; ")) }
+    }
+
     fn register(dll: &Path) -> Res<()> {
         let e = |e: std::io::Error| format!("registering: {e}");
-        let classes = open(r"SOFTWARE\Classes", KEY_READ | KEY_WRITE)?;
-        let (class, _) = classes.create_subkey(format!(r"CLSID\{}", clsid())).map_err(e)?;
+        // Straight to our own two keys: write access to all of Classes is more than we need.
+        let own = |place: &str| {
+            let path = format!(r"{place}\{}", clsid());
+            hklm().create_subkey_with_flags(&path, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map(|(k, _)| k).map_err(|e| format!("{path}: {e}"))
+        };
+        let class = own(CLASSES)?;
         class.set_value("", &"Atomic Voice microphone").map_err(e)?;
         let (server, _) = class.create_subkey("InprocServer32").map_err(e)?;
         server.set_value("", &dll.as_os_str()).map_err(e)?;
         server.set_value("ThreadingModel", &"Both").map_err(e)?;
-        let (apo, _) = classes.create_subkey(format!(r"AudioEngine\AudioProcessingObjects\{}", clsid())).map_err(e)?;
+        let apo = own(EFFECTS)?;
         apo.set_value("FriendlyName", &"Atomic Voice microphone").map_err(e)?;
         apo.set_value("Copyright", &"Atomic Voice contributors, MIT OR Apache-2.0").map_err(e)?;
         apo.set_value("APOInterface0", &"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}").map_err(e)?;
@@ -256,10 +279,15 @@ mod win {
             return Err(format!("{id} is not a microphone id"));
         }
         if let Ok(k) = open(NOTES, KEY_READ) {
-            let on: String = k.get_value("Microphone").unwrap_or_default();
-            return Err(format!("already installed on {on}; run \"mic-setup remove\" first"));
+            if k.enum_keys().next().is_some() {
+                let on: String = k.get_value("Microphone").unwrap_or_default();
+                return Err(format!("already installed on {on}; run \"mic-setup remove\" first"));
+            }
+            // An earlier run stopped before it reached the microphone. Clear what it left.
+            remove(live)?;
         }
         let place = place(id)?;
+        may_register().map_err(|e| format!("Windows refuses the registration, so nothing was changed: {e}"))?;
         // A mic that is broken before we come must not be blamed on, or hidden by, the plugin.
         let before = if live { Some(record(id, 1, false).map_err(|e| format!("the microphone does not work now, so nothing was changed: {e}"))?) } else { None };
         let result = put(id, dll, &place, live).and_then(|()| {
@@ -272,8 +300,10 @@ mod win {
         });
         if let Err(e) = result {
             say(&format!("{e}; undoing"));
-            remove(live)?;
-            return Err(format!("{e}. Everything is back as it was"));
+            return Err(match remove(live) {
+                Ok(()) => format!("{e}. Everything is back as it was"),
+                Err(left) => format!("{e}. Undoing it did not finish: {left}. Still there: {}", leftovers().join(", ")),
+            });
         }
         say(&format!("installed on {} as {place:?}", name(id)));
         Ok(())
@@ -314,7 +344,10 @@ mod win {
     /// Goes on after an error, so that one stubborn value never keeps the rest from being undone.
     fn remove(live: bool) -> Res<()> {
         let mut problems = vec![];
+        // Without a change to the microphone Windows never loaded the DLL, so the sound can stay on.
+        let mut attached = true;
         if let Ok(notes) = open(NOTES, KEY_READ) {
+            attached = notes.enum_keys().next().is_some();
             let id: String = notes.get_value("Microphone").unwrap_or_default();
             for n in notes.enum_keys().flatten() {
                 if let Err(e) = undo(&notes, &id, &n) {
@@ -322,7 +355,7 @@ mod win {
                 }
             }
         }
-        if live {
+        if live && attached {
             // First let go of the DLL, then take it away.
             if let Err(e) = restart_audio() {
                 problems.push(e);
@@ -334,9 +367,8 @@ mod win {
                 problems.push(format!("{what}: {e}"));
             }
         };
-        let classes = open(r"SOFTWARE\Classes", KEY_READ | KEY_WRITE)?;
-        check("class", classes.delete_subkey_all(format!(r"CLSID\{}", clsid())));
-        check("effect", classes.delete_subkey_all(format!(r"AudioEngine\AudioProcessingObjects\{}", clsid())));
+        check("class", hklm().delete_subkey_all(format!(r"{CLASSES}\{}", clsid())));
+        check("effect", hklm().delete_subkey_all(format!(r"{EFFECTS}\{}", clsid())));
         let folder = program_folder()?;
         let mut deleted = std::fs::remove_file(folder.join("atomic_voice_apo.dll"));
         for _ in 0..20 {
@@ -357,6 +389,20 @@ mod win {
         } else {
             Err(problems.join("; "))
         }
+    }
+
+    /// What of ours is on this PC right now.
+    fn leftovers() -> Vec<String> {
+        let mut left: Vec<String> = [NOTES.to_string(), format!(r"{CLASSES}\{}", clsid()), format!(r"{EFFECTS}\{}", clsid())]
+            .into_iter()
+            .filter(|k| match hklm().open_subkey_with_flags(k, KEY_READ | KEY_WOW64_64KEY) {
+                Ok(_) => true,
+                // A key we may not read is still there.
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            })
+            .collect();
+        left.extend(program_folder().ok().filter(|f| f.exists()).map(|f| f.display().to_string()));
+        left
     }
 
     fn undo(notes: &RegKey, id: &str, note: &str) -> Res<()> {
@@ -500,9 +546,13 @@ mod win {
 
     fn trial(id: &str, dll: &Path) -> Res<()> {
         let before = picture(id);
-        install(id, dll, true)?;
-        let measured = std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into()));
-        let removed = remove(true);
+        let (measured, removed) = match install(id, dll, true) {
+            Ok(()) => (std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
+            // It has undone itself. Compare all the same, so that the log shows how it left things.
+            Err(e) => (Err(e), Ok(())),
+        };
+        let left = leftovers();
+        say(&format!("left on this PC: {}", if left.is_empty() { "nothing".into() } else { left.join(", ") }));
         std::thread::sleep(Duration::from_secs(1));
         let changed: Vec<String> = picture(id).into_iter().filter(|l| !before.contains(l)).collect();
         say(&format!("settings of the microphone after removing: {}", if changed.is_empty() && picture(id).len() == before.len() { "the same as before".into() } else { format!("DIFFERENT: {changed:?}") }));

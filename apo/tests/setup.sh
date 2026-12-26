@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tests install and remove of mic-setup on made-up microphones in a throw-away Wine registry.
-# Usage: tests/setup.sh <folder with mic-setup.exe and atomic_voice_apo.dll> <wine command...>
+# Usage: tests/setup.sh <release folder, with examples/deny.exe> <wine command...>
 set -u
 D=$1; shift
 W="$*"
@@ -62,5 +62,35 @@ $S remove --registry-only >/dev/null
 says "driver changed its list meanwhile: only ours is taken out" 'show "$B" | grep -qi "$OTHER.*11111111" && ! show "$B" | grep -qi "$ME"'
 $S remove --registry-only >/dev/null
 says "removing twice is harmless" 'test $? -eq 0'
+
+# Windows refuses the registration (seen on a real PC): nothing may be changed, and what an
+# earlier version left behind must go. deny.exe sets a key's permissions in this made-up registry.
+DENY="$W $D/examples/deny.exe"
+N='HKLM\SOFTWARE\Atomic Voice'
+clean() { ! $W reg query "$N" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1; }
+before=$(show "$A")
+$DENY 'SOFTWARE\Classes\CLSID' write
+says "refused: check says which right" '$S check 2>&1 | grep -q "may not add a key in SOFTWARE.Classes.CLSID"'
+out=$($S install "$A" "$D/atomic_voice_apo.dll" --registry-only 2>&1)
+says "refused: install changes nothing" 'printf "%s" "$out" | grep -q "nothing was changed" && clean && test "$(show "$A")" = "$before"'
+$DENY 'SOFTWARE\Classes\CLSID' off
+
+# Refused while undoing: the rest is still undone, and a second try finishes.
+$S install "$A" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+$DENY "SOFTWARE\\Classes\\CLSID\\{$ME}" all
+out=$($S remove --registry-only 2>&1)
+says "undo is refused in one place: it says so" 'printf "%s" "$out" | grep -q "FAILED: class"'
+says "undo is refused in one place: the microphone is back" 'test "$(show "$A")" = "$before"'
+says "undo is refused in one place: the other registration is gone" '! $W reg query "HKLM\\SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{$ME}" >/dev/null 2>&1'
+$DENY "SOFTWARE\\Classes\\CLSID\\{$ME}" off
+$S remove --registry-only >/dev/null
+says "undo is refused in one place: a second try finishes" 'test $? -eq 0 && clean'
+
+# A run that stopped before it reached the microphone.
+reg add "$N\\Mic" /v Microphone /t REG_SZ /d "$A" /f
+$S install "$A" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+says "leftovers of an unfinished run do not block the next" 'test $? -eq 0 && show "$A" | grep -qi "$ME"'
+$S remove --registry-only >/dev/null
+says "and all is gone afterwards" 'clean && test "$(show "$A")" = "$before"'
 [ $fails -eq 0 ] && echo "all passed"
 exit $fails
