@@ -341,3 +341,47 @@ fn another_device_is_used_while_the_window_is_hidden() {
     frame(&mut r, Modifiers::NONE, vec![], &mut spots);
     assert!(r.app.last_start.elapsed() < Duration::from_secs(4));
 }
+
+/// Windows' sound was restarted: for a while there are no devices, then they are back, and
+/// nobody touches the app. It is drawn only when it asks for it, as in the real window.
+#[test]
+fn sound_comes_back_with_the_devices_by_itself() {
+    crate::hands::keep_off();
+    let mut r = Rig::with(Settings {
+        input_mode: InputMode::LowLatency,
+        input_device: "Mic".into(),
+        output_device: "Cable".into(),
+        ..Settings::default()
+    });
+    r.app.setup_step = None;
+    r.app.dev_poll = Default::default();
+    (r.app.inputs, r.app.outputs) = (vec![], vec![]);
+    // Settled before the start failed, so nothing else asks for a frame.
+    for _ in 0..200 {
+        r.step(Modifiers::NONE, vec![]);
+    }
+    r.app.state = EngineState::Failed("no output device".into());
+    r.app.auto_reconnect = true;
+    r.app.last_reconnect_try = std::time::Instant::now();
+    r.app.reconnect_wait = Duration::from_millis(500);
+
+    let t0 = std::time::Instant::now();
+    while !matches!(r.app.state, EngineState::Running { .. }) {
+        assert!(t0.elapsed() < Duration::from_secs(4), "the devices are back, the sound is not");
+        if t0.elapsed() > Duration::from_millis(1500) {
+            (r.app.inputs, r.app.outputs) = (vec!["Mic".into()], vec!["Cable".into()]);
+        }
+        r.time += 0.1;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, r.size)), time: Some(r.time), ..Default::default() };
+        let (app, fr) = (&mut r.app, &mut r.frame);
+        let mut out = r.ctx.run_ui(raw, |ui| {
+            app.background_tick(&ui.ctx().clone(), fr);
+            app.ui_frame(ui, fr);
+        });
+        out.textures_delta.clear();
+        let next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(next <= Duration::from_secs(2), "nothing draws the window again, so nothing starts the sound");
+        std::thread::sleep(next);
+    }
+    r.app.stop();
+}

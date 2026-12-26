@@ -2751,6 +2751,10 @@ impl VoiceApp {
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true)) || real::pace_logged();
             let busy = self.punch_roll_until.is_some() || self.master_rx.is_some();
             self.next_frame(&ctx, focused, busy);
+        } else if matches!(self.state, EngineState::Failed(_)) {
+            // `background_tick` runs with each frame, and it is what tries again and sees
+            // devices come back. Nobody may be moving the mouse.
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         self.anim_t += dt;
