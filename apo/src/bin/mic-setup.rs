@@ -5,6 +5,9 @@
 //!     mic-setup check                    may this program register the plugin? (changes nothing)
 //!     mic-setup remove                   put everything back as it was
 //!     mic-setup trial <id> <dll> <log>   install, measure for a few seconds, remove, compare
+//!     mic-setup compare <id with a working effect> <id> <dll> <log>
+//!                                        a trial next to that effect; if Windows loads the plugin
+//!                                        there, a trial on the other microphone as well
 //!
 //! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` before the change:
 //! the effect list of the one microphone, whether that microphone offers apps a "raw" stream that
@@ -43,7 +46,13 @@ mod win {
     use windows::core::HSTRING;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+    use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES};
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::ProcessStatus::{EnumProcessModulesEx, GetModuleFileNameExW, LIST_MODULES_ALL};
+    use windows::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
     use winreg::enums::*;
     use winreg::{RegKey, RegValue};
 
@@ -56,6 +65,7 @@ mod win {
     const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
     const EFFECT: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}";
     const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
+    const STREAM_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
     const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
     const RAW: &str = "{8943b373-388c-4395-b557-bc6dbaffafdb},2";
     const NO_EFFECTS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
@@ -89,6 +99,7 @@ mod win {
             ["list"] => list(),
             ["install", id, dll] => install(id, Path::new(dll), true),
             // For the tests: the registry part alone, and what the trial adds to it.
+            ["engine"] => engine_dlls().map(|d| say(&format!("{d:#?}"))),
             ["announce", id] => (0..MORE.len()).try_for_each(|way| announce(id, way)),
             ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
             ["check"] => may_register(),
@@ -97,9 +108,14 @@ mod win {
             ["trial", id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
-                trial(id, Path::new(dll))
+                trial(id, Path::new(dll), MORE.len())
             }
-            _ => Err("usage: mic-setup list | check | install <id> <dll> | remove | trial <id> <dll> <log>".into()),
+            ["compare", working, id, dll, log] => {
+                let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
+                *LOG.lock().unwrap() = Some(f);
+                compare(working, id, Path::new(dll))
+            }
+            _ => Err("usage: mic-setup list | check | install <id> <dll> | remove | trial <id> <dll> <log> | compare <id with an effect> <id> <dll> <log>".into()),
         }
     }
 
@@ -526,7 +542,7 @@ mod win {
                 }
             }
             let _ = client.Stop();
-            let _ = windows::Win32::Foundation::CloseHandle(event);
+            let _ = CloseHandle(event);
             Ok(Take { sound, channels, rate })
         }
     }
@@ -549,27 +565,31 @@ mod win {
 
     /// Ways to announce the plugin that Windows may want on top, tried in this order. A driver
     /// normally writes the first one: which kind of connector the effects belong to, here any.
-    const MORE: [&str; 2] = ["the connector value", "the effect list"];
+    const MORE: [&str; 3] = ["the connector value", "the effect list", "the place for single streams"];
 
     fn announce(id: &str, way: usize) -> Res<()> {
         let notes = open(NOTES, KEY_READ | KEY_WRITE)?;
         match way {
             0 => change(&notes, id, "FxProperties", &format!("{EFFECT},0"), single("{00000000-0000-0000-0000-000000000000}")),
-            _ => {
+            1 => {
                 let mut all = texts(&open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ)?, &format!("{EFFECT},15"));
                 if !all.iter().any(|c| c.eq_ignore_ascii_case(&clsid())) {
                     all.push(clsid());
                 }
                 change(&notes, id, "FxProperties", &format!("{EFFECT},15"), multi(&all))
             }
+            _ => {
+                change(&notes, id, "FxProperties", &format!("{EFFECT},5"), single(&clsid()))?;
+                change(&notes, id, "FxProperties", STREAM_MODES, multi(&[DEFAULT_MODE.into()]))
+            }
         }
     }
 
     /// Measures; while Windows does not load the plugin, announces it in one more way each time.
-    fn try_all(id: &str) -> Res<()> {
+    fn try_all(id: &str, ways: usize) -> Res<()> {
         let mut result = measure(id);
-        for (way, what) in MORE.iter().enumerate() {
-            if result.is_ok() || Shared::open().is_ok() || in_use() == Ok(true) {
+        for (way, what) in MORE.iter().enumerate().take(ways) {
+            if result.is_ok() || LOADED.load(Relaxed) || Shared::open().is_ok() || in_use() == Ok(true) {
                 break;
             }
             if let Err(e) = &result {
@@ -583,12 +603,12 @@ mod win {
         result
     }
 
-    fn trial(id: &str, dll: &Path) -> Res<()> {
+    fn trial(id: &str, dll: &Path, ways: usize) -> Res<()> {
         let before = picture(id);
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
         let (measured, removed) = match install(id, dll, true) {
-            Ok(()) => (std::panic::catch_unwind(|| try_all(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
+            Ok(()) => (std::panic::catch_unwind(|| try_all(id, ways)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
             Err(e) => (Err(e), Ok(())),
         };
@@ -602,6 +622,78 @@ mod win {
         measured.and(removed).and(works.map(|_| ()))
     }
 
+    fn compare(working: &str, id: &str, dll: &Path) -> Res<()> {
+        say("--- next to an effect that works");
+        let first = trial(working, dll, 0);
+        if !LOADED.load(Relaxed) {
+            say("Windows did not load the plugin there either, so the other microphone was left alone");
+            return first;
+        }
+        say(&format!("Windows loaded the plugin there: {first:?}"));
+        LOADED.store(false, Relaxed);
+        say("--- on the other microphone");
+        trial(id, dll, MORE.len())
+    }
+
+    /// The sound engine was seen with our DLL in it.
+    static LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// The DLLs in Windows' sound engine that may be effects: all but those of Windows itself.
+    /// Only looks. The engine belongs to a service account, so this uses the administrator's
+    /// right to inspect other programs.
+    fn engine_dlls() -> Res<Vec<String>> {
+        // SAFETY: plain calls; every handle is closed, every buffer has the size that is passed.
+        unsafe {
+            let e = |e: windows::core::Error| e.to_string();
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token).map_err(e)?;
+            let mut right = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+            right.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            let set = LookupPrivilegeValueW(None, SE_DEBUG_NAME, &mut right.Privileges[0].Luid)
+                .and_then(|()| AdjustTokenPrivileges(token, false, Some(&right), 0, None, None));
+            let _ = CloseHandle(token);
+            set.map_err(e)?;
+
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(e)?;
+            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut found = vec![];
+            let mut more = Process32FirstW(all, &mut entry).is_ok();
+            while more {
+                let name = String::from_utf16_lossy(&entry.szExeFile);
+                if name.trim_end_matches('\0').eq_ignore_ascii_case("audiodg.exe") {
+                    found.push(entry.th32ProcessID);
+                }
+                more = Process32NextW(all, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(all);
+            if found.is_empty() {
+                return Err("the sound engine is not running".into());
+            }
+            let mut dlls = vec![];
+            for id in found {
+                let engine = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, id).map_err(e)?;
+                let mut modules = [HMODULE::default(); 1024];
+                let mut size = 0;
+                let got = EnumProcessModulesEx(engine, modules.as_mut_ptr(), size_of_val(&modules) as u32, &mut size, LIST_MODULES_ALL);
+                if got.is_ok() {
+                    for m in modules.iter().take(size as usize / size_of::<HMODULE>()) {
+                        let mut path = [0u16; 1024];
+                        let n = GetModuleFileNameExW(Some(engine), Some(*m), &mut path) as usize;
+                        dlls.push(String::from_utf16_lossy(&path[..n]));
+                    }
+                }
+                let _ = CloseHandle(engine);
+                got.map_err(e)?;
+            }
+            // Windows' own files lie directly in System32; drivers and programs elsewhere.
+            dlls.retain(|d| {
+                let d = d.to_lowercase();
+                !Path::new(&d).parent().is_some_and(|p| p.ends_with("system32")) || d.contains("fx") || d.contains("apo")
+            });
+            Ok(dlls)
+        }
+    }
+
     /// Whether some program runs the installed DLL: Windows then refuses to open it for writing.
     fn in_use() -> Res<bool> {
         match std::fs::OpenOptions::new().write(true).open(program_folder()?.join("atomic_voice_apo.dll")) {
@@ -612,7 +704,20 @@ mod win {
     }
 
     fn measure(id: &str) -> Res<()> {
-        let plain = record(id, 2, false)?;
+        // Look into the engine while the microphone is open: it ends soon after.
+        let looking = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            engine_dlls()
+        });
+        let plain = record(id, 2, false);
+        match looking.join().unwrap_or_else(|_| Err("looking crashed".into())) {
+            Ok(dlls) => {
+                LOADED.fetch_or(dlls.iter().any(|d| d.to_lowercase().ends_with("atomic_voice_apo.dll")), Relaxed);
+                say(&format!("effects in Windows' sound engine during the recording: {dlls:#?}"));
+            }
+            Err(e) => say(&format!("could not look into Windows' sound engine: {e}")),
+        }
+        let plain = plain?;
         say(&format!("mic format: {} channels, {} Hz", plain.channels, plain.rate));
         say(&format!("plugin loaded by Windows' sound engine: {:?}", in_use()));
         let shared = Shared::open().map_err(|e| format!("Windows gives sound but did not run the plugin ({e})"))?;
