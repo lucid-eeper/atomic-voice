@@ -14,8 +14,10 @@ pub const MAX_PERIOD: usize = 2048;
 const MAX_WAIT_MS: u32 = 40;
 /// Blend between the app's voice, the plain mic and silence.
 const FADE_MS: f32 = 5.0;
-/// Waiting time is taken back after this long without a late answer.
-const CALM_SECS: u64 = 60;
+/// Waiting time is taken back after this long without a late answer. One hiccup should not cost
+/// delay for long; a PC that is late again each time gets twice as long, up to the second value.
+const CALM_SECS: u64 = 5;
+const MOST_CALM_SECS: u64 = 60;
 /// The app is gone when its beat stands still this long.
 const GONE_MS: u64 = 500;
 
@@ -47,6 +49,8 @@ pub struct PluginEnd {
     /// Samples for which the first answer has been late, since the wait last changed.
     slow: u64,
     calm: u64,
+    /// Seconds of calm needed before waiting time is taken back.
+    calm_needed: u64,
     late: u64,
     mono: Vec<f32>,
     /// The last block was the plain mic with nothing added, so all channels are left as they are.
@@ -107,6 +111,7 @@ impl PluginEnd {
             joined: false,
             slow: 0,
             calm: 0,
+            calm_needed: CALM_SECS,
             late: 0,
             mono: vec![0.0; period],
             plain: true,
@@ -142,6 +147,7 @@ impl PluginEnd {
         self.joined = false;
         self.slow = 0;
         self.calm = 0;
+        self.calm_needed = CALM_SECS;
         self.late = 0;
         self.plain = !self.muted;
     }
@@ -215,10 +221,13 @@ impl PluginEnd {
         }
         let answering = alive && asked == mode::ON && block.app_stream.load(Acquire) == self.stream;
         let old_wait = self.wait;
-        if answering && self.joined && self.calm > CALM_SECS * self.rate as u64 {
+        if answering && self.joined && self.calm > self.calm_needed * self.rate as u64 {
             // Take one step of waiting back; the voice blends over to it below.
             self.calm = 0;
             self.wait = (self.wait - self.period.min(self.wait)).max(self.least_wait(block));
+            if self.wait != old_wait {
+                self.calm_needed = (self.calm_needed * 2).min(MOST_CALM_SECS);
+            }
         }
 
         // What belongs here is the answer to the mic of `wait` samples ago.

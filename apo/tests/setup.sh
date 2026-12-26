@@ -49,13 +49,15 @@ for m in "$A" "$B"; do
   says "$m: registration gone" '! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1'
 done
 
-# The old-style places, as a trial may use them: only those two values, and gone afterwards.
-before=$(show "$A")
-$S install "$A" "$D/atomic_voice_apo.dll" --registry-only --old >/dev/null
-$S announce "$A" >/dev/null
-says "old places: written, and nothing newer" 'show "$A" | grep -qi "$FX,1 .*$ME" && show "$A" | grep -qi "$FX,2 .*$ME" && ! show "$A" | grep -qi "$FX,7\|$MODES"'
+# Bare microphone: only the old-style place. One whose driver knows effects: the newer one.
+$S install "$A" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+says "bare microphone: the old place, and nothing newer" 'show "$A" | grep -qi "$FX,2 .*$ME" && ! show "$A" | grep -qi "$FX,7\|$MODES"'
 $S remove --registry-only >/dev/null
-says "old places: removed without a trace" 'test "$(show "$A")" = "$before"'
+reg add "$K\\$A\\FxProperties" /v "$FX,0" /t REG_SZ /d '{00000000-0000-0000-0000-000000000000}' /f
+$S install "$A" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+says "driver that knows effects: the newer place, with its mode" 'show "$A" | grep -qi "$FX,7 .*$ME" && show "$A" | grep -qi "$MODES" && ! show "$A" | grep -qi "$FX,2 "'
+$S remove --registry-only >/dev/null
+reg delete "$K\\$A\\FxProperties" /v "$FX,0" /f
 
 for m in "$C" "$E" "$F" '{../../x}'; do
   before=$(show "$m")

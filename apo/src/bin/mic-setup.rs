@@ -7,7 +7,7 @@
 //!     mic-setup trial <id> <dll> <log>   install, measure for a few seconds, remove, compare
 //!     mic-setup compare <id with a working effect> <id> <dll> <log>
 //!                                        a trial next to that effect; if Windows loads the plugin
-//!                                        there, a trial in the old-style place of the other one
+//!                                        there, a trial on the other microphone as well
 //!
 //! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` before the change:
 //! the effect list of the one microphone, whether that microphone offers apps a "raw" stream that
@@ -46,13 +46,18 @@ mod win {
     use windows::core::HSTRING;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+    use windows::Win32::Foundation::CloseHandle;
+    #[cfg(feature = "trace")]
+    use windows::Win32::Foundation::{HANDLE, HMODULE};
+    #[cfg(feature = "trace")]
     use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES};
+    #[cfg(feature = "trace")]
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    #[cfg(feature = "trace")]
     use windows::Win32::System::ProcessStatus::{EnumProcessModulesEx, GetModuleFileNameExW, LIST_MODULES_ALL};
-    use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
-    };
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    #[cfg(feature = "trace")]
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
     use winreg::enums::*;
     use winreg::{RegKey, RegValue};
 
@@ -96,20 +101,18 @@ mod win {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match args[..] {
             ["list"] => list(),
-            ["install", id, dll] => install(id, Path::new(dll), true, false),
-            // For the tests: the registry part alone, and what the trial adds to the old place.
-            ["engine"] => engine_dlls().map(|d| say(&format!("{d:#?}"))),
-            ["announce", id] => add_old_stream(id),
-            ["install", id, dll, "--registry-only", "--old"] => install(id, Path::new(dll), false, true),
-            ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false, false),
+            ["install", id, dll] => install(id, Path::new(dll), true),
+            // For the tests: the registry part alone.
+            ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
             ["check"] => may_register(),
             ["remove"] => remove(true),
             ["remove", "--registry-only"] => remove(false),
             ["trial", id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
-                trial(id, Path::new(dll), false)
+                trial(id, Path::new(dll))
             }
+            #[cfg(feature = "trace")]
             ["compare", working, id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
@@ -128,7 +131,8 @@ mod win {
         Single,
         /// The list of such effects, behind the ones the maker put there.
         List,
-        /// The place from before Windows 8.1, for drivers that know no other.
+        /// The place from before Windows 8.1. On a microphone whose driver brings no effects at all,
+        /// Windows 11 passes over the newer ones (seen on 26H2) but still honours this one.
         Old,
     }
 
@@ -157,7 +161,9 @@ mod win {
             // Windows would stop using the old-style effect as soon as a new-style one appears.
             return Err("it has an old-style effect that would stop working".into());
         }
-        Ok(Place::Single)
+        // Even an empty connector value (0) or a list of modes shows a driver that knows effects.
+        let bare = !fx.enum_values().flatten().any(|(n, _)| n.to_lowercase().starts_with(EFFECT));
+        Ok(if bare { Place::Old } else { Place::Single })
     }
 
     fn name(id: &str) -> String {
@@ -293,7 +299,7 @@ mod win {
         id.len() == 38 && id.starts_with('{') && id.ends_with('}') && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     }
 
-    fn install(id: &str, dll: &Path, live: bool, old: bool) -> Res<()> {
+    fn install(id: &str, dll: &Path, live: bool) -> Res<()> {
         if !is_id(id) {
             return Err(format!("{id} is not a microphone id"));
         }
@@ -305,31 +311,39 @@ mod win {
             // An earlier run stopped before it reached the microphone. Clear what it left.
             remove(live)?;
         }
-        let place = match place(id)? {
-            // The old place only works on a microphone without newer effects.
-            Place::Single if old => Place::Old,
-            place => place,
-        };
+        let first = place(id)?;
         may_register().map_err(|e| format!("Windows refuses the registration, so nothing was changed: {e}"))?;
         // A mic that is broken before we come must not be blamed on, or hidden by, the plugin.
         let before = if live { Some(record(id, 1, false).map_err(|e| format!("the microphone does not work now, so nothing was changed: {e}"))?) } else { None };
-        let result = put(id, dll, &place, live).and_then(|()| {
-            let Some(before) = before else { return Ok(()) };
-            let after = record(id, 1, false)?;
-            if after.sound.len() * 2 < before.sound.len() {
-                return Err("the microphone stopped giving sound".into());
-            }
-            Ok(())
-        });
-        if let Err(e) = result {
-            say(&format!("{e}; undoing"));
-            return Err(match remove(live) {
-                Ok(()) => format!("{e}. Everything is back as it was"),
-                Err(left) => format!("{e}. Undoing it did not finish: {left}. Still there: {}", leftovers().join(", ")),
+        // Windows says nothing when it passes over an effect, so look, and try the other place.
+        let second = match first {
+            Place::Single => Some(Place::Old),
+            Place::Old => Some(Place::Single),
+            Place::List => None,
+        };
+        let mut problem = String::new();
+        for place in [Some(first), second].into_iter().flatten() {
+            let result = put(id, dll, &place, live).and_then(|()| {
+                let Some(before) = &before else { return Ok(true) };
+                let after = record(id, 1, false)?;
+                if after.sound.len() * 2 < before.sound.len() {
+                    return Err("the microphone stopped giving sound".into());
+                }
+                in_use()
             });
+            if let Ok(true) = result {
+                say(&format!("installed on {} as {place:?}", name(id)));
+                return Ok(());
+            }
+            let ignored = result.is_ok();
+            problem = result.err().unwrap_or_else(|| "Windows does not run the plugin on this microphone".into());
+            say(&format!("as {place:?}: {problem}; undoing"));
+            remove(live).map_err(|left| format!("{problem}. Undoing it did not finish: {left}. Still there: {}", leftovers().join(", ")))?;
+            if !ignored {
+                break;
+            }
         }
-        say(&format!("installed on {} as {place:?}", name(id)));
-        Ok(())
+        Err(format!("{problem}. Everything is back as it was"))
     }
 
     fn put(id: &str, dll: &Path, place: &Place, live: bool) -> Res<()> {
@@ -571,29 +585,12 @@ mod win {
         out
     }
 
-    /// Measures; if Windows does not load the plugin in the old place for the whole device, tries
-    /// the old one for single streams as well.
-    fn try_old(id: &str) -> Res<()> {
-        let first = measure(id);
-        if first.is_ok() || LOADED.load(Relaxed) {
-            return first;
-        }
-        say(&format!("so far: {first:?}; trying the old place for single streams as well"));
-        add_old_stream(id)?;
-        restart_audio()?;
-        measure(id)
-    }
-
-    fn add_old_stream(id: &str) -> Res<()> {
-        change(&open(NOTES, KEY_READ | KEY_WRITE)?, id, "FxProperties", &format!("{EFFECT},1"), single(&clsid()))
-    }
-
-    fn trial(id: &str, dll: &Path, old: bool) -> Res<()> {
+    fn trial(id: &str, dll: &Path) -> Res<()> {
         let before = picture(id);
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
-        let (measured, removed) = match install(id, dll, true, old) {
-            Ok(()) => (std::panic::catch_unwind(|| if old { try_old(id) } else { measure(id) }).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
+        let (measured, removed) = match install(id, dll, true) {
+            Ok(()) => (std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
             Err(e) => (Err(e), Ok(())),
         };
@@ -607,9 +604,10 @@ mod win {
         measured.and(removed).and(works.map(|_| ()))
     }
 
+    #[cfg(feature = "trace")]
     fn compare(working: &str, id: &str, dll: &Path) -> Res<()> {
         say("--- next to an effect that works");
-        let first = trial(working, dll, false);
+        let first = trial(working, dll);
         if !LOADED.load(Relaxed) {
             say("Windows did not load the plugin there either, so the other microphone was left alone");
             return first;
@@ -617,12 +615,14 @@ mod win {
         say(&format!("Windows loaded the plugin there: {first:?}"));
         LOADED.store(false, Relaxed);
         say("--- on the other microphone");
-        trial(id, dll, true)
+        trial(id, dll)
     }
 
+    #[cfg(feature = "trace")]
     /// The sound engine was seen with our DLL in it.
     static LOADED: AtomicBool = AtomicBool::new(false);
 
+    #[cfg(feature = "trace")]
     /// The DLLs in Windows' sound engine that may be effects: all but those of Windows itself.
     /// Only looks. The engine belongs to a service account, so this uses the administrator's
     /// right to inspect other programs.
@@ -679,6 +679,21 @@ mod win {
         }
     }
 
+    /// Look into the engine while the microphone is open: it ends soon after.
+    #[cfg(feature = "trace")]
+    fn look() -> std::thread::JoinHandle<()> {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            match engine_dlls() {
+                Ok(dlls) => {
+                    LOADED.fetch_or(dlls.iter().any(|d| d.to_lowercase().ends_with("atomic_voice_apo.dll")), Relaxed);
+                    say(&format!("effects in Windows' sound engine during the recording: {dlls:#?}"));
+                }
+                Err(e) => say(&format!("could not look into Windows' sound engine: {e}")),
+            }
+        })
+    }
+
     /// Whether some program runs the installed DLL: Windows then refuses to open it for writing.
     fn in_use() -> Res<bool> {
         match std::fs::OpenOptions::new().write(true).open(program_folder()?.join("atomic_voice_apo.dll")) {
@@ -689,19 +704,11 @@ mod win {
     }
 
     fn measure(id: &str) -> Res<()> {
-        // Look into the engine while the microphone is open: it ends soon after.
-        let looking = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(1200));
-            engine_dlls()
-        });
+        #[cfg(feature = "trace")]
+        let looking = look();
         let plain = record(id, 2, false);
-        match looking.join().unwrap_or_else(|_| Err("looking crashed".into())) {
-            Ok(dlls) => {
-                LOADED.fetch_or(dlls.iter().any(|d| d.to_lowercase().ends_with("atomic_voice_apo.dll")), Relaxed);
-                say(&format!("effects in Windows' sound engine during the recording: {dlls:#?}"));
-            }
-            Err(e) => say(&format!("could not look into Windows' sound engine: {e}")),
-        }
+        #[cfg(feature = "trace")]
+        let _ = looking.join();
         let plain = plain?;
         say(&format!("mic format: {} channels, {} Hz", plain.channels, plain.rate));
         say(&format!("plugin loaded by Windows' sound engine: {:?}", in_use()));

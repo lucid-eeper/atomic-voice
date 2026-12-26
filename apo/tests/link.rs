@@ -360,3 +360,24 @@ fn one_slow_first_answer_does_not_add_waiting() {
     r.run(50, Some(mode::ON));
     assert_eq!(r.wait(), N);
 }
+
+#[test]
+fn one_hiccup_costs_delay_for_seconds_but_repeated_ones_for_longer() {
+    let mut r = Rig::new();
+    let hiccup_then_calm = |r: &mut Rig| {
+        r.run(100, Some(mode::ON));
+        r.run(1, None);
+        r.run(5, Some(mode::ON));
+        assert_eq!(r.wait(), 2 * N);
+        let mut calls = 0;
+        while r.wait() > N {
+            r.run(1, Some(mode::ON));
+            calls += 1;
+            assert!(calls < 7000);
+        }
+        calls / 100
+    };
+    let seconds: Vec<_> = (0..5).map(|_| hiccup_then_calm(&mut r)).collect();
+    assert_eq!(seconds, [4, 9, 19, 39, 59]);
+    assert!(r.jump() < 0.03, "jump of {}", r.jump());
+}
