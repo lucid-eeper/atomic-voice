@@ -537,7 +537,9 @@ mod win {
         let mut out = vec![];
         for sub in ["FxProperties", "Properties"] {
             if let Ok(k) = open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ) {
-                out.extend(k.enum_values().flatten().map(|(n, v)| format!("{sub} {n} {:?} {:?}", v.vtype, v.bytes)));
+                // Windows keeps times of its own under this one.
+                let ours = |n: &str| !n.starts_with("{194ef948-7cdb-403e-9f47-19418f7b24fd}");
+                out.extend(k.enum_values().flatten().filter(|(n, _)| ours(n)).map(|(n, v)| format!("{sub} {n} {:?} {:?}", v.vtype, v.bytes)));
             }
         }
         out.sort();
@@ -546,6 +548,8 @@ mod win {
 
     fn trial(id: &str, dll: &Path) -> Res<()> {
         let before = picture(id);
+        #[cfg(feature = "trace")]
+        let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
         let (measured, removed) = match install(id, dll, true) {
             Ok(()) => (std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
@@ -561,9 +565,19 @@ mod win {
         measured.and(removed).and(works.map(|_| ()))
     }
 
+    /// Whether some program runs the installed DLL: Windows then refuses to open it for writing.
+    fn in_use() -> Res<bool> {
+        match std::fs::OpenOptions::new().write(true).open(program_folder()?.join("atomic_voice_apo.dll")) {
+            Ok(_) => Ok(false),
+            Err(e) if e.raw_os_error() == Some(32) => Ok(true), // sharing violation
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     fn measure(id: &str) -> Res<()> {
         let plain = record(id, 2, false)?;
         say(&format!("mic format: {} channels, {} Hz", plain.channels, plain.rate));
+        say(&format!("plugin loaded by Windows' sound engine: {:?}", in_use()));
         let shared = Shared::open().map_err(|e| format!("Windows gives sound but did not run the plugin ({e})"))?;
         say("Windows loaded the plugin and it opened its link");
         let shared = Arc::new(shared);

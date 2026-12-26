@@ -11,10 +11,53 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE};
 use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE};
 
-/// System and the audio service: everything. Signed-in people: read and write the memory...
-const MEMORY_ACCESS: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+macro_rules! service_access {
+    () => {
+        "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;GA;;;S-1-5-33)(A;;GA;;;S-1-5-80-2676549577-1911656217-2625096541-4178041876-1366760775)"
+    };
+}
+
+/// System and the audio service: everything. The audio service may only write where its own name
+/// (the long one, NT SERVICE\Audiosrv) or "write restricted" (S-1-5-33) is allowed as well.
+/// Signed-in people: read and write the memory...
+const MEMORY_ACCESS: &str = concat!(service_access!(), "(A;;GRGW;;;IU)");
 /// ...and wait for the event (SYNCHRONIZE).
-const EVENT_ACCESS: &str = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;0x100000;;;IU)";
+const EVENT_ACCESS: &str = concat!(service_access!(), "(A;;0x100000;;;IU)");
+#[cfg(feature = "trace")]
+pub(crate) const SERVICE_ACCESS: &str = MEMORY_ACCESS;
+
+/// Trying out which named memory can be made and reached from where. For trials only.
+#[cfg(feature = "trace")]
+pub mod probe {
+    use super::*;
+
+    /// Keeps the memory in existence.
+    pub struct Held(HANDLE);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            // SAFETY: made in `create` and closed only here.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub fn create(name: &str, access: Option<&str>) -> Result<Held> {
+        let access = access.map(Access::new).transpose()?;
+        let attributes = access.as_ref().map(Access::attributes);
+        // SAFETY: the attributes outlive the call.
+        unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, attributes.as_ref().map(|a| a as *const _), PAGE_READWRITE, 0, 4096, &HSTRING::from(name)) }.map(Held)
+    }
+
+    pub fn open(name: &str) -> Result<()> {
+        // SAFETY: a plain call; the handle is closed at once.
+        unsafe { CloseHandle(OpenFileMappingW((FILE_MAP_READ | FILE_MAP_WRITE).0, false, &HSTRING::from(name))?) }
+    }
+
+    /// Memory for the plugin to look for, made by the program that runs the trial.
+    pub fn offer() -> Vec<Result<Held>> {
+        [r"Global\AtomicVoiceMicProbe", r"Local\AtomicVoiceMicProbe"].map(|n| create(n, Some(MEMORY_ACCESS))).into()
+    }
+}
 
 fn names() -> (HSTRING, HSTRING) {
     // The version is in the name: an app from before an update never meets a newer layout.

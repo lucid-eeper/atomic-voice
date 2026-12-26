@@ -18,6 +18,8 @@ pub mod link;
 mod com;
 #[cfg(windows)]
 pub mod shared;
+#[cfg(all(windows, feature = "trace"))]
+pub mod trace;
 
 #[cfg(windows)]
 pub use com::{create_instance, CLSID};

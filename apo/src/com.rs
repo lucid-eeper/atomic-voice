@@ -24,6 +24,14 @@ use windows_core::{implement, IUnknown, IUnknown_Vtbl, Interface, Ref, BOOL, GUI
 /// `{C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94}`. Never change it: installed PCs refer to it.
 pub const CLSID: GUID = GUID::from_u128(0xC2C6A4F1_6E0B_4D0C_9A53_7D1E5B8F2A94);
 
+/// A note for a trial; nothing in the DLL that ships.
+macro_rules! note {
+    ($($text:tt)*) => {
+        #[cfg(feature = "trace")]
+        crate::trace::say(&format!($($text)*));
+    };
+}
+
 const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71);
 
 /// The shared memory, kept for as long as the engine keeps this DLL: a mute must outlast streams.
@@ -39,7 +47,9 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 fn shared() -> Option<Arc<Shared>> {
     let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
-        *slot = Shared::create().ok().map(Arc::new);
+        let made = Shared::create();
+        note!("shared memory: {}", crate::trace::show(made.as_ref().map_err(Clone::clone)));
+        *slot = made.ok().map(Arc::new);
     }
     slot.clone()
 }
@@ -267,6 +277,7 @@ unsafe extern "system" fn initialize(this: *mut c_void, _size: u32, _data: *cons
         return APOERR_ALREADY_INITIALIZED;
     }
     s.initialized = true;
+    note!("Initialize");
     S_OK
 }
 
@@ -283,6 +294,23 @@ fn format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
     .then_some(f)
 }
 
+#[cfg(feature = "trace")]
+fn shape(media: &IAudioMediaType) -> String {
+    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+    // SAFETY: `f` is valid for writing.
+    match unsafe { media.GetUncompressedAudioFormat(&mut f) } {
+        Ok(()) => format!(
+            "{} channels, {} Hz, {} of {} bits, float {}",
+            f.dwSamplesPerFrame,
+            f.fFramesPerSecond,
+            f.dwValidBitsPerSample,
+            f.dwBytesPerSampleContainer * 8,
+            f.guidFormatType == FLOAT
+        ),
+        Err(e) => e.to_string(),
+    }
+}
+
 fn same_shape(a: &UNCOMPRESSEDAUDIOFORMAT, b: &UNCOMPRESSEDAUDIOFORMAT) -> bool {
     a.dwSamplesPerFrame == b.dwSamplesPerFrame && a.fFramesPerSecond == b.fFramesPerSecond
 }
@@ -294,8 +322,10 @@ unsafe extern "system" fn is_supported(_this: *mut c_void, opposite: *mut c_void
     }
     *out = null_mut();
     let Some(wanted) = IAudioMediaType::from_raw_borrowed(&wanted) else { return E_POINTER };
+    note!("format asked for: {}", shape(wanted));
     let Some(f) = format(wanted) else { return APOERR_FORMAT_NOT_SUPPORTED };
     if let Some(other) = IAudioMediaType::from_raw_borrowed(&opposite) {
+        note!("format on the other side: {}", shape(other));
         if !format(other).is_some_and(|o| same_shape(&o, &f)) {
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
@@ -365,6 +395,7 @@ unsafe fn lock_stream(
     s.max_frames = frames_in;
     // Without a link (unusual format, no memory) the mic still works, just plain.
     s.linked = Linked::new(s.rate, frames_in);
+    note!("ready: {} channels, {} Hz, blocks of {}, linked {}", s.channels, s.rate, frames_in, s.linked.is_some());
     s.locked = true;
     Ok(())
 }
@@ -379,7 +410,10 @@ unsafe extern "system" fn lock(
     let s = state::<CONFIG>(this);
     match catch_unwind(AssertUnwindSafe(|| lock_stream(s, n_in, inputs, n_out, outputs))) {
         Ok(Ok(())) => S_OK,
-        Ok(Err(e)) => e,
+        Ok(Err(e)) => {
+            note!("LockForProcess refused: {e:?}");
+            e
+        }
         Err(_) => E_FAIL,
     }
 }
@@ -492,7 +526,9 @@ impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> windows_core::Result<()> {
         let outer = outer.as_ref().map_or(null_mut(), |o| o.as_raw());
         // SAFETY: COM's promise for this call.
-        unsafe { create_instance(outer, iid, out) }.ok()
+        let made = unsafe { create_instance(outer, iid, out) };
+        note!("CreateInstance: inside another {}, {made:?}", !outer.is_null());
+        made.ok()
     }
 
     fn LockServer(&self, _lock: BOOL) -> windows_core::Result<()> {
@@ -508,6 +544,8 @@ pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, iid: *const 
         return E_POINTER;
     }
     *out = null_mut();
+    #[cfg(feature = "trace")]
+    let _ = catch_unwind(crate::trace::start);
     if *class != CLSID {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
