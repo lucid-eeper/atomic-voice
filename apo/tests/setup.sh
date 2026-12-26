@@ -106,6 +106,8 @@ says "and all is gone afterwards" 'clean && test "$(show "$A")" = "$before"'
 # What the app asks before and after: does it fit, and does all of it still stand?
 says "a usable microphone fits" '$S fits "$B" >/dev/null'
 says "an unknown one does not, with a reason" '$S fits "{00000000-0000-0000-0000-0000000000ff}" | grep -q "FAILED: ."'
+reg add "$K\\$A\\Properties" /v "{a45c254e-df1c-4efd-8020-67d146a850e0},24" /t REG_SZ /d ROOT /f
+says "a virtual cable is refused" '$S fits "$A" | grep -q "virtual device"'
 says "nothing installed: not intact" '! $S intact >/dev/null'
 $S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
 says "installed: intact" '$S intact >/dev/null'

@@ -23,6 +23,33 @@ pub(crate) enum Outcome {
     Left,
 }
 
+/// The mics the plugin may go on. On a virtual cable it would only change what the cable carries.
+pub(crate) fn real_mics(inputs: &[String]) -> Vec<String> {
+    let virtual_one = |n: &str| ["cable", "virtual", "voicemeeter", "vb-audio", "stereo mix"].iter().any(|w| n.to_lowercase().contains(w));
+    inputs.iter().filter(|n| !virtual_one(n)).cloned().collect()
+}
+
+/// Which of these the person most likely speaks into: the one in use now, or the one that shares
+/// a maker's name with the ASIO driver in use. Empty when that is not clear.
+pub(crate) fn likely_mic(mics: &[String], in_use: &str) -> String {
+    if let Some(m) = mics.iter().find(|m| *m == in_use) {
+        return m.clone();
+    }
+    let words = |n: &str| -> Vec<String> {
+        n.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 3 && !["asio", "audio", "driver", "device", "microphone"].contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let wanted = words(in_use);
+    let mut like = mics.iter().filter(|m| words(m).iter().any(|w| wanted.contains(w)));
+    match (like.next(), like.next(), mics) {
+        (Some(m), None, _) | (None, _, [m]) => m.clone(),
+        _ => String::new(),
+    }
+}
+
 /// The exit codes of mic-setup.exe.
 fn outcome(code: u32) -> Outcome {
     match code {
@@ -140,6 +167,22 @@ pub(crate) fn run(_: &Job) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_never_suggests_a_cable_or_guesses_between_two_mics() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let all = list(&["CABLE Output (VB-Audio Virtual Cable)", "Analogue 1 + 2 (3- Maker USB Audio)", "Microphone Array (Laptop(R) Audio)"]);
+        let mics = real_mics(&all);
+        assert_eq!(mics, all[1..]);
+        assert_eq!(likely_mic(&mics, &all[2]), all[2]);
+        assert_eq!(likely_mic(&mics, "Maker USB ASIO"), all[1], "the ASIO driver of the same maker");
+        assert_eq!(likely_mic(&mics, &all[0]), "");
+        assert_eq!(likely_mic(&mics, ""), "");
+        assert_eq!(likely_mic(&mics[..1], ""), all[1], "the only one there is");
+        assert_eq!(likely_mic(&[], ""), "");
+        let twins = list(&["Microphone (Maker One)", "Microphone (Maker Two)"]);
+        assert_eq!(likely_mic(&twins, "Maker ASIO"), "", "two of the same maker");
+    }
 
     #[test]
     fn only_a_clean_end_counts_as_done() {

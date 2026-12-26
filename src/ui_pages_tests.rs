@@ -384,6 +384,12 @@ fn cable_free_setup_asks_first_and_then_says_how_it_went() {
     use crate::mic_setup::{Job, Outcome};
     let job = Job::Install { mic: "Mic".into() };
     let mut r = rig(AppPage::Chain);
+    // No mic chosen yet: SET UP does nothing.
+    r.app.inputs = vec!["CABLE Output".into(), "Mic".into()];
+    r.app.mic_setup = Some(MicSetup::Ask(Job::Install { mic: String::new() }));
+    r.rest();
+    press(&mut r, "SET UP");
+    assert!(matches!(r.app.mic_setup, Some(MicSetup::Ask(_))), "nothing starts without a mic");
     r.app.mic_setup = Some(MicSetup::Ask(job.clone()));
     r.rest();
     press(&mut r, "NOT NOW");

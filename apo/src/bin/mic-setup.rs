@@ -72,6 +72,8 @@ mod win {
     const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
     const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
     const RAW: &str = "{8943b373-388c-4395-b557-bc6dbaffafdb},2";
+    /// What the device is plugged into: USB, HDAUDIO, ROOT...
+    const BUS: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},24";
     const NO_EFFECTS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
     /// A yes/no property as Windows stores it: type 11, version 1, 0xFFFF for yes.
     const RAW_NO: [u8; 12] = [11, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
@@ -147,6 +149,11 @@ mod win {
 
     fn place(id: &str) -> Res<Place> {
         let fx = open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ).map_err(|_| "Windows keeps no effect list for this microphone".to_string())?;
+        // Virtual cables hang from no real bus.
+        let bus = open(&format!(r"{CAPTURE}\{id}\Properties"), KEY_READ).and_then(|k| k.get_value::<String, _>(BUS).map_err(|e| e.to_string())).unwrap_or_default();
+        if bus.eq_ignore_ascii_case("ROOT") || bus.eq_ignore_ascii_case("SWD") {
+            return Err("this is a virtual device, not a real microphone".into());
+        }
         let off = |sub: &str| {
             open(&format!(r"{CAPTURE}\{id}\{sub}"), KEY_READ).is_ok_and(|k| k.get_value::<u32, _>(NO_EFFECTS).is_ok_and(|v| v == 1))
         };

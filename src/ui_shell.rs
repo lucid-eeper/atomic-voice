@@ -950,7 +950,7 @@ impl VoiceApp {
             }
         }
         if !hear {
-            let rows = self.plugin_mic.is_some() || (self.mic_setup_there && !self.s.input_device.is_empty() && self.rec_now().is_none());
+            let rows = self.plugin_mic.is_some() || self.mic_setup_fits();
             done |= self.mic_setup_rows(ui, pal);
             if rows {
                 menu_rule(ui, pal);

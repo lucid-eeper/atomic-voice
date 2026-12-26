@@ -1,6 +1,6 @@
 //! Setting up cable-free mode from inside the app: what it does, the wait, and how it went.
 
-use super::settings_ui::{dialog, para};
+use super::settings_ui::{device_list, dialog, para};
 use super::shell::*;
 use super::*;
 use crate::mic_setup::{self, Job, Outcome};
@@ -58,9 +58,8 @@ impl VoiceApp {
                 job
             }
             None => {
-                let mic = self.s.input_device.clone();
-                let what = format!("Your apps keep using \"{mic}\" and hear your finished voice.");
-                (!mic.is_empty() && menu_row(ui, pal, "Use your mic without a cable", &what, false)).then_some(Job::Install { mic })
+                let what = "Your apps keep using your normal mic and hear your finished voice.";
+                (self.mic_setup_fits() && menu_row(ui, pal, "Use your mic without a cable", what, false)).then(|| self.mic_setup_job())
             }
         };
         let picked = job.is_some();
@@ -70,11 +69,20 @@ impl VoiceApp {
         picked
     }
 
+    /// The plugin could go on a mic of this PC, and is not there yet.
+    pub(super) fn mic_setup_fits(&self) -> bool {
+        self.mic_setup_there && self.plugin_mic.is_none() && self.rec_now().is_none() && !mic_setup::real_mics(&self.inputs).is_empty()
+    }
+
+    fn mic_setup_job(&self) -> Job {
+        // With ASIO this is the driver's name; what is saved as the Windows mic may be a cable.
+        Job::Install { mic: mic_setup::likely_mic(&mic_setup::real_mics(&self.inputs), &self.mic_name()) }
+    }
+
     /// The same offer in the setup guide.
     pub(super) fn no_cable_button(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let ready = self.mic_setup_there && self.rec_now().is_none() && self.plugin_mic.is_none() && !self.s.input_device.is_empty();
-        if ready && ink_button_w(ui, pal, "USE MY MIC WITHOUT A CABLE", false, true, 0.0, 32.0) {
-            self.mic_setup = Some(MicSetup::Ask(Job::Install { mic: self.s.input_device.clone() }));
+        if self.mic_setup_fits() && ink_button_w(ui, pal, "USE MY MIC WITHOUT A CABLE", false, true, 0.0, 32.0) {
+            self.mic_setup = Some(MicSetup::Ask(self.mic_setup_job()));
         }
     }
 
@@ -131,6 +139,9 @@ impl VoiceApp {
     pub(super) fn demo_mic_setup(&mut self) {
         let mic = "Microphone (USB Audio)".to_string();
         let job = Job::Install { mic: mic.clone() };
+        if std::env::var_os("AV_MIC_SETUP").is_some() {
+            self.inputs = vec![mic.clone(), "Microphone Array (Laptop Audio)".into()];
+        }
         self.mic_setup = match std::env::var("AV_MIC_SETUP").as_deref() {
             Ok("ask") => Some(MicSetup::Ask(job)),
             Ok("working") => {
@@ -141,7 +152,7 @@ impl VoiceApp {
             Ok("done") => Some(MicSetup::Ended(job, Outcome::Done)),
             Ok("undone") => Some(MicSetup::Ended(job, Outcome::Undone)),
             Ok("row") => {
-                (self.mic_setup_there, self.s.input_device) = (true, mic);
+                (self.mic_setup_there, self.s.input_device) = (true, mic.clone());
                 None
             }
             _ => None,
@@ -149,9 +160,11 @@ impl VoiceApp {
     }
 
     pub(super) fn mic_setup_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(now) = self.mic_setup.take() else { return };
+        let Some(mut now) = self.mic_setup.take() else { return };
+        let mics = mic_setup::real_mics(&self.inputs);
         // A recording can start from the keyboard while this is open; it is never cut off.
-        let recording = self.rec_now().is_some();
+        let chosen = !matches!(&now, MicSetup::Ask(Job::Install { mic }) if !mics.contains(mic));
+        let ready = chosen && self.rec_now().is_none();
         // `None` closes it.
         let mut next: Option<Option<bool>> = None;
         dialog(ctx, pal, "mic_setup", 580.0, |ui, _| {
@@ -159,24 +172,27 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (k, (label, act)) in all.iter().enumerate() {
-                        if ink_button_w(ui, pal, label, k == 0, act.is_none() || !recording, 110.0, 36.0) {
+                        if ink_button_w(ui, pal, label, k == 0, act.is_none() || ready, 110.0, 36.0) {
                             next = Some(*act);
                         }
                     }
                 });
             };
-            match &now {
+            match &mut now {
                 MicSetup::Ask(Job::Remove) => {
                     para(ui, "Take the plugin off your mic?", 16.0, pal.ink);
                     para(ui, "Your apps hear your plain mic again. Windows asks for your permission, and all sound on this PC stops for a few seconds, so finish calls, games and recordings first.", 13.0, pal.dim());
                     buttons(ui, &[("REMOVE", Some(true)), ("NOT NOW", None)]);
                 }
                 MicSetup::Ask(job) => {
-                    let (Job::Install { mic } | Job::Repair { mic }) = job else { return };
                     let repair = matches!(job, Job::Repair { .. });
+                    let (Job::Install { mic } | Job::Repair { mic }) = job else { return };
                     para(ui, if repair { "Repair the plugin on your mic?" } else { "Use your mic without a cable?" }, 16.0, pal.ink);
                     if !repair {
-                        para(ui, &format!("Atomic Voice puts a small plugin on \"{mic}\". Your apps keep using that mic and hear your finished voice, with no virtual cable."), 13.0, pal.dim());
+                        para(ui, "Atomic Voice puts a small plugin on your mic. Your apps keep using that mic and hear your finished voice, with no virtual cable. This is the mic you speak into:", 13.0, pal.dim());
+                        if let Some(m) = device_list(ui, pal, "mic_setup_mics", &mics, mic, "No microphone found") {
+                            *mic = m;
+                        }
                     }
                     para(ui, "Windows asks for your permission. Then all sound on this PC stops for a few seconds, a few times in a row, so finish calls, games and recordings first.", 13.0, pal.dim());
                     if !repair {
