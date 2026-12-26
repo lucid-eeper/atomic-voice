@@ -88,7 +88,8 @@ mod win {
         match args[..] {
             ["list"] => list(),
             ["install", id, dll] => install(id, Path::new(dll), true),
-            // For the tests: the registry part alone.
+            // For the tests: the registry part alone, and what the trial adds to it.
+            ["announce", id] => (0..MORE.len()).try_for_each(|way| announce(id, way)),
             ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
             ["check"] => may_register(),
             ["remove"] => remove(true),
@@ -546,12 +547,48 @@ mod win {
         out
     }
 
+    /// Ways to announce the plugin that Windows may want on top, tried in this order. A driver
+    /// normally writes the first one: which kind of connector the effects belong to, here any.
+    const MORE: [&str; 2] = ["the connector value", "the effect list"];
+
+    fn announce(id: &str, way: usize) -> Res<()> {
+        let notes = open(NOTES, KEY_READ | KEY_WRITE)?;
+        match way {
+            0 => change(&notes, id, "FxProperties", &format!("{EFFECT},0"), single("{00000000-0000-0000-0000-000000000000}")),
+            _ => {
+                let mut all = texts(&open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ)?, &format!("{EFFECT},15"));
+                if !all.iter().any(|c| c.eq_ignore_ascii_case(&clsid())) {
+                    all.push(clsid());
+                }
+                change(&notes, id, "FxProperties", &format!("{EFFECT},15"), multi(&all))
+            }
+        }
+    }
+
+    /// Measures; while Windows does not load the plugin, announces it in one more way each time.
+    fn try_all(id: &str) -> Res<()> {
+        let mut result = measure(id);
+        for (way, what) in MORE.iter().enumerate() {
+            if result.is_ok() || Shared::open().is_ok() || in_use() == Ok(true) {
+                break;
+            }
+            if let Err(e) = &result {
+                say(&format!("so far: {e}"));
+            }
+            announce(id, way)?;
+            say(&format!("trying again with {what} as well"));
+            restart_audio()?;
+            result = measure(id);
+        }
+        result
+    }
+
     fn trial(id: &str, dll: &Path) -> Res<()> {
         let before = picture(id);
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
         let (measured, removed) = match install(id, dll, true) {
-            Ok(()) => (std::panic::catch_unwind(|| measure(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
+            Ok(()) => (std::panic::catch_unwind(|| try_all(id)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
             Err(e) => (Err(e), Ok(())),
         };

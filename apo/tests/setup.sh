@@ -49,6 +49,16 @@ for m in "$A" "$B"; do
   says "$m: registration gone" '! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1'
 done
 
+# What a trial may add on top.
+for m in "$A" "$B"; do
+  before=$(show "$m")
+  $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
+  $S announce "$m" >/dev/null
+  says "$m: a trial's extra values are there" 'test $? -eq 0 && show "$m" | grep -qi "$FX,0.*{00000000-" && show "$m" | grep -qi "$FX,15.*$ME"'
+  $S remove --registry-only >/dev/null
+  says "$m: a trial's extra values are gone" 'test "$(show "$m")" = "$before"'
+done
+
 for m in "$C" "$E" "$F" '{../../x}'; do
   before=$(show "$m")
   $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
