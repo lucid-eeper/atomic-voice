@@ -12,11 +12,22 @@ pub(super) enum MicSetup {
     Ended(Job, Outcome),
 }
 
+/// A block that travels along a bar: how long it takes is not known, only that it goes on.
+fn working_bar(ui: &mut egui::Ui, pal: Palette) {
+    const STEPS: usize = 12;
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, pal.border);
+    let at = (ui.input(|i| i.time) * 4.0) as usize % STEPS;
+    let w = r.width() / STEPS as f32;
+    ui.painter().rect_filled(Rect::from_min_size(r.min + egui::vec2(at as f32 * w, 0.0), egui::vec2(w, r.height())), 0.0, pal.accent);
+    ui.ctx().request_repaint_after(Duration::from_millis(250));
+}
+
 /// The heading and the text once it is over.
 fn ending(job: &Job, end: &Outcome) -> (&'static str, String) {
     let back = "Everything is back as it was.";
     match (job, end) {
-        (Job::Remove, Outcome::Done) => ("The plugin is off your mic", "Your apps hear your plain mic again. To use Atomic Voice in them, pick a virtual cable, or set your mic up again.".into()),
+        (Job::Remove, Outcome::Done) => ("The plugin is off your mic", "Your apps hear your plain mic again. To use Atomic Voice in them, pick a virtual cable, or set your mic up again from the same list.".into()),
         (Job::Install { mic } | Job::Repair { mic }, Outcome::Done) => ("Your mic is ready", format!("In Discord, games and other apps, use \"{mic}\" as the microphone. Go live here, and they hear your finished voice.")),
         (Job::Remove, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to take the plugin off.".into()),
         (_, Outcome::Refused) => ("Nothing was changed", "Windows needs your permission to put the plugin on your mic.".into()),
@@ -48,8 +59,8 @@ impl VoiceApp {
             }
             None => {
                 let mic = self.s.input_device.clone();
-                let what = format!("No cable: apps keep using \"{mic}\" and hear your finished voice.");
-                (!mic.is_empty() && menu_row(ui, pal, "Set up your mic itself", &what, false)).then_some(Job::Install { mic })
+                let what = format!("Your apps keep using \"{mic}\" and hear your finished voice.");
+                (!mic.is_empty() && menu_row(ui, pal, "Use your mic without a cable", &what, false)).then_some(Job::Install { mic })
             }
         };
         let picked = job.is_some();
@@ -61,7 +72,7 @@ impl VoiceApp {
 
     /// The same offer in the setup guide.
     pub(super) fn no_cable_button(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let ready = self.mic_setup_there && self.plugin_mic.is_none() && !self.s.input_device.is_empty();
+        let ready = self.mic_setup_there && self.rec_now().is_none() && self.plugin_mic.is_none() && !self.s.input_device.is_empty();
         if ready && ink_button_w(ui, pal, "USE MY MIC WITHOUT A CABLE", false, true, 0.0, 32.0) {
             self.mic_setup = Some(MicSetup::Ask(Job::Install { mic: self.s.input_device.clone() }));
         }
@@ -139,6 +150,8 @@ impl VoiceApp {
 
     pub(super) fn mic_setup_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(now) = self.mic_setup.take() else { return };
+        // A recording can start from the keyboard while this is open; it is never cut off.
+        let recording = self.rec_now().is_some();
         // `None` closes it.
         let mut next: Option<Option<bool>> = None;
         dialog(ctx, pal, "mic_setup", 580.0, |ui, _| {
@@ -146,7 +159,7 @@ impl VoiceApp {
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (k, (label, act)) in all.iter().enumerate() {
-                        if ink_button_w(ui, pal, label, k == 0, true, 110.0, 36.0) {
+                        if ink_button_w(ui, pal, label, k == 0, act.is_none() || !recording, 110.0, 36.0) {
                             next = Some(*act);
                         }
                     }
@@ -165,14 +178,15 @@ impl VoiceApp {
                     if !repair {
                         para(ui, &format!("Atomic Voice puts a small plugin on \"{mic}\". Your apps keep using that mic and hear your finished voice, with no virtual cable."), 13.0, pal.dim());
                     }
-                    para(ui, "Windows asks for your permission. Then all sound on this PC stops for a few seconds, up to four times, so finish calls, games and recordings first.", 13.0, pal.dim());
+                    para(ui, "Windows asks for your permission. Then all sound on this PC stops for a few seconds, a few times in a row, so finish calls, games and recordings first.", 13.0, pal.dim());
                     if !repair {
                         para(ui, "This is new and doesn't work with every mic. If it doesn't with yours, everything is put back. You can remove it from the same list at any time.", 13.0, pal.dim());
                     }
                     buttons(ui, &[(if repair { "REPAIR" } else { "SET UP" }, Some(true)), ("NOT NOW", None)]);
                 }
                 MicSetup::Working { job, .. } => {
-                    para(ui, if *job == Job::Remove { "Taking the plugin off..." } else { "Setting up your mic..." }, 16.0, pal.ink);
+                    para(ui, if *job == Job::Remove { "Taking the plugin off" } else { "Setting up your mic" }, 16.0, pal.ink);
+                    working_bar(ui, pal);
                     para(ui, "Choose Yes when Windows asks. This takes up to a minute, and sound stops for a few seconds at a time.", 13.0, pal.dim());
                 }
                 MicSetup::Ended(job, end) => {
