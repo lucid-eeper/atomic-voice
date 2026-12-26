@@ -136,7 +136,7 @@ pub(crate) fn spawn(
                         // A removed or reset device fails on every event: report it once
                         // and stop, instead of logging hundreds of errors a second.
                         if write_errs == 1 || write_errs >= 200 {
-                            eprintln!("[cable-excl] write error: {e}");
+                            crate::say!("[cable-excl] write error: {e}");
                             crate::applog::once("error", format!("Virtual mic (exclusive) write error: {e}"));
                         }
                         if write_errs >= 200 {

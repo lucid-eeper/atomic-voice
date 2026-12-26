@@ -43,7 +43,7 @@
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://voice.lucideeper.com/",
     "description": "Free, open-source Windows mic app: clean up your voice in real time with AI noise removal, EQ and voice effects, plus a recorder for audiobooks and voiceovers.",
-    "downloadUrl": "https://github.com/lucid-eeper/atomic-voice/releases/latest",
+    "downloadUrl": "https://github.com/lucid-eeper/atomic-voice/releases/download/web-installer/AtomicVoiceWebSetup.exe",
     "featureList": [
       "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
       "Voice check: settings measured for your voice, mic and room",
@@ -73,8 +73,8 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-26" />
-  <script src="/app.js?v=2026-12-25b" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26b" />
+  <script src="/app.js?v=2026-12-26" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -113,7 +113,7 @@
             <li>Noise removal in 20 ms</li>
           </ul>
           <div class="actions">
-            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Download for Windows</a>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/download/web-installer/AtomicVoiceWebSetup.exe">Download for Windows</a>
             <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
           </div>
           <div class="release" id="meta">Loading the latest release…</div>
@@ -315,21 +315,23 @@
         <p class="download-lede">Free for Windows 10 and 11, 64-bit. No account and no sign-in.</p>
         <div class="dl-grid">
           <article class="dl-card dl-main">
-            <p class="dl-tag">Windows installer</p>
-            <h3>AtomicVoiceSetup.exe</h3>
-            <p><span id="full-size">The whole app in one file</span>. Releases are published on GitHub, next to the source code.</p>
+            <p class="dl-tag">Recommended</p>
+            <h3>Web installer</h3>
+            <p>About 0.9 MB. It downloads the newest Atomic Voice, checks that the file is exactly the released one, then installs it. The same small file works for every future version.</p>
+            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/download/web-installer/AtomicVoiceWebSetup.exe">Download the web installer</a>
+          </article>
+          <article class="dl-card">
+            <p class="dl-tag dl-tag-quiet">Offline</p>
+            <h3>Full installer</h3>
+            <p><span id="full-size">The whole app in one file</span>. For a PC without internet, or a network that blocks the web installer. On the release page, download <strong>AtomicVoiceSetup.exe</strong> under Assets.</p>
             <details class="dl-sha" id="full-sha" hidden>
               <summary>SHA-256 checksum</summary>
               <p class="sha"></p>
             </details>
-            <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Get the latest release on GitHub</a>
+            <a class="btn btn-ghost" href="https://github.com/lucid-eeper/atomic-voice/releases/latest" target="_blank" rel="noopener noreferrer">Open the latest release on GitHub</a>
           </article>
-          <ol class="steps dl-steps" aria-label="How to install">
-            <li>Open the latest release on GitHub.</li>
-            <li>Under <strong>Assets</strong>, download <strong>AtomicVoiceSetup.exe</strong>.</li>
-            <li>Run it and follow the setup. After that, new versions arrive inside the app.</li>
-          </ol>
         </div>
+        <p class="dl-foot">Both installers are published on GitHub, next to the source code. Once installed, Atomic Voice updates itself.</p>
       </div>
     </section>
   </main>
@@ -343,6 +345,7 @@
         </a>
         <ul class="footer-links">
           <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
+          <li><a href="/guides">Guides</a></li>
           <li><a href="/changelog.html">Changelog</a></li>
           <li><a href="/privacy.html">Privacy Policy</a></li>
         </ul>

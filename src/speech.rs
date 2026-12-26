@@ -112,6 +112,9 @@ impl SpeechRecognizer {
     /// Start the helper if it is not running; restart it (with backoff, at most
     /// `MAX_ATTEMPTS` times in a row) if it died. Cheap to call every frame.
     pub fn ensure_started(&mut self) {
+        if crate::hands::off() {
+            return;
+        }
         if let Some(w) = &self.worker {
             let st = w.state.load(Ordering::Relaxed);
             if st == W_READY {

@@ -161,8 +161,8 @@ export default {
     }
 
     const res = await env.ASSETS.fetch(request);
-    const isHtml = url.pathname === "/" || url.pathname.endsWith(".html") || url.pathname === "/changelog" || url.pathname === "/privacy";
-    const isStatic = url.pathname === "/app.js" || url.pathname === "/styles.css";
+    const isHtml = url.pathname === "/" || url.pathname.endsWith(".html") || url.pathname === "/changelog" || url.pathname === "/privacy" || url.pathname === "/guides" || url.pathname.startsWith("/guides/");
+    const isStatic = url.pathname === "/app.js" || url.pathname === "/styles.css" || url.pathname === "/guides.css";
     const kind = isHtml ? "html" : "static";
     const cache = isHtml
       ? "public, max-age=60, s-maxage=300"

@@ -748,11 +748,31 @@ impl Limiter {
         (x * self.gain).clamp(-self.ceiling, self.ceiling)
     }
 
-    /// Output gain + soft mute + safety clamp when the Limiter stage is omitted.
+    /// Output gain and soft mute when the Limiter stage is omitted.
     #[inline]
-    pub fn process_output_only(&mut self, x: f32) -> f32 {
+    fn output_only(&mut self, x: f32) -> f32 {
         self.last_gr_db = 0.0;
-        (x * self.out_gain.next() * self.mute_gain.next()).clamp(-1.0, 1.0)
+        x * self.out_gain.next() * self.mute_gain.next()
+    }
+}
+
+/// The very end of the chain: turns the voice down when it is louder than full scale (no
+/// limiter box, or a boost after it). The sound card would cut the tops off, which crackles.
+struct TopGuard {
+    gain: f32,
+    rel: f32,
+}
+
+impl TopGuard {
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let a = x.abs();
+        if a * self.gain > 1.0 {
+            self.gain = 1.0 / a;
+        }
+        let y = x * self.gain;
+        self.gain = 1.0 + self.rel * (self.gain - 1.0);
+        y.clamp(-1.0, 1.0)
     }
 }
 
@@ -926,6 +946,7 @@ pub struct ToneChain {
     pub deesser: DeEsser,
     pub comp: Compressor,
     pub limiter: Limiter,
+    top: TopGuard,
     pub voice_fx: VoiceChanger,
     pub ext: crate::fx::NativeFx,
     use_gate: bool,
@@ -944,6 +965,7 @@ impl ToneChain {
             deesser: DeEsser::new(sr),
             comp: Compressor::new(sr),
             limiter,
+            top: TopGuard { gain: 1.0, rel: time_coef(80.0, sr) },
             voice_fx: VoiceChanger::new(sr),
             ext: crate::fx::NativeFx::new(sr),
             use_gate,
@@ -1014,9 +1036,11 @@ impl ToneChain {
         }
     }
 
+    /// After the last effect; `has_limiter` when the limiter was one of them.
     #[inline]
-    pub fn process_output_only(&mut self, x: f32) -> f32 {
-        self.limiter.process_output_only(x)
+    pub fn finish(&mut self, x: f32, has_limiter: bool) -> f32 {
+        let y = if has_limiter { x } else { self.limiter.output_only(x) };
+        self.top.process(y)
     }
 
     #[inline]
@@ -1283,6 +1307,38 @@ impl SpectrumAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything but the 200 Hz tone itself, in percent, after the end of the chain.
+    fn too_loud(has_limiter: bool, times: f32) -> (f32, f32) {
+        let mut t = ToneChain::new(48_000.0, true);
+        t.update(&Params::default());
+        let y: Vec<f32> = (0..96_000).map(|i| t.finish((i as f32 * 200.0 / 48_000.0 * std::f32::consts::TAU).sin() * times, has_limiter)).collect();
+        let peak = y.iter().fold(0f32, |a, x| a.max(x.abs()));
+        let tail = &y[48_000..];
+        let (mut s, mut c, mut all) = (0f64, 0f64, 0f64);
+        for (i, &v) in tail.iter().enumerate() {
+            let w = i as f64 * 200.0 / 48_000.0 * std::f64::consts::TAU;
+            s += v as f64 * w.sin();
+            c += v as f64 * w.cos();
+            all += (v as f64).powi(2);
+        }
+        let n = tail.len() as f64;
+        let own = 2.0 * (s * s + c * c) / n;
+        ((((all - own).max(0.0) / own).sqrt() * 100.0) as f32, peak)
+    }
+
+    #[test]
+    fn a_boost_after_the_limiter_does_not_cut_the_tops_off() {
+        for has_limiter in [true, false] {
+            let (dirt, peak) = too_loud(has_limiter, 2.5);
+            assert!(peak <= 1.0 && dirt < 3.0, "limiter {has_limiter}: {dirt} %, peak {peak}");
+        }
+        // Up to full scale nothing is touched.
+        let mut t = ToneChain::new(48_000.0, true);
+        for x in [0.3, -1.0, 0.999, 1.0, -0.2] {
+            assert_eq!(t.finish(x, true), x);
+        }
+    }
 
     /// Harmonic distortion the compressor adds to a steady tone, in percent, and its mean gain.
     fn comp_thd(hz: f32, peak_db: f32) -> (f32, f32) {

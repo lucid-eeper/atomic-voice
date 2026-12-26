@@ -416,7 +416,7 @@ fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
     let spec = r.spec();
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).map(crate::record::real).collect(),
         hound::SampleFormat::Int => {
             let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>().filter_map(Result::ok).map(|v| v as f32 / scale).collect()

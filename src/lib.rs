@@ -1,5 +1,15 @@
 //! Voice: low-latency mic processing for a Shure MV7X on a Focusrite Scarlett Solo.
 
+/// `eprintln!` that carries on when nobody can read it: started from a program that has closed
+/// since, the real one would end the thread it is called from (seen on the audio thread).
+#[macro_export]
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 pub mod bookout;
 pub mod addons;
 pub mod applog;
@@ -13,6 +23,9 @@ pub mod engine;
 pub mod flexasio;
 pub mod file;
 pub mod front_app;
+mod hands;
+#[cfg(test)]
+mod hostile;
 pub mod fx;
 mod shift;
 #[cfg(test)]

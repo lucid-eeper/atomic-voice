@@ -148,6 +148,9 @@ impl ModelManager {
     }
 
     pub fn download(&self, p: &'static ModelPack) {
+        if crate::hands::off() {
+            return;
+        }
         if self.busy(p.id) || is_installed(p) {
             return;
         }
@@ -172,6 +175,9 @@ impl ModelManager {
     }
 
     pub fn remove(&self, p: &ModelPack) -> Result<(), String> {
+        if crate::hands::off() {
+            return Ok(());
+        }
         if self.busy(p.id) {
             return Err("Cancel the download first".into());
         }

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OBS mic settings: filter order, starting values and a free chain</title>
+  <meta name="description" content="A simple mic filter order for OBS with starting values for noise suppression, gate, EQ, compressor and limiter, and how to share the same sound with Discord." />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#0b0c0e" />
+  <link rel="canonical" href="https://voice.lucideeper.com/guides/obs-mic-settings" />
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta property="og:title" content="OBS mic settings: filter order, starting values and a free chain" />
+  <meta property="og:description" content="A simple mic filter order for OBS with starting values for noise suppression, gate, EQ, compressor and limiter, and how to share the same sound with Discord." />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://voice.lucideeper.com/guides/obs-mic-settings" />
+  <meta property="og:site_name" content="Atomic Voice" />
+  <meta property="og:image" content="https://voice.lucideeper.com/og-image.png?v=2" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "OBS mic settings that make you sound clear", "description": "A simple mic filter order for OBS with starting values for noise suppression, gate, EQ, compressor and limiter, and how to share the same sound with Discord.", "datePublished": "2026-12-26", "dateModified": "2026-12-26", "mainEntityOfPage": "https://voice.lucideeper.com/guides/obs-mic-settings", "image": "https://voice.lucideeper.com/og-image.png", "author": {"@type": "Organization", "name": "Atomic Voice", "url": "https://voice.lucideeper.com/"}}</script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-26b" />
+  <link rel="stylesheet" href="/guides.css?v=2026-12-26" />
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap nav-row">
+      <a class="brand" href="/" aria-label="Atomic Voice home">
+        <img src="/favicon.svg" alt="" width="22" height="22" />
+        <span>Atomic Voice</span>
+        <span class="beta" title="Atomic Voice is in beta: new features are still arriving and some may change.">BETA</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav-links">
+          <li><a href="/#features">Features</a></li>
+          <li><a href="/#setup">Setup</a></li>
+          <li class="nav-dl"><a href="/#download">Download</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="guide wrap">
+      <p class="guide-up"><a href="/guides">All guides</a></p>
+      <h1>OBS mic settings that make you sound clear</h1>
+      <p class="guide-date">Updated 26 December 2026</p>
+<p>You can get a good stream voice with the filters that come with OBS. The order matters more than the exact numbers.</p>
+<h2>A filter order that works</h2>
+<ol>
+<li><strong>Noise suppression</strong> first, so nothing after it makes the noise louder.</li>
+<li><strong>Noise gate</strong>, to close the mic between sentences.</li>
+<li><strong>EQ</strong>, to cut rumble and shape the tone.</li>
+<li><strong>Compressor</strong>, to bring quiet and loud words closer together.</li>
+<li><strong>Limiter</strong> last, as a safety net for shouting.</li>
+</ol>
+<h2>Starting values</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Starting values for a speaking voice"><table><caption>Starting values for a speaking voice</caption><thead><tr><th scope="col">Filter</th><th scope="col">Start with</th><th scope="col">Then listen for</th></tr></thead><tbody><tr><th scope="row">Gate</th><td>Opens a little above your room noise, closes about 6 dB lower</td><td>Cut-off word endings: lower both</td></tr><tr><th scope="row">EQ</th><td>Cut below 80 Hz</td><td>A thin voice: lower the cut</td></tr><tr><th scope="row">Compressor</th><td>Ratio 3:1, threshold where normal speech gets 3 to 6 dB of reduction</td><td>Breaths getting loud: raise the threshold</td></tr><tr><th scope="row">Limiter</th><td>Ceiling at -1 to -3 dB</td><td>Constant limiting: turn down the gain before it</td></tr></tbody></table></div>
+<p>These are places to start, not rules. Your voice, mic and room decide the rest.</p>
+<h2>When OBS filters are not enough</h2>
+<p>OBS filters only change what OBS hears. Your friends in Discord still get the raw mic. To give every app the same sound, process the mic before OBS.</p>
+<p>Atomic Voice is our free, open-source Windows app that runs this whole chain, shows your voice after each step, and sends the result to every app through a virtual microphone.</p>
+<figure class="shot"><img src="/shots/boxes-comp.jpg" srcset="/shots/boxes-comp-800.jpg 800w, /shots/boxes-comp.jpg 1600w" sizes="(min-width: 900px) 780px, 92vw" width="1600" height="1000" loading="lazy" alt="The Atomic Voice chain drawn as connected boxes, with the compressor curve and settings open on the right" /></figure><ol>
+<li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a>, a free virtual audio cable from VB-Audio Software (donationware), and restart your PC. Atomic Voice does not include it.</li>
+<li>Install <a href="/#download">Atomic Voice</a>, choose your real microphone, and check that <strong>SEND TO</strong> in the OUTPUT block is <strong>CABLE Input</strong>.</li>
+<li>In OBS, set Mic/Auxiliary Audio to <strong>CABLE Output</strong> under Settings, Audio. Choose the same device in Discord.</li>
+<li>Remove the mic filters in OBS, so your voice is not processed twice.</li>
+</ol>
+<h2>Find the values for your voice</h2>
+<p>Open the preset menu and choose <strong>Voice check</strong>. Stay quiet for three seconds, then read a few lines. About fifteen seconds later the app suggests a gain, low cut, gate, EQ, de-esser and compressor setting, with the reason for each. Listen to before and after, and only then decide.</p><h2>Common questions</h2>
+<h3>Will my voice be out of sync with my camera?</h3>
+<p>Fast noise removal adds about 20 ms, and the virtual cable and Windows add some more. If your lips look early, delay the camera in OBS with a video delay filter until they match.</p>
+<h3>Can I use a different sound for streams and calls?</h3>
+<p>Yes. Give each app its own preset under Settings, Audio, and it switches when you go to that app.</p>
+      <aside class="guide-cta">
+        <h2>Try Atomic Voice</h2>
+        <p>Free and open source, for Windows 10 and 11. No account.</p>
+        <p class="guide-actions"><a class="btn btn-primary" href="/#download">Download for Windows</a> <a class="btn btn-ghost" href="/">See what it does</a></p>
+      </aside>
+      <nav class="guide-more" aria-label="More guides"><h2>More guides</h2><ul>
+<li><a href="/guides/krisp-alternative">A free Krisp alternative for Windows</a><span>What you get for free, what you give up, and how to switch.</span></li>
+<li><a href="/guides/nvidia-broadcast-alternative">Noise removal like NVIDIA Broadcast, without an RTX card</a><span>Free options for AMD, Intel and older GTX PCs.</span></li>
+<li><a href="/guides/discord-mic-noise">Remove background noise from your mic in Discord</a><span>Fix fan noise, key clicks, a robotic voice or a quiet mic.</span></li>
+<li><a href="/guides/acx-audio-requirements">ACX audio requirements, and how to meet them for free</a><span>The numbers in plain words, common rejections, and two free ways to meet them.</span></li>
+      </ul></nav>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <div class="footer-row">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="18" height="18" />
+          <span>Atomic Voice</span>
+        </a>
+        <ul class="footer-links">
+          <li><a href="https://github.com/lucid-eeper/atomic-voice" target="_blank" rel="noopener noreferrer">Source on GitHub (MIT / Apache-2.0)</a></li>
+          <li><a href="/guides">Guides</a></li>
+          <li><a href="/changelog.html">Changelog</a></li>
+          <li><a href="/privacy.html">Privacy Policy</a></li>
+        </ul>
+      </div>
+      <p class="legal">
+        Atomic Voice is an independent open-source project and is not affiliated with, sponsored by, or endorsed by
+        NVIDIA, Steinberg, VB-Audio, Discord, OBS Project, Amazon (ACX), Focusrite or Shure.
+        NVIDIA and RTX are trademarks of NVIDIA Corporation. ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+        ACX is a trademark of Amazon.com, Inc. or its affiliates. VB-CABLE and VB-Audio are trademarks of VB-Audio Software. Other names are trademarks of their respective owners.
+        Set in IBM Plex (SIL Open Font License).
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

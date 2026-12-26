@@ -267,6 +267,76 @@ impl Engine {
     }
 }
 
+/// The effects, noise removal and recorder of the real engine, fed with made-up speech instead
+/// of a microphone and heard by nobody. For tests that press START.
+#[cfg(test)]
+pub(crate) mod pretend {
+    use super::*;
+
+    /// What went wrong in the sound itself.
+    pub(crate) static BAD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) fn start(params: Arc<Params>) -> (Arc<Stats>, EngineInfo, crate::record::RecControl, crossbeam_channel::Sender<()>) {
+        let stats = Arc::new(Stats::default());
+        let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
+        let (recorder, mut raw, proc) = crate::record::Recorder::new().unwrap();
+        let rec = recorder.control();
+        let (mut tx, rx) = rtrb::RingBuffer::new(48_000);
+        let (out_tx, mut out_rx) = rtrb::RingBuffer::new(48_000);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (stats, stop) = (stats.clone(), stop.clone());
+            thread::spawn(move || {
+                let ns = Suppressor::new(false, NsMode::Light, 100.0, 0.0, 1.0).unwrap();
+                processing_thread(48_000.0, ns, rx, out_tx, None, proc, params, stats, stop, None, None)
+            })
+        };
+        let st = stats.clone();
+        thread::spawn(move || {
+            let (mut n, mut seed) = (0u64, 1u32);
+            while matches!(stop_rx.try_recv(), Err(crossbeam_channel::TryRecvError::Empty)) {
+                for _ in 0..FRAME {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let t = n as f32 / 48_000.0;
+                    // Half a second of voice, half a second of room noise, now and then far too loud.
+                    let on = (t * 2.0) as u32 % 2 == 0;
+                    let loud = if (t as u32) % 7 == 6 { 4.0 } else { 0.3 };
+                    let voice = (1..6).map(|k| (t * 130.0 * k as f32 * std::f32::consts::TAU).sin() / k as f32).sum::<f32>();
+                    let x = (seed >> 8) as f32 / (1 << 24) as f32 * 0.004 + if on { (voice * loud).clamp(-0.99, 0.99) } else { 0.0 };
+                    raw.push(x);
+                    let _ = tx.push(x);
+                    n += 1;
+                }
+                st.input_callbacks.fetch_add(1, Ordering::Relaxed);
+                st.cable_callbacks.fetch_add(1, Ordering::Relaxed);
+                while let Ok(y) = out_rx.pop() {
+                    if !y.is_finite() || y.abs() > 1.0 {
+                        let mut b = BAD.lock().unwrap();
+                        if b.len() < 5 {
+                            b.push(format!("sample {y} after {t:.2} s", t = n as f32 / 48_000.0));
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(true, Ordering::Relaxed);
+            let _ = worker.join();
+            drop(recorder);
+        });
+        let info = EngineInfo {
+            input_name: "Pretend mic".into(),
+            input_config: "test".into(),
+            cable_name: "Pretend cable".into(),
+            cable_config: "test".into(),
+            monitor_name: None,
+            dfn_loaded: false,
+            rtx_loaded: false,
+            dfn_lookahead: (0, 0),
+        };
+        (stats, info, rec, stop_tx)
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -372,7 +442,7 @@ impl Engine {
                 match opened {
                     Ok(m) => Some(m),
                     Err(e) => {
-                        eprintln!("[monitor] {name}: {e}; running without a monitor");
+                        crate::say!("[monitor] {name}: {e}; running without a monitor");
                         crate::applog::event("error", format!("Monitor device {name} could not open: {e}; running without a monitor"));
                         monitor_open_failed = true;
                         None
@@ -400,7 +470,7 @@ impl Engine {
         let mon_proc_tx = if has_monitor { Some(mon_proc_tx) } else { None };
 
         // --- Processing thread (loads noise suppression before audio starts) --
-        eprintln!(
+        crate::say!(
             "Loading noise suppression models{}…",
             if cfg.with_dfn { " (DeepFilterNet3 takes a few seconds)" } else { "" }
         );
@@ -469,7 +539,7 @@ impl Engine {
                     None
                 }
                 Err((e, rx_back)) => {
-                    eprintln!("[cable] exclusive unavailable ({e:#}), falling back to shared");
+                    crate::say!("[cable] exclusive unavailable ({e:#}), falling back to shared");
                     crate::applog::event("audio", format!("Exclusive virtual mic output unavailable ({e:#}); using shared mode"));
                     cable_desc = format!("{cable_desc} (shared fallback)");
                     Some(rx_back)
@@ -501,7 +571,7 @@ impl Engine {
                     Some(mon_direct_tx)
                 }
                 Err(e) => {
-                    eprintln!("[monitor] could not start: {e}; running without a monitor");
+                    crate::say!("[monitor] could not start: {e}; running without a monitor");
                     crate::applog::event("error", format!("Monitor could not start: {e}; running without a monitor"));
                     stats.monitor_lost.store(true, Ordering::Relaxed);
                     None
@@ -938,7 +1008,7 @@ fn watch_log(msg: impl AsRef<str>) {
             m.push_str(&format!(" [{what}]"));
         }
     }
-    eprintln!("[mic-watch] {m}");
+    crate::say!("[mic-watch] {m}");
     crate::applog::event("audio", m);
 }
 
@@ -1223,7 +1293,7 @@ where
             }
         },
         move |e| {
-            eprintln!("[input] stream error: {e}");
+            crate::say!("[input] stream error: {e}");
             crate::applog::once("error", format!("Mic stream error: {e}"));
             report_input_fault(&err_stats, format!("mic stream error ({e})"));
         },
@@ -1282,7 +1352,7 @@ where
         },
         move |e| {
             let label = if is_cable { "cable" } else { "monitor" };
-            eprintln!("[{label}] stream error: {e}");
+            crate::say!("[{label}] stream error: {e}");
             crate::applog::once("error", format!("{label} stream error: {e}"));
             if let Ok(mut guard) = err_stats.stream_error.lock() {
                 *guard = Some(format!("{label} stream error: {e}"));
@@ -1356,7 +1426,7 @@ where
         },
         move |e| {
             // Only the monitor is affected: keep the mic and virtual mic running.
-            eprintln!("[monitor] stream error: {e}");
+            crate::say!("[monitor] stream error: {e}");
             crate::applog::once("error", format!("Monitor stream error: {e}"));
             err_stats.monitor_lost.store(true, Ordering::Relaxed);
         },
@@ -1646,9 +1716,7 @@ fn processing_thread(
                             stats.scope.push(frame_in[i], pre_spec);
                         }
                         let mut v = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[k + 1..], &tracks[k + 1..], focus, pre_spec);
-                        if !has_limiter {
-                            v = tone.process_output_only(v);
-                        }
+                        v = tone.finish(v, has_limiter);
                         frame_out[i] = v;
                     }
                     if ai_active {
@@ -1673,9 +1741,7 @@ fn processing_thread(
                             stats.scope.push(pre_spec, pre_spec);
                         }
                         let mut v = run_stages(&mut tone, &mut stage_tap, &stats, active_stages, &tracks, focus, pre_spec);
-                        if !has_limiter {
-                            v = tone.process_output_only(v);
-                        }
+                        v = tone.finish(v, has_limiter);
                         *s = v;
                     }
                     if ai_active && n == FRAME {

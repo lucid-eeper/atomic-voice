@@ -22,6 +22,20 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
 /// collides with a sentence id.
 pub(super) const FILE_TAG_BASE: usize = usize::MAX / 2;
 
+/// A book recorded with a version that read its file differently: give its takes to the text of
+/// today, unless that has takes of its own. The older list stays as it is.
+pub(super) fn keep_older_takes(path: &std::path::Path, text: &str) {
+    let Some(d) = app_data_dir() else { return };
+    // Most books have no takes: then there is nothing to read again.
+    if !d.join("takes").is_dir() || !TakeBook::load(&d, hash_text(text)).files.is_empty() {
+        return;
+    }
+    let Some(old) = crate::reader::text_before(path).filter(|o| o != text) else { return };
+    if let Some(tb) = TakeBook::from_older_text(&d, &old, &crate::reader::ReaderDoc::from_text("", text)) {
+        let _ = tb.save(&d);
+    }
+}
+
 impl VoiceApp {
     /// Load the take index for the current script and mark its recorded sentences.
     pub(super) fn sync_takes_with_doc(&mut self) {

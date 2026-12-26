@@ -528,6 +528,9 @@ fn explain_os_error(e: &str) -> String {
 
 /// Opens a file with its default app (a .log file opens in Notepad unless changed).
 fn open_file_default(p: &std::path::Path) {
+    if crate::hands::off() {
+        return;
+    }
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(p).spawn();
     #[cfg(not(windows))]

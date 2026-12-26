@@ -51,6 +51,15 @@ Installers for a first install are on GitHub (`github.com/lucid-eeper/atomic-voi
 ## The website
 `voice.lucideeper.com` runs on Cloudflare. It sets no cookies and has no analytics or ads. Cloudflare may keep standard technical logs (such as IP address and request time) to run and protect the service.
 
+## The web installer
+`AtomicVoiceWebSetup.exe` is a small program that downloads the full installer, checks it and runs it. It has no telemetry and sends no personal data.
+
+- **What it connects to:** `voice.lucideeper.com`, or the backup address `atomic-voice.quietpost-7k2.workers.dev` if the first one does not work (both Cloudflare). It gets the version file as soon as it opens, and again with the full installer when you press INSTALL. As with any download, the server sees your IP address and basic request details, including the web installer's name and version. Its links to GitHub and to the setup guide open in your browser, and only when you click them.
+- **What it checks:** the version file must carry a valid signature, and the full installer must match the size and SHA-256 hash in it. Otherwise the installer is not run.
+- **What it saves:** the full installer, in `%TEMP%\AtomicVoice-websetup`. It is deleted after a successful install, and also if it fails the check. If you cancel during the download, the unfinished file is deleted then or the next time you install. If the download was fine but the install did not finish, the file stays there and is checked again before it is reused.
+- **Its log:** a short text file, `websetup.log`, in the same folder. It holds the version, the results of the checks, any errors and the folders used, which can include your Windows user name. It is never sent, it is replaced each time you open the web installer, and it stays until you delete it.
+- **What it changes:** it reads the folder and shortcut choice of an earlier install from the Windows registry, but writes nothing there. The full installer then runs without its own window. It copies the app, adds the shortcuts and the uninstall entry, keeps its own log in `%TEMP%` and opens Atomic Voice when it is done.
+
 ## Children
 Atomic Voice is not aimed at children and collects no data from anyone.
 

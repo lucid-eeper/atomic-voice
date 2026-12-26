@@ -395,7 +395,7 @@ impl VoiceApp {
             }
             UpdateState::Error(_) => {
                 act.0 = ink_button_w(ui, pal, "TRY AGAIN", false, true, 0.0, 32.0);
-                if ink_button_w(ui, pal, "OPEN WEBSITE", false, true, 0.0, 32.0) {
+                if ink_button_w(ui, pal, "OPEN WEBSITE", false, true, 0.0, 32.0) && !crate::hands::off() {
                     let _ = std::process::Command::new("explorer.exe").arg(crate::updater::UPDATE_BASE_URL).spawn();
                 }
             }
