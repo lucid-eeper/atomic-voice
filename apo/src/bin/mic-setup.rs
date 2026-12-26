@@ -7,7 +7,7 @@
 //!     mic-setup trial <id> <dll> <log>   install, measure for a few seconds, remove, compare
 //!     mic-setup compare <id with a working effect> <id> <dll> <log>
 //!                                        a trial next to that effect; if Windows loads the plugin
-//!                                        there, a trial on the other microphone as well
+//!                                        there, a trial in the old-style place of the other one
 //!
 //! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` before the change:
 //! the effect list of the one microphone, whether that microphone offers apps a "raw" stream that
@@ -65,7 +65,6 @@ mod win {
     const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
     const EFFECT: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}";
     const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
-    const STREAM_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
     const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
     const RAW: &str = "{8943b373-388c-4395-b557-bc6dbaffafdb},2";
     const NO_EFFECTS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
@@ -97,18 +96,19 @@ mod win {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match args[..] {
             ["list"] => list(),
-            ["install", id, dll] => install(id, Path::new(dll), true),
-            // For the tests: the registry part alone, and what the trial adds to it.
+            ["install", id, dll] => install(id, Path::new(dll), true, false),
+            // For the tests: the registry part alone, and what the trial adds to the old place.
             ["engine"] => engine_dlls().map(|d| say(&format!("{d:#?}"))),
-            ["announce", id] => (0..MORE.len()).try_for_each(|way| announce(id, way)),
-            ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
+            ["announce", id] => add_old_stream(id),
+            ["install", id, dll, "--registry-only", "--old"] => install(id, Path::new(dll), false, true),
+            ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false, false),
             ["check"] => may_register(),
             ["remove"] => remove(true),
             ["remove", "--registry-only"] => remove(false),
             ["trial", id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
-                trial(id, Path::new(dll), MORE.len())
+                trial(id, Path::new(dll), false)
             }
             ["compare", working, id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
@@ -128,6 +128,8 @@ mod win {
         Single,
         /// The list of such effects, behind the ones the maker put there.
         List,
+        /// The place from before Windows 8.1, for drivers that know no other.
+        Old,
     }
 
     fn texts(key: &RegKey, name: &str) -> Vec<String> {
@@ -291,7 +293,7 @@ mod win {
         id.len() == 38 && id.starts_with('{') && id.ends_with('}') && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     }
 
-    fn install(id: &str, dll: &Path, live: bool) -> Res<()> {
+    fn install(id: &str, dll: &Path, live: bool, old: bool) -> Res<()> {
         if !is_id(id) {
             return Err(format!("{id} is not a microphone id"));
         }
@@ -303,7 +305,11 @@ mod win {
             // An earlier run stopped before it reached the microphone. Clear what it left.
             remove(live)?;
         }
-        let place = place(id)?;
+        let place = match place(id)? {
+            // The old place only works on a microphone without newer effects.
+            Place::Single if old => Place::Old,
+            place => place,
+        };
         may_register().map_err(|e| format!("Windows refuses the registration, so nothing was changed: {e}"))?;
         // A mic that is broken before we come must not be blamed on, or hidden by, the plugin.
         let before = if live { Some(record(id, 1, false).map_err(|e| format!("the microphone does not work now, so nothing was changed: {e}"))?) } else { None };
@@ -338,6 +344,7 @@ mod win {
         let fx = open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ)?;
         match place {
             Place::Single => change(&notes, id, "FxProperties", &format!("{EFFECT},7"), single(&clsid()))?,
+            Place::Old => change(&notes, id, "FxProperties", &format!("{EFFECT},2"), single(&clsid()))?,
             Place::List => {
                 let mut all = texts(&fx, &format!("{EFFECT},15"));
                 all.retain(|c| !c.eq_ignore_ascii_case(&clsid()));
@@ -346,7 +353,8 @@ mod win {
             }
         }
         let mut modes = texts(&fx, MODES);
-        if !modes.iter().any(|m| m.eq_ignore_ascii_case(DEFAULT_MODE)) {
+        // Any of the newer values would make Windows pass over the old place.
+        if *place != Place::Old && !modes.iter().any(|m| m.eq_ignore_ascii_case(DEFAULT_MODE)) {
             modes.push(DEFAULT_MODE.into());
             change(&notes, id, "FxProperties", MODES, multi(&modes))?;
         }
@@ -563,52 +571,29 @@ mod win {
         out
     }
 
-    /// Ways to announce the plugin that Windows may want on top, tried in this order. A driver
-    /// normally writes the first one: which kind of connector the effects belong to, here any.
-    const MORE: [&str; 3] = ["the connector value", "the effect list", "the place for single streams"];
-
-    fn announce(id: &str, way: usize) -> Res<()> {
-        let notes = open(NOTES, KEY_READ | KEY_WRITE)?;
-        match way {
-            0 => change(&notes, id, "FxProperties", &format!("{EFFECT},0"), single("{00000000-0000-0000-0000-000000000000}")),
-            1 => {
-                let mut all = texts(&open(&format!(r"{CAPTURE}\{id}\FxProperties"), KEY_READ)?, &format!("{EFFECT},15"));
-                if !all.iter().any(|c| c.eq_ignore_ascii_case(&clsid())) {
-                    all.push(clsid());
-                }
-                change(&notes, id, "FxProperties", &format!("{EFFECT},15"), multi(&all))
-            }
-            _ => {
-                change(&notes, id, "FxProperties", &format!("{EFFECT},5"), single(&clsid()))?;
-                change(&notes, id, "FxProperties", STREAM_MODES, multi(&[DEFAULT_MODE.into()]))
-            }
+    /// Measures; if Windows does not load the plugin in the old place for the whole device, tries
+    /// the old one for single streams as well.
+    fn try_old(id: &str) -> Res<()> {
+        let first = measure(id);
+        if first.is_ok() || LOADED.load(Relaxed) {
+            return first;
         }
+        say(&format!("so far: {first:?}; trying the old place for single streams as well"));
+        add_old_stream(id)?;
+        restart_audio()?;
+        measure(id)
     }
 
-    /// Measures; while Windows does not load the plugin, announces it in one more way each time.
-    fn try_all(id: &str, ways: usize) -> Res<()> {
-        let mut result = measure(id);
-        for (way, what) in MORE.iter().enumerate().take(ways) {
-            if result.is_ok() || LOADED.load(Relaxed) || Shared::open().is_ok() || in_use() == Ok(true) {
-                break;
-            }
-            if let Err(e) = &result {
-                say(&format!("so far: {e}"));
-            }
-            announce(id, way)?;
-            say(&format!("trying again with {what} as well"));
-            restart_audio()?;
-            result = measure(id);
-        }
-        result
+    fn add_old_stream(id: &str) -> Res<()> {
+        change(&open(NOTES, KEY_READ | KEY_WRITE)?, id, "FxProperties", &format!("{EFFECT},1"), single(&clsid()))
     }
 
-    fn trial(id: &str, dll: &Path, ways: usize) -> Res<()> {
+    fn trial(id: &str, dll: &Path, old: bool) -> Res<()> {
         let before = picture(id);
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
-        let (measured, removed) = match install(id, dll, true) {
-            Ok(()) => (std::panic::catch_unwind(|| try_all(id, ways)).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
+        let (measured, removed) = match install(id, dll, true, old) {
+            Ok(()) => (std::panic::catch_unwind(|| if old { try_old(id) } else { measure(id) }).unwrap_or_else(|_| Err("the measurement crashed".into())), remove(true)),
             // It has undone itself. Compare all the same, so that the log shows how it left things.
             Err(e) => (Err(e), Ok(())),
         };
@@ -624,7 +609,7 @@ mod win {
 
     fn compare(working: &str, id: &str, dll: &Path) -> Res<()> {
         say("--- next to an effect that works");
-        let first = trial(working, dll, 0);
+        let first = trial(working, dll, false);
         if !LOADED.load(Relaxed) {
             say("Windows did not load the plugin there either, so the other microphone was left alone");
             return first;
@@ -632,7 +617,7 @@ mod win {
         say(&format!("Windows loaded the plugin there: {first:?}"));
         LOADED.store(false, Relaxed);
         say("--- on the other microphone");
-        trial(id, dll, MORE.len())
+        trial(id, dll, true)
     }
 
     /// The sound engine was seen with our DLL in it.

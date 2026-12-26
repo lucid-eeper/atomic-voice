@@ -209,6 +209,29 @@ mod win {
         }
     }
 
+    /// The bare answer code (0 yes, 1 no but take this), and the rate, channels and bits offered.
+    fn asked(apo: &IAudioProcessingObject, other: Option<&IAudioMediaType>, wanted: &IAudioMediaType) -> (i32, Option<(f32, u32, u32)>) {
+        unsafe {
+            let mut out = std::ptr::null_mut();
+            let raw = |m: Option<&IAudioMediaType>| m.map_or(std::ptr::null_mut(), |m| m.as_raw());
+            let code = (Interface::vtable(apo).IsInputFormatSupported)(apo.as_raw(), raw(other), raw(Some(wanted)), &mut out);
+            let offer = (!out.is_null()).then(|| {
+                let m = IAudioMediaType::from_raw(out);
+                let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+                m.GetUncompressedAudioFormat(&mut f).unwrap();
+                assert_eq!(f.guidFormatType, GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71));
+                if code.0 == 1 {
+                    let w = &*m.GetAudioFormat();
+                    assert_eq!(({ w.nSamplesPerSec } as f32, { w.nChannels } as u32, { w.wBitsPerSample }), (f.fFramesPerSecond, f.dwSamplesPerFrame, 32));
+                    assert_eq!(m.IsEqual(&m).unwrap(), 14);
+                    assert_eq!(m.IsEqual(wanted).unwrap(), 0);
+                }
+                (f.fFramesPerSecond, f.dwSamplesPerFrame, f.dwValidBitsPerSample)
+            });
+            (code.0, offer)
+        }
+    }
+
     fn ok(what: &str) {
         println!("ok   {what}");
     }
@@ -231,8 +254,11 @@ mod win {
             assert_eq!((*r).clsid, CLSID);
             CoTaskMemFree(Some(r as *const c_void));
             assert!(p.apo.IsInputFormatSupported(None, &media(RATE, 2, 32)).is_ok());
-            assert!(p.apo.IsInputFormatSupported(None, &media(RATE, 1, 16)).is_err());
-            assert!(p.apo.IsInputFormatSupported(&media(44_100, 1, 32), &media(RATE, 1, 32)).is_err());
+            // Whole numbers, or another rate than the other side: it offers what it can take.
+            assert_eq!(asked(&p.apo, None, &media(RATE, 2, 16)), (1, Some((RATE as f32, 2, 32))));
+            assert_eq!(asked(&p.apo, Some(&media(44_100, 1, 32)), &media(RATE, 4, 32)), (1, Some((44_100.0, 1, 32))));
+            assert_eq!(asked(&p.apo, None, &media(RATE, 4, 32)), (0, Some((RATE as f32, 4, 32))));
+            assert_eq!(asked(&p.apo, None, &media(1_000, 1, 16)), (APOERR_FORMAT_NOT_SUPPORTED.0, None));
             assert!(p.config.UnlockForProcess().is_err());
         }
         ok("formats and wrong calls are answered properly");

@@ -17,6 +17,8 @@ pub mod link;
 #[cfg(windows)]
 mod com;
 #[cfg(windows)]
+mod media;
+#[cfg(windows)]
 pub mod shared;
 #[cfg(all(windows, feature = "trace"))]
 pub mod trace;

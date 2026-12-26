@@ -49,15 +49,13 @@ for m in "$A" "$B"; do
   says "$m: registration gone" '! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1'
 done
 
-# What a trial may add on top.
-for m in "$A" "$B"; do
-  before=$(show "$m")
-  $S install "$m" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
-  $S announce "$m" >/dev/null
-  says "$m: a trial's extra values are there" 'test $? -eq 0 && show "$m" | grep -qi "$FX,0.*{00000000-" && show "$m" | grep -qi "$FX,15.*$ME"'
-  $S remove --registry-only >/dev/null
-  says "$m: a trial's extra values are gone" 'test "$(show "$m")" = "$before"'
-done
+# The old-style places, as a trial may use them: only those two values, and gone afterwards.
+before=$(show "$A")
+$S install "$A" "$D/atomic_voice_apo.dll" --registry-only --old >/dev/null
+$S announce "$A" >/dev/null
+says "old places: written, and nothing newer" 'show "$A" | grep -qi "$FX,1 .*$ME" && show "$A" | grep -qi "$FX,2 .*$ME" && ! show "$A" | grep -qi "$FX,7\|$MODES"'
+$S remove --registry-only >/dev/null
+says "old places: removed without a trace" 'test "$(show "$A")" = "$before"'
 
 for m in "$C" "$E" "$F" '{../../x}'; do
   before=$(show "$m")

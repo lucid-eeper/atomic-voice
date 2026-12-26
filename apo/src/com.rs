@@ -8,6 +8,7 @@
 //! allocate, lock or wait. No panic may leave this file: it would end Windows' audio engine.
 
 use crate::link::PluginEnd;
+use crate::media::{self, FLOAT};
 use crate::shared::Shared;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -31,8 +32,6 @@ macro_rules! note {
         crate::trace::say(&format!($($text)*));
     };
 }
-
-const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00AA00389B71);
 
 /// The shared memory, kept for as long as the engine keeps this DLL: a mute must outlast streams.
 static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
@@ -194,6 +193,7 @@ unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *
     } else if iid == IAudioSystemEffects::IID {
         EFFECTS
     } else {
+        note!("asked for an interface it does not have: {iid:?}");
         return E_NOINTERFACE;
     };
     let found = this.cast::<u8>().sub(INNER).add(at).cast::<c_void>();
@@ -221,6 +221,7 @@ static INNER_TABLE: IUnknown_Vtbl = IUnknown_Vtbl { QueryInterface: query, AddRe
 // --- IAudioProcessingObject ---------------------------------------------------------------
 
 unsafe extern "system" fn reset(_this: *mut c_void) -> HRESULT {
+    note!("Reset");
     S_OK
 }
 
@@ -229,6 +230,7 @@ unsafe extern "system" fn get_latency(this: *mut c_void, time: *mut i64) -> HRES
         return E_POINTER;
     }
     let s = state::<APO>(this);
+    note!("GetLatency");
     *time = match &s.linked {
         Some(l) if s.rate > 0 => l.shared.block().wait.load(Ordering::Relaxed) as i64 * 10_000_000 / s.rate as i64,
         _ => 0,
@@ -252,6 +254,7 @@ unsafe extern "system" fn get_registration(_this: *mut c_void, out: *mut *mut AP
     if (*out).is_null() {
         return E_OUTOFMEMORY;
     }
+    note!("GetRegistrationProperties");
     // The installer writes the same values to the registry.
     (*out).write(APO_REG_PROPERTIES {
         clsid: CLSID,
@@ -271,13 +274,15 @@ unsafe extern "system" fn get_registration(_this: *mut c_void, out: *mut *mut AP
     S_OK
 }
 
-unsafe extern "system" fn initialize(this: *mut c_void, _size: u32, _data: *const u8) -> HRESULT {
+unsafe extern "system" fn initialize(this: *mut c_void, size: u32, _data: *const u8) -> HRESULT {
     let s = state::<APO>(this);
     if s.initialized {
         return APOERR_ALREADY_INITIALIZED;
     }
     s.initialized = true;
-    note!("Initialize");
+    // Which kind of effect the engine sees in us shows in the size of what it hands over.
+    note!("Initialize with {size} bytes");
+    let _ = size;
     S_OK
 }
 
@@ -285,13 +290,16 @@ fn format(media: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
     let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
     // SAFETY: `f` is valid for writing.
     unsafe { media.GetUncompressedAudioFormat(&mut f) }.ok()?;
-    // Windows runs effects in 32-bit float. Anything else is not ours to touch.
-    (f.guidFormatType == FLOAT
+    fits(&f).then_some(f)
+}
+
+/// Windows runs effects in 32-bit float. Anything else is not ours to touch.
+fn fits(f: &UNCOMPRESSEDAUDIOFORMAT) -> bool {
+    f.guidFormatType == FLOAT
         && f.dwBytesPerSampleContainer == 4
         && f.dwValidBitsPerSample == 32
         && (1..=32).contains(&f.dwSamplesPerFrame)
-        && (8_000.0..=384_000.0).contains(&f.fFramesPerSecond))
-    .then_some(f)
+        && (8_000.0..=384_000.0).contains(&f.fFramesPerSecond)
 }
 
 #[cfg(feature = "trace")]
@@ -315,23 +323,50 @@ fn same_shape(a: &UNCOMPRESSEDAUDIOFORMAT, b: &UNCOMPRESSEDAUDIOFORMAT) -> bool 
     a.dwSamplesPerFrame == b.dwSamplesPerFrame && a.fFramesPerSecond == b.fFramesPerSecond
 }
 
-/// The same question for both directions: this effect changes neither rate nor channels.
-unsafe extern "system" fn is_supported(_this: *mut c_void, opposite: *mut c_void, wanted: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+/// The same question for both directions: this effect changes neither rate nor channels. The
+/// answer to a format it cannot take is the nearest one it can, with S_FALSE: the engine then
+/// converts. A plain error would make it leave the plugin out.
+unsafe extern "system" fn is_supported<const INPUT: bool>(_this: *mut c_void, opposite: *mut c_void, wanted: *mut c_void, out: *mut *mut c_void) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
     *out = null_mut();
     let Some(wanted) = IAudioMediaType::from_raw_borrowed(&wanted) else { return E_POINTER };
-    note!("format asked for: {}", shape(wanted));
-    let Some(f) = format(wanted) else { return APOERR_FORMAT_NOT_SUPPORTED };
-    if let Some(other) = IAudioMediaType::from_raw_borrowed(&opposite) {
-        note!("format on the other side: {}", shape(other));
-        if !format(other).is_some_and(|o| same_shape(&o, &f)) {
-            return APOERR_FORMAT_NOT_SUPPORTED;
-        }
+    let opposite = IAudioMediaType::from_raw_borrowed(&opposite);
+    let (answer, media) = match catch_unwind(AssertUnwindSafe(|| nearest(opposite, wanted))) {
+        Ok(Some((true, media))) => (S_OK, Some(media)),
+        Ok(Some((false, media))) => (S_FALSE, Some(media)),
+        Ok(None) => (APOERR_FORMAT_NOT_SUPPORTED, None),
+        Err(_) => (E_FAIL, None),
+    };
+    note!(
+        "{} format: asked for {}, other side {}, answer {answer:?} {}",
+        if INPUT { "input" } else { "output" },
+        shape(wanted),
+        opposite.map_or("not set".into(), shape),
+        media.as_ref().map_or("nothing".into(), shape)
+    );
+    if let Some(media) = media {
+        *out = media.into_raw();
     }
-    *out = wanted.clone().into_raw();
-    S_OK
+    answer
+}
+
+/// The format to use, and whether it is the one that was asked for.
+fn nearest(opposite: Option<&IAudioMediaType>, wanted: &IAudioMediaType) -> Option<(bool, IAudioMediaType)> {
+    let read = |m: &IAudioMediaType| {
+        let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+        // SAFETY: `f` is valid for writing.
+        unsafe { m.GetUncompressedAudioFormat(&mut f) }.ok().map(|()| f)
+    };
+    let asked = read(wanted)?;
+    // The other side is already settled, so rate and channels follow it.
+    let lead = opposite.and_then(read).unwrap_or(asked);
+    if fits(&asked) && same_shape(&asked, &lead) {
+        return Some((true, wanted.clone()));
+    }
+    let offer = media::float(lead.fFramesPerSecond, lead.dwSamplesPerFrame, lead.dwChannelMask);
+    format(&offer).map(|_| (false, offer))
 }
 
 unsafe extern "system" fn get_channels(this: *mut c_void, out: *mut u32) -> HRESULT {
@@ -339,6 +374,7 @@ unsafe extern "system" fn get_channels(this: *mut c_void, out: *mut u32) -> HRES
         return E_POINTER;
     }
     let s = state::<APO>(this);
+    note!("GetInputChannelCount: {} {}", s.locked, s.channels);
     if !s.locked {
         return APOERR_NOT_INITIALIZED;
     }
@@ -352,8 +388,8 @@ static APO_TABLE: IAudioProcessingObject_Vtbl = IAudioProcessingObject_Vtbl {
     GetLatency: get_latency,
     GetRegistrationProperties: get_registration,
     Initialize: initialize,
-    IsInputFormatSupported: is_supported,
-    IsOutputFormatSupported: is_supported,
+    IsInputFormatSupported: is_supported::<true>,
+    IsOutputFormatSupported: is_supported::<false>,
     GetInputChannelCount: get_channels,
 };
 
@@ -420,6 +456,7 @@ unsafe extern "system" fn lock(
 
 unsafe extern "system" fn unlock(this: *mut c_void) -> HRESULT {
     let s = state::<CONFIG>(this);
+    note!("UnlockForProcess");
     if !s.locked {
         return APOERR_ALREADY_UNLOCKED;
     }
