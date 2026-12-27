@@ -744,7 +744,7 @@ impl VoiceApp {
         // What was taken out keeps its name until its column has closed.
         for l in self.ch.lanes.all.iter().filter(|l| l.at.is_none()) {
             let r = Rect::from_min_max(Pos2::new(edge(l.left.at), area.top()), Pos2::new(edge(l.right()), area.bottom()));
-            let room = cw - pad - 2.0;
+            let room = cw - pad - 10.0;
             let name = stage_words(l.kind).0;
             let fs = fit_font_size(measure_mono_text_w(ui, name, name_fs), room, name_fs, 9.0);
             p.with_clip_rect(r.intersect(view)).text(Pos2::new(r.left() + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), alpha(pal.faint(), l.alpha.at));
@@ -767,13 +767,17 @@ impl VoiceApp {
             let mut p = p.with_clip_rect(p.clip_rect().intersect(lane));
             p.set_opacity(solid);
             let on = self.stage_on(kind) && !(self.s.bypass && kind.as_stage().is_some());
-            let room = cw - pad - 2.0;
+            let room = cw - pad - 10.0;
             let name = stage_words(kind).0;
             let fs = fit_font_size(measure_mono_text_w(ui, name, name_fs), room, name_fs, 9.0);
             let (c1, c2) = if on { (pal.ink, pal.dim()) } else { (pal.faint(), pal.faint()) };
-            p.text(Pos2::new(x + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), c1);
+            let said = p.text(Pos2::new(x + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), c1);
             let reading = if self.s.bypass && kind.as_stage().is_some() { "Skipped".to_string() } else { self.stage_reading(kind) };
-            p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, set_fs, room), mono(set_fs), c2);
+            let fs = fit_font_size(measure_mono_text_w(ui, &reading, set_fs), room, set_fs, 9.5);
+            let set = p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, fs, room + 2.0), mono(fs), c2);
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("column", i)), (lane, said.union(set))));
+            let _ = (said, set);
             if Self::has_switch(kind) && switch_with(ui, &p, pal, ("col", id), Pos2::new(x + pad, area.bottom() - foot - 10.0), 1.0, self.stage_on(kind)) {
                 flip = Some(kind);
             }

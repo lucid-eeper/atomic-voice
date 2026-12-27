@@ -296,10 +296,12 @@ impl VoiceApp {
             UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_) => ("Installing an update", pal.dim()),
             UpdateState::Error(_) => ("Update failed", pal.accent),
             _ if crate::test_build::ON => ("Test build", pal.dim()),
-            _ => ("Not checked for updates yet", pal.dim()),
+            _ => ("Not checked yet", pal.dim()),
         };
         let g = p.layout_no_wrap(status.to_string(), mono(12.5), col);
         let sr = Rect::from_min_size(Pos2::new(x, r.bottom() - 42.0), g.size());
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "settings_status")), sr));
         let resp = ui.interact(sr.expand(4.0), ui.scope_id().with("settings_status"), egui::Sense::click()).on_hover_text("Version and updates are in GENERAL");
         p.galley(sr.min, g, col);
         if resp.hovered() {

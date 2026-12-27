@@ -560,6 +560,10 @@ mod tests {
         assert!(is_newer("v1.0.0", "0.9.9"));
         assert!(!is_newer("0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.9", "0.2.0"));
+        // A build that was never published isn't offered the last public one back.
+        assert!(!is_newer("0.3.0", "0.3.1"));
+        assert!(is_newer("0.4.0", "0.3.1"));
+        assert!(!is_newer("0.3.0", CURRENT_VERSION) && is_newer("999.0.0", CURRENT_VERSION));
     }
 
     fn signed_json(pkcs8: &[u8], version: &str, sha: &str, size: u64, notes: &str, url: &str) -> String {

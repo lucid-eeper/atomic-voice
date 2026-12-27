@@ -724,3 +724,20 @@ fn every_tool_opens_from_its_own_page() {
         let _ = tool(&r, "app_add");
     }
 }
+
+#[test]
+fn no_text_touches_a_line_in_the_smallest_window() {
+    let mut r = rig(AppPage::Workspaces);
+    r.size = egui::vec2(880.0, 540.0);
+    r.rest();
+    let said = tool(&r, "settings_status");
+    assert!(said.right() <= 210.0 - 12.0, "the line beside the list of sections: {said:?}");
+
+    r.app.page = AppPage::Chain;
+    r.rest();
+    let columns: Vec<(Rect, Rect)> = (0..).map_while(|i: usize| r.ctx.data(|d| d.get_temp(egui::Id::unique(("column", i))))).collect();
+    assert!(columns.len() > 4);
+    for (lane, words) in columns {
+        assert!(words.right() <= lane.right() - 8.0, "{words:?} in {lane:?}");
+    }
+}
