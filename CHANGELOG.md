@@ -1,5 +1,23 @@
 # Atomic Voice — Changelog
 
+## Next version (draft) — Headphone Sound & Your Mic Without a Cable
+- New HEADPHONES page: change how everything your PC plays sounds on your headphones, such as games, music, films and calls. It has an equaliser with five bands you drag in a picture, extra bass, and levelling that lifts quiet sounds and holds loud ones back. The effects stay on while Atomic Voice is closed. HEAR WITHOUT EFFECTS plays the plain sound, to compare.
+- HEADPHONES: correction for your model. Pick your headphones from a list of more than 6,000 measured ones, and choose how strong it is. The measurements come from OPRA, an open directory kept by its community (CC BY-SA 4.0).
+- HEADPHONES: pick which headphones or speakers the page works on. Your monitor in CHAIN stays as it is.
+- Use your mic without a virtual cable: Atomic Voice can put a small plugin on your mic, so Discord, OBS and games keep using that mic and hear your finished voice. Set it up from the list of what your apps hear, or from the setup guide.
+- The mic plugin and the headphone effects are new and do not work with every device. If one doesn't work with yours, everything is put back. Setting up, moving, repairing or removing one needs a Windows permission, and all sound on the PC stops for a few seconds. Uninstalling Atomic Voice also takes both off, after one more permission.
+- CHAIN, Boxes: hold the right mouse button and drag to move around, from anywhere, also from on top of a box. A right-click without moving opens the menu as before.
+- Small animations: tabs, buttons, menus and effects glide to their places. Settings > Appearance > Animations switches them off or changes their speed.
+- The + beside the page tabs lists only the pages that are not open yet, and the volume bar always shows its value.
+- Unplugging or changing a sound device while the app is in the tray no longer leaves you silent until you open the window. A device that another app holds is tried again until it is free.
+- Sound that could not start, for example because Windows restarted its sound, is tried again by itself.
+- An audio interface that changes its sample rate while in use is opened again at the right one.
+- A volume boost after the limiter turns the voice down a little instead of cutting off its peaks.
+- Books read better: line breaks in web pages, special characters, tables and footnotes, RTF files from Word, and text files with wrapped lines. Your takes stay on their sentences.
+- A take never replaces a file that is already there, and a drive that wakes up slowly no longer hides a take.
+- An export or ACX master that fails or is stopped leaves no half-finished file, and an earlier file stays until the new one is complete.
+- Damaged files do less harm: settings cut off by a power cut come back from a copy, wrong values are repaired, and damaged sound files, saved edits and take lists are left out instead of causing trouble.
+
 ## v0.3.0 — A New Look for Your Voice
 - Leaving the app open for days takes far less memory. With an NVIDIA graphics card it could reach gigabytes after a day or more. The settings file is also no longer written again every 30 seconds when nothing changed.
 - Fewer short dropouts in the virtual mic: the small safety cushion the app adds after one now stays as long as it is needed, not just a few minutes.
