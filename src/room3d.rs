@@ -155,6 +155,23 @@ pub fn trial(device: &str, keep: PathBuf, seconds: u64) {
     }
 }
 
+/// What the 3D page goes by for a device: changes nothing and opens no stream.
+#[cfg(feature = "look-test")]
+pub fn look(device: &str) {
+    let eyes = crate::phones::Eyes::open();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let seen = eyes.seen();
+    let name = seen.devices.iter().find(|d| d.id == device).map_or("not there", |d| d.name.as_str());
+    let way = if seen.on.as_deref() == Some(device) && seen.room {
+        "3D without the cable, in place"
+    } else if seen.lists.iter().any(|l| l == device) {
+        "3D without the cable, once the effect is put on it"
+    } else {
+        "3D only through the cable"
+    };
+    println!("{name}: {way}");
+}
+
 /// Once at start, when 3D is off: a crash may have left the cable in 7.1.
 pub fn tidy(keep: PathBuf) {
     if cfg!(test) || !keep.exists() {
@@ -195,27 +212,36 @@ pub struct Flow {
     running: bool,
     /// Frames out since the store ran dry.
     dry: usize,
-    clean: usize,
+    /// The least that was left after a turn, in this window, and how long the window has run.
+    low: f64,
+    seen: usize,
+    /// Frames until the store has had time to follow a change of the aim.
+    hold: usize,
     /// Level of the output, so that starting and stopping never clicks.
     fade: f32,
     last: [f32; 2],
     pub gaps: u32,
 }
 
+/// What is left at the lowest point for sound that comes late: 6 ms. With 2 ms a real cable and real
+/// headphones ran dry four times in five minutes.
+const SPARE: f64 = 288.0;
 /// 2 ms, added when the sound came late, up to 30 ms.
 const MORE: f64 = 96.0;
 const MOST: f64 = 1440.0;
 /// This much later than a gap, new sound is a new start and not late.
 const PAUSE: usize = 9600;
-/// Without a gap for this long, some of what was added is given back (1 minute).
-const CLEAN: usize = 48_000 * 60;
+/// After this long, what was added and never needed is given back (5 minutes).
+const CLEAN: usize = 48_000 * 60 * 5;
+/// Less than this left (1 ms) is too close: more is added before there is a gap.
+const CLOSE: f64 = 48.0;
 
 impl Flow {
     /// `piece`: how many frames come at once.
     pub fn new(rate_in: f32, rate_out: f32, piece: usize) -> Flow {
-        // The store swings by a whole piece; at its lowest there are 2 ms left for lateness.
-        let least = piece as f64 / 2.0 + 96.0;
-        Flow { store: VecDeque::with_capacity(48_000), base: rate_in as f64 / rate_out as f64, phase: 0.0, aim: least, least, mean: least, ask: 0.0, running: false, dry: PAUSE, clean: 0, fade: 0.0, last: [0.0; 2], gaps: 0 }
+        // The store swings by a whole piece.
+        let least = piece as f64 / 2.0 + SPARE;
+        Flow { store: VecDeque::with_capacity(48_000), base: rate_in as f64 / rate_out as f64, phase: 0.0, aim: least, least, mean: least, ask: 0.0, running: false, dry: PAUSE, low: f64::MAX, seen: 0, hold: 0, fade: 0.0, last: [0.0; 2], gaps: 0 }
     }
 
     pub fn push(&mut self, frames: &[f32]) {
@@ -233,12 +259,15 @@ impl Flow {
         self.ask += (frames as f64 - self.ask) * if self.ask == 0.0 { 1.0 } else { 0.02 };
         let aim = self.aim + self.ask;
         if !self.running {
-            if self.store.len() as f64 >= aim + TAPS as f64 {
+            // It fills up when a piece comes, so this is its highest point, half a piece above the average.
+            if self.store.len() as f64 >= aim + self.least - SPARE + TAPS as f64 {
                 if self.dry < PAUSE {
                     self.gaps += 1;
                     self.aim = (self.aim + MORE).min(self.least + MOST);
                 }
-                (self.running, self.mean, self.phase, self.clean) = (true, self.store.len() as f64 - TAPS as f64, 0.0, 0);
+                (self.running, self.phase) = (true, 0.0);
+                self.mean = self.store.len() as f64 - TAPS as f64 - (self.least - SPARE);
+                (self.low, self.seen, self.hold) = (f64::MAX, 0, 48_000);
             }
         } else {
             // Far too much, after a hiccup of the other side: leave some out, faded.
@@ -248,9 +277,18 @@ impl Flow {
                 (self.mean, self.fade) = (aim, 0.0);
             }
             self.mean += (self.store.len() as f64 - TAPS as f64 - self.mean) * (frames as f64 / 24_000.0).min(1.0);
-            self.clean += frames;
-            if self.clean > CLEAN {
-                (self.clean, self.aim) = (0, (self.aim - MORE / 2.0).max(self.least));
+            let left = self.store.len() as f64 - TAPS as f64 - frames as f64 * self.base;
+            self.low = self.low.min(left);
+            self.seen += frames;
+            self.hold = self.hold.saturating_sub(frames);
+            if left < CLOSE && self.hold == 0 {
+                self.aim = (self.aim + MORE / 2.0).min(self.least + MOST);
+                (self.low, self.seen, self.hold) = (f64::MAX, 0, 96_000);
+            } else if self.seen > CLEAN {
+                // Only what was left over all this time: giving back more would bring the gap back.
+                let over = (self.low - CLOSE - MORE).clamp(0.0, MORE / 2.0);
+                self.aim = (self.aim - over).max(self.least);
+                (self.low, self.seen) = (f64::MAX, 0);
             }
         }
         // A tenth of a percent at most: no ear hears that as a change of pitch.
@@ -776,7 +814,7 @@ mod tests {
         for skew in [0.9997, 1.0, 1.0003] {
             let (y, flow) = through(480, skew, 60, |_| 0.0);
             assert_eq!(flow.gaps, 0, "{skew}");
-            assert!(flow.len() < 480 + 128 + 96 + 100, "{skew}: {} frames waiting", flow.len());
+            assert!(flow.len() < 480 + 128 + 288 + 100, "{skew}: {} frames waiting", flow.len());
             // The tone's own slope is 0.029 a sample.
             assert!(jump(&y) < 0.031, "{skew}: {}", jump(&y));
             assert!(y.chunks_exact(2).skip(48_000).all(|f| f[0] == -f[1]), "both ears move together");
@@ -785,11 +823,30 @@ mod tests {
 
     #[test]
     fn late_sound_costs_one_soft_gap_and_then_more_store() {
-        // Every second one piece is 5 ms late.
-        let (y, flow) = through(480, 1.0, 40, |k| if k % 100 == 99 { 240.0 } else { 0.0 });
+        // Every second one piece is 10 ms late.
+        let (y, flow) = through(480, 1.0, 40, |k| if k % 100 == 99 { 480.0 } else { 0.0 });
         assert!((1..=4).contains(&flow.gaps), "{}", flow.gaps);
         assert!(jump(&y) < 0.06, "{}", jump(&y));
         assert!(jump(&y[y.len() / 2..]) < 0.031, "nothing after it has learned");
+    }
+
+    /// As measured on a real cable and real headphones: 480 frames in, 480 out, often a few ms late.
+    #[test]
+    fn everyday_lateness_never_makes_a_gap() {
+        for skew in [0.9999, 1.0, 1.0001] {
+            let mut n = 7u32;
+            let when: Vec<f64> = (0..200_000).map(|_| { n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (n >> 16) as f64 / 65_536.0 * 240.0 }).collect();
+            let (y, flow) = through(480, skew, 900, |k| when[k % when.len()]);
+            assert_eq!(flow.gaps, 0, "{skew}");
+            assert!(jump(&y) < 0.031, "{skew}: {}", jump(&y));
+        }
+    }
+
+    #[test]
+    fn what_a_gap_taught_is_not_forgotten() {
+        // 9 ms late, only every 70 seconds, for half an hour.
+        let (_, flow) = through(480, 1.0, 1800, |k| if k % 7000 == 6999 { 432.0 } else { 0.0 });
+        assert!(flow.gaps <= 2, "{}", flow.gaps);
     }
 
     #[test]
