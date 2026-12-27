@@ -16,7 +16,7 @@ struct Pic([usize; 2], Vec<Color32>);
 
 impl Pic {
     fn new(img: &egui::ColorImage) -> Pic {
-        Pic(img.size(), img.pixels().to_vec())
+        Pic(img.resolution(), img.pixels().to_vec())
     }
 }
 
@@ -80,7 +80,7 @@ impl Film {
             let clip = p.clip_rect;
             let lim = |v: f32, most: usize| ((v * ppp).round().max(0.0) as usize).min(most);
             let (cx0, cx1, cy0, cy1) = (lim(clip.left(), w), lim(clip.right(), w), lim(clip.top(), h), lim(clip.bottom(), h));
-            for t in m.indices.chunks_exact(3) {
+            for t in m.indices.as_chunks::<3>().0 {
                 let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
                 let q = v.map(|v| v.pos * ppp);
                 let area = (q[1] - q[0]).x * (q[2] - q[0]).y - (q[1] - q[0]).y * (q[2] - q[0]).x;
@@ -117,7 +117,7 @@ impl Film {
                 }
             }
         }
-        px.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 1.0].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)).collect()
+        px.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 1.0].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)).collect()
     }
 }
 

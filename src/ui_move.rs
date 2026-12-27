@@ -602,7 +602,7 @@ mod tests {
             (m.frame, m.moving) = (f, false);
             least = least.min(m.press(b, r, false, false));
         }
-        assert!(least < PRESSED + 0.005 && least >= PRESSED - 0.001, "{least}");
+        assert!((PRESSED - 0.001..PRESSED + 0.005).contains(&least), "{least}");
         assert!(!m.moving && m.presses.iter().flatten().all(|p| p.size.at == 1.0));
         m.tick.on = false;
         assert_eq!(m.press(a, r, true, false), 1.0);

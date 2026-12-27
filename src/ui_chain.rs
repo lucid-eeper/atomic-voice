@@ -733,9 +733,8 @@ impl VoiceApp {
         }
 
         // Lines between the columns
-        for i in 1..n {
+        for (i, &(x, ..)) in spots.iter().enumerate().skip(1) {
             if hand != Some(i) && (hand.is_some() || (sel != Some(i) && sel != Some(i - 1))) {
-                let x = spots[i].0;
                 p.rect_filled(Rect::from_min_max(Pos2::new(x - 2.0, area.top() + 20.0), Pos2::new(x, area.bottom() - 20.0)), 0.0, alpha(pal.border, 0.7));
             }
         }
@@ -775,10 +774,8 @@ impl VoiceApp {
             p.text(Pos2::new(x + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), c1);
             let reading = if self.s.bypass && kind.as_stage().is_some() { "Skipped".to_string() } else { self.stage_reading(kind) };
             p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, set_fs, room), mono(set_fs), c2);
-            if Self::has_switch(kind) {
-                if switch_with(ui, &p, pal, ("col", id), Pos2::new(x + pad, area.bottom() - foot - 10.0), 1.0, self.stage_on(kind)) {
-                    flip = Some(kind);
-                }
+            if Self::has_switch(kind) && switch_with(ui, &p, pal, ("col", id), Pos2::new(x + pad, area.bottom() - foot - 10.0), 1.0, self.stage_on(kind)) {
+                flip = Some(kind);
             }
             let text = &self.ch.levels[i];
             let room = cw - pad - 50.0;
