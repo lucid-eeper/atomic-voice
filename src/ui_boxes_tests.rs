@@ -19,6 +19,9 @@ pub(super) struct Rig {
     pub(super) frame: eframe::Frame,
     pub(super) time: f64,
     pub(super) size: egui::Vec2,
+    /// Pixels for each point of the screen, and the pictures the app made, for `shots`.
+    pub(super) dense: f32,
+    pub(super) film: Option<super::shots::Film>,
 }
 
 impl Rig {
@@ -36,7 +39,7 @@ impl Rig {
             #[cfg(windows)]
             crate::tray::SystemTray::idle(),
         );
-        let mut r = Rig { app, ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), time: 0.0, size: egui::vec2(1440.0, 900.0) };
+        let mut r = Rig { app, ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), time: 0.0, size: egui::vec2(1440.0, 900.0), dense: 1.0, film: None };
         r.rest();
         r
     }
@@ -64,9 +67,13 @@ impl Rig {
     pub(super) fn draw(&mut self, mods: Modifiers, mut events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(mods));
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.dense);
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+        if let Some(film) = &mut self.film {
+            film.take_in(&out.textures_delta);
+        }
         out.textures_delta.clear();
         out
     }
@@ -85,6 +92,7 @@ impl Rig {
     /// Until nothing moves any more, which must not take long.
     pub(super) fn settle(&mut self) {
         let mut n = 0;
+        self.step(NONE, vec![]);
         while super::moves::moving(&self.ctx) {
             self.step(NONE, vec![]);
             n += 1;

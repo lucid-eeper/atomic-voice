@@ -85,6 +85,9 @@ mod pages_tests;
 #[path = "ui_move_tests.rs"]
 mod move_tests;
 #[cfg(test)]
+#[path = "ui_shots.rs"]
+mod shots;
+#[cfg(test)]
 #[path = "ui_monkey.rs"]
 mod monkey;
 const SETTINGS_KEY: &str = "voice-settings";
@@ -1991,12 +1994,13 @@ fn scrub_bar(
         let col = if enabled { pal.ink } else { pal.faint() };
         let val = fmt(*value);
         if label.is_empty() {
-            // A bar without words has its value in the middle, on a plate where the handle
-            // would run through it.
+            // A bar without words has its value in the middle. Behind it the bar goes on
+            // without its dots and handle, so the digits stay clear.
             let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x.min(inner.width());
-            let plate = Rect::from_center_size(inner.center(), egui::vec2(vw + 8.0, 18.0));
-            if enabled && edge > plate.left() - 1.0 && edge < plate.right() + 2.0 {
-                p.rect_filled(snap_rect(plate), 0.0, pal.recessed);
+            let plate = snap_rect(Rect::from_center_size(inner.center(), egui::vec2(vw + 8.0, 18.0)));
+            if enabled && edge > plate.left() - 1.0 {
+                p.rect_filled(plate, 0.0, pal.recessed);
+                p.rect_filled(plate.intersect(Rect::everything_left_of(edge)), 0.0, pal.bar_fill());
             }
             paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
             return;

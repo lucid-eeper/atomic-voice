@@ -429,7 +429,7 @@ fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
 }
 
 impl Demo {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Demo {
             stats: Arc::new(Stats::default()),
             tap: MeterTap::new(),

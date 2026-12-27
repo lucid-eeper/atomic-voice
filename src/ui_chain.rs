@@ -734,7 +734,7 @@ impl VoiceApp {
 
         // Lines between the columns
         for i in 1..n {
-            if hand.is_some() || (sel != Some(i) && sel != Some(i - 1)) {
+            if hand != Some(i) && (hand.is_some() || (sel != Some(i) && sel != Some(i - 1))) {
                 let x = spots[i].0;
                 p.rect_filled(Rect::from_min_max(Pos2::new(x - 2.0, area.top() + 20.0), Pos2::new(x, area.bottom() - 20.0)), 0.0, alpha(pal.border, 0.7));
             }

@@ -211,7 +211,8 @@ fn daylight(p: &egui::Painter, c: Pos2, k: f32, m: f32, st: Stroke) {
         p.add(egui::Shape::line(pts.collect(), st));
     };
     let disc = mix(4.0, 8.4, m);
-    let rays = 1.0 - m * 2.0;
+    // Gone before the bite comes.
+    let rays = 1.0 - m * 3.2;
     if rays > 0.0 {
         for i in 0..8 {
             let d = egui::Vec2::angled((i as f32 + m) * std::f32::consts::FRAC_PI_4);
