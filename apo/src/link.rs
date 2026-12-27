@@ -14,10 +14,11 @@ pub const MAX_PERIOD: usize = 2048;
 const MAX_WAIT_MS: u32 = 40;
 /// Blend between the app's voice, the plain mic and silence.
 const FADE_MS: f32 = 5.0;
-/// Waiting time is taken back after this long without a late answer. One hiccup should not cost
-/// delay for long; a PC that is late again each time gets twice as long, up to the second value.
-const CALM_SECS: u64 = 5;
-const MOST_CALM_SECS: u64 = 60;
+/// Waiting time is taken back after this long in which the shorter wait would have done as well.
+/// Trying it out instead would be heard: on a real PC that made two gaps a minute. After each
+/// step that proved too early the time doubles, up to the second value.
+const CALM_SECS: u64 = 30;
+const MOST_CALM_SECS: u64 = 600;
 /// The app is gone when its beat stands still this long.
 const GONE_MS: u64 = 500;
 
@@ -124,7 +125,11 @@ impl PluginEnd {
     pub fn restart(&mut self, block: &Block) {
         // Odd means running. A stream that ended without saying so is simply replaced.
         self.stream = block.stream.load(Relaxed).wrapping_add(1) | 1;
-        self.wait = self.least_wait(block);
+        // What the last stream needed, this one will need too; without that each would begin with
+        // a gap. It is taken back like any other waiting.
+        let same = block.rate.load(Relaxed) == self.rate && block.period.load(Relaxed) as usize == self.period;
+        let before = if same { (block.wait.load(Relaxed) as usize).min(self.most_wait()) / self.period * self.period } else { 0 };
+        self.wait = self.least_wait(block).max(before);
         block.rate.store(self.rate, Relaxed);
         block.period.store(self.period as u32, Relaxed);
         block.wait.store(self.wait as u32, Relaxed);
@@ -162,6 +167,10 @@ impl PluginEnd {
         let piece = (self.rate.div_ceil(pieces) as usize).min(MAX_PERIOD);
         let gather = piece - gcd(piece, self.period);
         (self.period + gather).div_ceil(self.period) * self.period
+    }
+
+    fn most_wait(&self) -> usize {
+        (self.rate * MAX_WAIT_MS / 1000) as usize
     }
 
     /// One call from Windows: mono in, mono out, in place.
@@ -297,10 +306,16 @@ impl PluginEnd {
         true
     }
 
+    /// Whether the answer would also have been there with one step less of waiting.
+    fn early(&self, block: &Block, n: usize) -> bool {
+        let shorter = (self.wait - self.period.min(self.wait)).max(self.least_wait(block));
+        block.voice.end.load(Acquire) + shorter as u64 >= self.at + n as u64
+    }
+
     /// Wait longer after late answers, and count the calm time after which it is taken back.
     fn pace(&mut self, block: &Block, got: bool, n: usize) {
         if got {
-            self.calm += n as u64;
+            self.calm = if self.early(block, n) { self.calm + n as u64 } else { 0 };
         } else {
             self.calm = 0;
             if self.joined {
@@ -315,8 +330,7 @@ impl PluginEnd {
                 self.slow = 0;
             }
             block.late.store(self.late, Relaxed);
-            let most = (self.rate * MAX_WAIT_MS / 1000) as usize;
-            if self.wait + self.period <= most.max(self.least_wait(block)) {
+            if self.wait + self.period <= self.most_wait().max(self.least_wait(block)) {
                 self.wait += self.period;
             }
         }

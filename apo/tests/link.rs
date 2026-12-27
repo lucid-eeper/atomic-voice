@@ -7,7 +7,8 @@ use std::f32::consts::TAU;
 const N: usize = 480;
 
 fn tone(at: usize, n: usize) -> Vec<f32> {
-    (at..at + n).map(|i| 0.5 * (TAU * 220.0 * i as f32 / 48_000.0).sin()).collect()
+    // Whole turns are left out: a long run would make the numbers too large to be exact.
+    (at..at + n).map(|i| 0.5 * (TAU * 220.0 * (i % 48_000) as f32 / 48_000.0).sin()).collect()
 }
 
 /// Runs the plugin for `blocks` calls on a tone. `app(k)` tells whether the app works in time
@@ -361,23 +362,63 @@ fn one_slow_first_answer_does_not_add_waiting() {
     assert_eq!(r.wait(), N);
 }
 
-#[test]
-fn one_hiccup_costs_delay_for_seconds_but_repeated_ones_for_longer() {
-    let mut r = Rig::new();
-    let hiccup_then_calm = |r: &mut Rig| {
-        r.run(100, Some(mode::ON));
-        r.run(1, None);
-        r.run(5, Some(mode::ON));
-        assert_eq!(r.wait(), 2 * N);
-        let mut calls = 0;
-        while r.wait() > N {
-            r.run(1, Some(mode::ON));
-            calls += 1;
-            assert!(calls < 7000);
+/// Calls until the extra waiting is taken back, `None` if it still stands after ten minutes.
+fn calls_until_calm(r: &mut Rig, slow_one: impl Fn(usize) -> bool) -> Option<usize> {
+    for k in 0..60_000 {
+        // A slow answer comes after the next call: too late for 10 ms of waiting, fine for 20.
+        if slow_one(k) {
+            r.call();
         }
-        calls / 100
-    };
-    let seconds: Vec<_> = (0..5).map(|_| hiccup_then_calm(&mut r)).collect();
-    assert_eq!(seconds, [4, 9, 19, 39, 59]);
+        r.run(1, Some(mode::ON));
+        if r.wait() == N {
+            return Some(k);
+        }
+    }
+    None
+}
+
+#[test]
+fn one_hiccup_costs_delay_for_half_a_minute_but_repeated_ones_for_longer() {
+    let mut r = Rig::new();
+    let seconds: Vec<_> = (0..3)
+        .map(|_| {
+            r.run(100, Some(mode::ON));
+            r.run(1, None);
+            r.run(5, Some(mode::ON));
+            assert_eq!(r.wait(), 2 * N);
+            (calls_until_calm(&mut r, |_| false).unwrap() + 50) / 100
+        })
+        .collect();
+    assert_eq!(seconds, [30, 60, 120]);
     assert!(r.jump() < 0.03, "jump of {}", r.jump());
+}
+
+#[test]
+fn a_pc_that_is_slow_now_and_then_is_heard_once_not_every_time() {
+    let mut r = Rig::new();
+    r.run(100, Some(mode::ON));
+    r.run(1, None);
+    r.run(5, Some(mode::ON));
+    let late = |r: &Rig| r.block.late.load(std::sync::atomic::Ordering::Relaxed);
+    let before = late(&r);
+    // Slow once every 25 seconds: the waiting stays, and nothing is late any more.
+    assert_eq!(calls_until_calm(&mut r, |k| k % 2500 == 2499), None);
+    assert_eq!(r.wait(), 2 * N);
+    assert_eq!(late(&r), before);
+}
+
+#[test]
+fn a_new_stream_starts_with_the_waiting_the_last_one_needed() {
+    let mut r = Rig::new();
+    r.run(100, Some(mode::ON));
+    r.run(1, None);
+    r.run(5, Some(mode::ON));
+    r.plugin = PluginEnd::new(&r.block, 48_000, N).unwrap();
+    assert_eq!(r.wait(), 2 * N);
+    // Another format starts afresh, and nonsense in the memory never makes it wait for long.
+    r.plugin = PluginEnd::new(&r.block, 44_100, 441).unwrap();
+    assert_eq!(r.wait(), 441);
+    r.block.wait.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+    r.plugin = PluginEnd::new(&r.block, 44_100, 441).unwrap();
+    assert_eq!(r.wait(), 4 * 441);
 }
