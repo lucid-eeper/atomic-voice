@@ -239,6 +239,51 @@ fn shots() {
                 }
             }
         }
+        if wants("pages") {
+            use super::phones_ui::Step;
+            use crate::phones::{Eyes, Out, Seen};
+            for (tag, size) in [("", egui::vec2(1440.0, 900.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                s.r.app.page = AppPage::Headphones;
+                let out = |id: &str, name: &str, default| Out { id: id.into(), name: name.into(), default, made_up: false };
+                let devices = vec![out("{a}", "Speakers (USB Audio)", false), out("{b}", "Headphones (USB Audio)", true)];
+                s.r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: Some("{b}".into()), ..Default::default() }));
+                s.r.app.s.phones.eq[3].2 = 5.0;
+                // The list of headphones comes from another thread.
+                for _ in 0..100 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    s.steps(1);
+                }
+                for (step, name) in [(Step::Eq, "equaliser"), (Step::Apps, "apps"), (Step::Correction, "correction"), (Step::Bass, "bass"), (Step::Levelling, "levelling"), (Step::Out, "out")] {
+                    if tag.is_empty() || matches!(step, Step::Eq | Step::Correction) {
+                        s.r.app.ph.step = step;
+                        s.r.settle();
+                        s.shot(&format!("{th}{tag}-headphones-{name}"), None, 1);
+                    }
+                }
+                let at = s.rect("tool", "phones_device").center();
+                s.r.click(at);
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-picker"), None, 1);
+                s.r.app.ph = Default::default();
+                s.r.app.page = AppPage::Audiobook;
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-audiobook"), None, 1);
+                for view in [ChainView::Voice, ChainView::Boxes] {
+                    (s.r.app.page, s.r.app.s.chain_view) = (AppPage::Chain, view);
+                    s.r.rest();
+                    s.shot(&format!("{th}{tag}-chain-{view:?}").to_lowercase(), None, 1);
+                }
+                s.r.app.page = AppPage::Workspaces;
+                for section in SettingsSection::ALL {
+                    if tag.is_empty() || section == SettingsSection::Audio {
+                        s.r.app.settings_section = section;
+                        s.r.rest();
+                        s.shot(&format!("{th}{tag}-settings-{}", section as u8), None, 1);
+                    }
+                }
+            }
+        }
         if wants("moves") {
             let size = egui::vec2(1440.0, 900.0);
             let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
