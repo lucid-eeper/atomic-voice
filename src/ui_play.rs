@@ -11,9 +11,10 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("AV_TEST_PROFILE") {
         return Some(PathBuf::from(d));
     }
-    // Unit tests never touch the user's own files.
+    // Unit tests never touch the user's own files, nor those of a test on another thread.
     if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("atomic-voice-tests-{}", std::process::id())));
+        let test = format!("{:?}", std::thread::current().id());
+        return Some(std::env::temp_dir().join(format!("atomic-voice-tests-{}", std::process::id())).join(test));
     }
     eframe::storage_dir("Atomic Voice")
 }
@@ -235,5 +236,15 @@ pub(super) fn paper_palette(pal: Palette, white: bool) -> Palette {
         ink: Color32::from_rgb(0x1C, 0x1E, 0x21),
         muted: Color32::from_rgb(0x6A, 0x66, 0x5E),
         ..pal
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    #[test]
+    fn tests_on_two_threads_do_not_share_a_folder() {
+        let here = super::app_data_dir();
+        assert_eq!(here, super::app_data_dir());
+        assert_ne!(here, std::thread::spawn(super::app_data_dir).join().unwrap());
     }
 }

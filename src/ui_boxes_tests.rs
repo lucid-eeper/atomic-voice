@@ -403,6 +403,82 @@ fn zoom_follows_the_pointer_and_the_canvas_can_be_moved() {
     assert_eq!(r.graph(), saved, "looking around changes nothing");
 }
 
+/// Everything on the canvas a drag with the left button could have changed.
+fn untouched(r: &Rig) -> impl PartialEq + std::fmt::Debug {
+    (r.graph(), r.app.undo_stack.len(), r.app.selected_node_id, r.app.selected_nodes.clone(), r.app.active_wire.is_some(), r.app.marquee_start.is_some(), r.app.menu.is_some())
+}
+
+#[test]
+fn holding_the_right_button_moves_the_canvas_and_nothing_on_it() {
+    let by = egui::vec2(50.0, 25.0);
+    type Spot = fn(&Rig) -> Pos2;
+    let spots: [(&str, Spot); 5] = [
+        ("empty", |r| r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0)),
+        ("box", |r| r.grab(Gate)),
+        ("wire", |r| r.mid_wire(Denoise, Gate)),
+        ("in pin", |r| r.inp(Gate)),
+        ("out pin", |r| r.out(Gate)),
+    ];
+    for (name, spot) in spots {
+        for snap in [false, true] {
+            let mut r = Rig::new(ChainView::Boxes);
+            // Off the grid, so a snap at the end of the drag would show.
+            let id = r.id(Gate);
+            r.app.s.graph_nodes.iter_mut().find(|n| n.id == id).unwrap().x += 0.013;
+            r.app.snap_grid = snap;
+            r.rest();
+            let (home, before, at) = (r.app.graph_pan, untouched(&r), spot(&r));
+            r.drag_with(NONE, PointerButton::Secondary, at, at + by);
+            assert!((r.app.graph_pan - home - by).length() < 1.0, "{name}: {:?}", r.app.graph_pan - home);
+            assert_eq!(untouched(&r), before, "{name}, snap {snap}");
+            assert!(!r.app.panning_graph, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_right_click_that_trembles_is_still_a_click() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let home = r.app.graph_pan;
+    let free = r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0);
+    r.drag_with(NONE, PointerButton::Secondary, free, free + egui::vec2(2.0, 1.0));
+    assert!(matches!(r.app.menu, Some((Menu::AddEffect, _))) && r.app.graph_pan == home);
+}
+
+#[test]
+fn a_right_drag_that_begins_beside_the_canvas_or_in_a_menu_moves_nothing() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let home = r.app.graph_pan;
+    let free = r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0);
+    r.drag_with(NONE, PointerButton::Secondary, Pos2::new(free.x, 20.0), free);
+    assert_eq!(r.app.graph_pan, home, "from the top bar");
+    r.click_with(NONE, PointerButton::Secondary, free);
+    let at = r.menu_rect(Menu::AddEffect).center();
+    r.drag_with(NONE, PointerButton::Secondary, at, at + egui::vec2(60.0, 30.0));
+    assert_eq!(r.app.graph_pan, home, "from the menu");
+}
+
+#[test]
+fn the_right_button_does_not_join_in_while_the_left_one_drags() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let (home, at) = (r.app.graph_pan, r.grab(Gate));
+    let before = r.rect(Gate).min;
+    let press = |button, pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: NONE };
+    r.step(NONE, vec![Event::PointerMoved(at)]);
+    r.step(NONE, vec![press(PointerButton::Primary, at, true)]);
+    r.step(NONE, vec![Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+    r.step(NONE, vec![press(PointerButton::Secondary, at + egui::vec2(20.0, 0.0), true)]);
+    for x in [30.0, 40.0] {
+        r.step(NONE, vec![Event::PointerMoved(at + egui::vec2(x, 0.0))]);
+    }
+    let end = at + egui::vec2(40.0, 0.0);
+    r.step(NONE, vec![press(PointerButton::Primary, end, false)]);
+    r.step(NONE, vec![press(PointerButton::Secondary, end, false)]);
+    r.rest();
+    assert_eq!(r.app.graph_pan, home);
+    assert!((r.rect(Gate).min.x - before.x - 40.0).abs() < 8.0, "the box went with the left button");
+}
+
 #[test]
 fn delete_leaves_a_gap_and_shift_closes_it() {
     for key in [Key::Delete, Key::Backspace] {
