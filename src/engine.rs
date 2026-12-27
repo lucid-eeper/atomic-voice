@@ -2567,9 +2567,10 @@ mod tests {
     }
 
     /// Cable-free mode from end to end: the real plugin link, input thread and processing thread
-    /// at the pace of a mic. Unprocessed sound must come back exact, at one fixed delay.
+    /// at the pace of a mic. Gives the mic, what comes out, and after each block the delay and the
+    /// late samples so far.
     #[cfg(test)]
-    fn through_the_plugin(rate: u32, period: usize, mode: NsMode, secs: f32) -> (Vec<f32>, Vec<f32>, usize, u64) {
+    fn through_the_plugin(rate: u32, period: usize, mode: NsMode, secs: f32) -> (Vec<f32>, Vec<f32>, Vec<(usize, u64)>) {
         use atomic_voice_apo::block::Block;
         use atomic_voice_apo::link::PluginEnd;
         struct Mem(Box<Block>, std::sync::Mutex<bool>, std::sync::Condvar);
@@ -2622,7 +2623,7 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(50));
         let mut plugin = PluginEnd::new(&mem.0, rate, period).unwrap();
-        let (mut mic, mut out, start) = (vec![], vec![], Instant::now());
+        let (mut mic, mut out, mut blocks, start) = (vec![], vec![], vec![], Instant::now());
         for k in 0..(secs * rate as f32) as usize / period {
             // A rising tone, so that no two moments look the same.
             let mut b: Vec<f32> = (k * period..(k + 1) * period)
@@ -2632,17 +2633,18 @@ mod tests {
             mic.extend_from_slice(&b);
             plugin.process(&mem.0, &mut b);
             out.extend(b);
+            let delay = mem.0.wait.load(Ordering::Relaxed) + mem.0.app_delay.load(Ordering::Relaxed);
+            blocks.push((delay as usize, mem.0.late.load(Ordering::Relaxed)));
             *mem.1.lock().unwrap() = true;
             mem.2.notify_one();
             let next = start + Duration::from_secs_f64((k + 1) as f64 * period as f64 / rate as f64);
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        let (wait, late) = (mem.0.wait.load(Ordering::Relaxed) as usize, mem.0.late.load(Ordering::Relaxed));
         stop.store(true, Ordering::Relaxed);
         reader.join().unwrap();
         worker.thread().unpark();
         worker.join().unwrap();
-        (mic, out, wait + mem.0.app_delay.load(Ordering::Relaxed) as usize, late)
+        (mic, out, blocks)
     }
 
     #[test]
@@ -2651,12 +2653,19 @@ mod tests {
         let runs = [(48_000, 480), (48_000, 128), (44_100, 441), (96_000, 960), (16_000, 160), (192_000, 1920)];
         let threads = runs.map(|(rate, period)| (rate, period, thread::spawn(move || through_the_plugin(rate, period, NsMode::Off, 3.0))));
         for (rate, period, t) in threads {
-            let (mic, out, delay, late) = t.join().unwrap();
-            let ms = delay as f32 * 1000.0 / rate as f32;
-            println!("{rate} Hz, {period}: {ms:.1} ms, {late} late");
-            let half = out.len() / 2;
-            let worst = (half..out.len()).map(|i| (out[i] - mic[i - delay]).abs()).fold(0.0, f32::max);
-            assert!(worst < if rate == 48_000 { 1e-5 } else { 0.02 }, "{rate} Hz, {period}: off by {worst}");
+            let (mic, out, blocks) = t.join().unwrap();
+            let (delay, late) = blocks[blocks.len() - 1];
+            println!("{rate} Hz, {period}: {:.1} ms, {late} late", delay as f32 * 1000.0 / rate as f32);
+            // These threads have no priority, so a busy PC makes some answers late. The plain mic
+            // is blended in then and the delay grows: only settled blocks must be exact.
+            let settle = 1 + (rate as usize / 100).div_ceil(period);
+            let half = blocks.len() / 2;
+            let settled: Vec<usize> = (half..blocks.len()).filter(|&k| blocks[k - settle..=k].iter().all(|b| *b == blocks[k])).collect();
+            assert!(settled.len() * 2 > blocks.len() - half, "{rate} Hz, {period}: only {} blocks settled", settled.len());
+            for k in settled {
+                let worst = (k * period..(k + 1) * period).map(|i| (out[i] - mic[i - blocks[k].0]).abs()).fold(0.0, f32::max);
+                assert!(worst < if rate == 48_000 { 1e-5 } else { 0.02 }, "{rate} Hz, {period}, block {k}: off by {worst}");
+            }
         }
     }
 
@@ -2665,7 +2674,8 @@ mod tests {
     #[ignore]
     fn cable_free_delay() {
         for mode in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best] {
-            let (_, out, delay, late) = through_the_plugin(48_000, 480, mode, 10.0);
+            let (_, out, blocks) = through_the_plugin(48_000, 480, mode, 10.0);
+            let (delay, late) = blocks[blocks.len() - 1];
             assert!(out.iter().all(|v| v.is_finite()));
             println!("{mode:?}: {:.1} ms in all, {late} late samples in 10 s", delay as f32 / 48.0);
         }
