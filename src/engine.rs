@@ -58,6 +58,9 @@ pub struct EngineConfig {
     pub monitor_target_ms: f32,
     /// Use WASAPI Exclusive mode for `cable` output on Windows (bypasses Windows mixer / Process Loopback).
     pub cable_exclusive: bool,
+    /// Cable-free: take the mic from the plugin on it and send the voice back there. `cable` and
+    /// `input_mode` are not used then.
+    pub mic_plugin: bool,
     pub with_dfn: bool,
     pub speech_tx: Option<crossbeam_channel::Sender<crate::speech::Pcm16Chunk>>,
     pub rvc: Option<Arc<crate::rvc::RvcBridge>>,
@@ -136,6 +139,8 @@ pub struct Stats {
     pub input_os_muted: AtomicBool,
     /// Virtual mic output callbacks; the mic watch notices when they stop.
     pub cable_callbacks: AtomicU64,
+    /// Samples the noise removal in use runs behind.
+    pub voice_delay: AtomicU64,
     /// Noise removal fell so far behind that most of the mic audio was thrown away for 6 s
     /// (seen with NVIDIA RTX after a restart: 700 ms frames for half an hour). The app
     /// restarts audio, then picks a lighter noise removal if it happens again.
@@ -201,6 +206,7 @@ impl Default for Stats {
             ns_resets: AtomicU64::new(0),
             input_os_muted: AtomicBool::new(false),
             cable_callbacks: AtomicU64::new(0),
+            voice_delay: AtomicU64::new(0),
             proc_stalled: AtomicBool::new(false),
             meter_tx,
             meter_rx,
@@ -258,6 +264,76 @@ impl Engine {
         let mode = if self.params.bypass.load(Ordering::Relaxed) { NsMode::Off } else { self.params.ns_mode() };
         let mode = if matches!(mode, NsMode::Fast | NsMode::Best) && !self.info.dfn_loaded { NsMode::Light } else { mode };
         self.recorder.start(TakeSpec { dir, format, raw, processed, processed_delay: mode.delay_samples() })
+    }
+}
+
+/// The effects, noise removal and recorder of the real engine, fed with made-up speech instead
+/// of a microphone and heard by nobody. For tests that press START.
+#[cfg(test)]
+pub(crate) mod pretend {
+    use super::*;
+
+    /// What went wrong in the sound itself.
+    pub(crate) static BAD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) fn start(params: Arc<Params>) -> (Arc<Stats>, EngineInfo, crate::record::RecControl, crossbeam_channel::Sender<()>) {
+        let stats = Arc::new(Stats::default());
+        let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
+        let (recorder, mut raw, proc) = crate::record::Recorder::new().unwrap();
+        let rec = recorder.control();
+        let (mut tx, rx) = rtrb::RingBuffer::new(48_000);
+        let (out_tx, mut out_rx) = rtrb::RingBuffer::new(48_000);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (stats, stop) = (stats.clone(), stop.clone());
+            thread::spawn(move || {
+                let ns = Suppressor::new(false, NsMode::Light, 100.0, 0.0, 1.0).unwrap();
+                processing_thread(48_000.0, ns, rx, VoiceOut::Cable(out_tx), None, proc, params, stats, stop, None, None)
+            })
+        };
+        let st = stats.clone();
+        thread::spawn(move || {
+            let (mut n, mut seed) = (0u64, 1u32);
+            while matches!(stop_rx.try_recv(), Err(crossbeam_channel::TryRecvError::Empty)) {
+                for _ in 0..FRAME {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let t = n as f32 / 48_000.0;
+                    // Half a second of voice, half a second of room noise, now and then far too loud.
+                    let on = (t * 2.0) as u32 % 2 == 0;
+                    let loud = if (t as u32) % 7 == 6 { 4.0 } else { 0.3 };
+                    let voice = (1..6).map(|k| (t * 130.0 * k as f32 * std::f32::consts::TAU).sin() / k as f32).sum::<f32>();
+                    let x = (seed >> 8) as f32 / (1 << 24) as f32 * 0.004 + if on { (voice * loud).clamp(-0.99, 0.99) } else { 0.0 };
+                    raw.push(x);
+                    let _ = tx.push(x);
+                    n += 1;
+                }
+                st.input_callbacks.fetch_add(1, Ordering::Relaxed);
+                st.cable_callbacks.fetch_add(1, Ordering::Relaxed);
+                while let Ok(y) = out_rx.pop() {
+                    if !y.is_finite() || y.abs() > 1.0 {
+                        let mut b = BAD.lock().unwrap();
+                        if b.len() < 5 {
+                            b.push(format!("sample {y} after {t:.2} s", t = n as f32 / 48_000.0));
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(true, Ordering::Relaxed);
+            let _ = worker.join();
+            drop(recorder);
+        });
+        let info = EngineInfo {
+            input_name: "Pretend mic".into(),
+            input_config: "test".into(),
+            cable_name: "Pretend cable".into(),
+            cable_config: "test".into(),
+            monitor_name: None,
+            dfn_loaded: false,
+            rtx_loaded: false,
+            dfn_lookahead: (0, 0),
+        };
+        (stats, info, rec, stop_tx)
     }
 }
 
@@ -329,13 +405,13 @@ impl Engine {
         let sr = SAMPLE_RATE as f32;
         let stats = Arc::new(Stats::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let native_asio = cfg!(windows) && cfg.input_mode == InputMode::Asio;
+        let native_asio = cfg!(windows) && cfg.input_mode == InputMode::Asio && !cfg.mic_plugin;
 
         // --- Devices --------------------------------------------------------
         let (in_dev_opt, in_sup_opt, in_cfg_opt, in_name, in_ch) = if native_asio {
             (None, None, None, cfg.input.clone(), 2usize)
         } else {
-            let in_backend = if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend };
+            let in_backend = if cfg.input_mode == InputMode::Asio && !cfg.mic_plugin { Backend::Asio } else { cfg.backend };
             let host = devices::host(in_backend)?;
             let in_dev = devices::find(&host, &cfg.input, true)?;
             let in_sup = devices::pick_config(&in_dev, true)?;
@@ -345,9 +421,14 @@ impl Engine {
             (Some(in_dev), Some(in_sup), Some(in_cfg), name, in_ch)
         };
 
-        let cable_dev = devices::find(&out_host, &cfg.cable, false)?;
-        let cable_sup = devices::pick_config(&cable_dev, false)?;
-        let cable_cfg = devices::stream_config(&cable_sup, None);
+        let cable = if cfg.mic_plugin {
+            None
+        } else {
+            let dev = devices::find(&out_host, &cfg.cable, false)?;
+            let sup = devices::pick_config(&dev, false)?;
+            let c = devices::stream_config(&sup, None);
+            Some((dev, sup, c))
+        };
 
         // A monitor that cannot be opened must not stop the mic: carry on without it.
         let mut monitor_open_failed = false;
@@ -361,7 +442,7 @@ impl Engine {
                 match opened {
                     Ok(m) => Some(m),
                     Err(e) => {
-                        eprintln!("[monitor] {name}: {e}; running without a monitor");
+                        crate::say!("[monitor] {name}: {e}; running without a monitor");
                         crate::applog::event("error", format!("Monitor device {name} could not open: {e}; running without a monitor"));
                         monitor_open_failed = true;
                         None
@@ -375,6 +456,12 @@ impl Engine {
         // One second of room each; the drift control below keeps them short.
         let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
         let (cable_tx, cable_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (link_in, voice_out) = if cfg.mic_plugin {
+            let (i, o) = crate::mic_link::pair();
+            (Some(Arc::new(std::sync::Mutex::new(i))), VoiceOut::Mic(o))
+        } else {
+            (None, VoiceOut::Cable(cable_tx))
+        };
         let (mon_direct_tx, mon_direct_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
         let (mon_proc_tx, mon_proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize / 4);
         let (recorder, rec_raw, rec_proc) = Recorder::new()?;
@@ -383,7 +470,7 @@ impl Engine {
         let mon_proc_tx = if has_monitor { Some(mon_proc_tx) } else { None };
 
         // --- Processing thread (loads noise suppression before audio starts) --
-        eprintln!(
+        crate::say!(
             "Loading noise suppression models{}…",
             if cfg.with_dfn { " (DeepFilterNet3 takes a few seconds)" } else { "" }
         );
@@ -416,7 +503,7 @@ impl Engine {
                             return;
                         }
                     };
-                    processing_thread(sr, ns, proc_rx, cable_tx, mon_proc_tx, rec_proc, params, stats, stop, speech_tx, rvc)
+                    processing_thread(sr, ns, proc_rx, voice_out, mon_proc_tx, rec_proc, params, stats, stop, speech_tx, rvc)
                 })?
         };
         let mut stop_on_error = StopOnError { stop: stop.clone(), worker: worker.thread().clone(), armed: true };
@@ -426,8 +513,8 @@ impl Engine {
         let info = EngineInfo {
             input_name: in_name.clone(),
             input_config: String::new(),
-            cable_name: devices::device_name(&cable_dev),
-            cable_config: describe(&cable_cfg, cable_sup.sample_format()),
+            cable_name: cable.as_ref().map_or_else(|| in_name.clone(), |(d, _, _)| devices::device_name(d)),
+            cable_config: cable.as_ref().map_or_else(|| "on the mic itself".to_string(), |(_, s, c)| describe(c, s.sample_format())),
             monitor_name: mon.as_ref().map(|(d, _, _)| devices::device_name(d)),
             dfn_loaded,
             rtx_loaded,
@@ -437,11 +524,13 @@ impl Engine {
         // --- Streams --------------------------------------------------------
         let mut streams = Vec::new();
         #[allow(unused_mut)]
-        let mut cable_thread = None;
-        let mut cable_desc = describe(&cable_cfg, cable_sup.sample_format());
+        let mut cable_thread: Option<JoinHandle<()>> = None;
+        let mut cable_desc = info.cable_config.clone();
 
         let cable_target = (cfg.cable_target_ms.max(0.0) * sr / 1000.0) as usize;
-        let cable_rx_rem = if cfg!(windows) && cfg.cable_exclusive {
+        let cable_rx_rem = if cable.is_none() {
+            None
+        } else if cfg!(windows) && cfg.cable_exclusive {
             #[cfg(windows)]
             match crate::wasapi_out::spawn(&info.cable_name, cable_rx, cable_target, stats.clone(), stop.clone()) {
                 Ok((h, desc)) => {
@@ -450,7 +539,7 @@ impl Engine {
                     None
                 }
                 Err((e, rx_back)) => {
-                    eprintln!("[cable] exclusive unavailable ({e:#}), falling back to shared");
+                    crate::say!("[cable] exclusive unavailable ({e:#}), falling back to shared");
                     crate::applog::event("audio", format!("Exclusive virtual mic output unavailable ({e:#}); using shared mode"));
                     cable_desc = format!("{cable_desc} (shared fallback)");
                     Some(rx_back)
@@ -461,9 +550,9 @@ impl Engine {
         } else {
             Some(cable_rx)
         };
-        if let Some(rx_shared) = cable_rx_rem {
+        if let (Some(rx_shared), Some((cable_dev, cable_sup, cable_cfg))) = (cable_rx_rem, &cable) {
             let cable_stream = with_sample_type!(cable_sup.sample_format(), T => build_output::<T>(
-                &cable_dev, &cable_cfg, rx_shared, cable_target, stats.clone(), true,
+                cable_dev, cable_cfg, rx_shared, cable_target, stats.clone(), true,
             )?);
             streams.push(cable_stream);
         }
@@ -482,7 +571,7 @@ impl Engine {
                     Some(mon_direct_tx)
                 }
                 Err(e) => {
-                    eprintln!("[monitor] could not start: {e}; running without a monitor");
+                    crate::say!("[monitor] could not start: {e}; running without a monitor");
                     crate::applog::event("error", format!("Monitor could not start: {e}; running without a monitor"));
                     stats.monitor_lost.store(true, Ordering::Relaxed);
                     None
@@ -520,8 +609,9 @@ impl Engine {
         let input_spec = InputSpec {
             mode: cfg.input_mode,
             name: in_name.clone(),
-            backend: if cfg.input_mode == InputMode::Asio { Backend::Asio } else { cfg.backend },
+            backend: if cfg.input_mode == InputMode::Asio && !cfg.mic_plugin { Backend::Asio } else { cfg.backend },
             buffer: cfg.buffer,
+            link: link_in,
         };
         let mut input_state = Some(input_state);
         let mut input_handle: Option<InputHandle> = None;
@@ -676,6 +766,10 @@ pub(crate) struct InputState {
 }
 
 impl InputState {
+    pub(crate) fn params(&self) -> Arc<Params> {
+        self.params.clone()
+    }
+
     /// Handle one block of `frames` frames across `channels`; `sample_at(f, c)` returns sample for frame `f`, channel `c`.
     #[inline]
     pub(crate) fn process_block(
@@ -795,6 +889,16 @@ struct InputSpec {
     name: String,
     backend: Backend,
     buffer: Option<u32>,
+    /// Cable-free: the mic comes from the plugin.
+    link: Option<Arc<std::sync::Mutex<crate::mic_link::LinkIn>>>,
+}
+
+/// Where the finished voice goes.
+enum VoiceOut {
+    /// The virtual cable, through a ring.
+    Cable(Producer<f32>),
+    /// Back to the mic it came from.
+    Mic(crate::mic_link::LinkOut),
 }
 
 /// A running mic stream.
@@ -802,6 +906,8 @@ enum InputHandle {
     Cpal(Stream),
     #[cfg(windows)]
     Wasapi { thread: JoinHandle<()>, stop: Arc<AtomicBool> },
+    #[cfg(windows)]
+    Link { threads: [JoinHandle<()>; 2], stop: Arc<AtomicBool> },
 }
 
 impl InputHandle {
@@ -813,12 +919,32 @@ impl InputHandle {
                 stop.store(true, Ordering::Relaxed);
                 let _ = thread.join();
             }
+            #[cfg(windows)]
+            InputHandle::Link { threads, stop } => {
+                stop.store(true, Ordering::Relaxed);
+                for t in threads {
+                    let _ = t.join();
+                }
+            }
         }
     }
 }
 
 /// Open (or reopen) the mic, looking the device up again by name.
 fn open_input(spec: &InputSpec, shared: &SharedInput) -> Result<(InputHandle, String)> {
+    if let Some(link) = &spec.link {
+        #[cfg(windows)]
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (threads, desc) = crate::mic_link::open(&spec.name, link.clone(), shared.clone(), stop.clone())?;
+            return Ok((InputHandle::Link { threads, stop }, desc));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = link;
+            anyhow::bail!("the mic plugin is Windows-only");
+        }
+    }
     match spec.mode {
         InputMode::Standard => {
             // On Windows, open the mic through our own WASAPI code (it clears packets that
@@ -882,7 +1008,7 @@ fn watch_log(msg: impl AsRef<str>) {
             m.push_str(&format!(" [{what}]"));
         }
     }
-    eprintln!("[mic-watch] {m}");
+    crate::say!("[mic-watch] {m}");
     crate::applog::event("audio", m);
 }
 
@@ -1167,7 +1293,7 @@ where
             }
         },
         move |e| {
-            eprintln!("[input] stream error: {e}");
+            crate::say!("[input] stream error: {e}");
             crate::applog::once("error", format!("Mic stream error: {e}"));
             report_input_fault(&err_stats, format!("mic stream error ({e})"));
         },
@@ -1226,7 +1352,7 @@ where
         },
         move |e| {
             let label = if is_cable { "cable" } else { "monitor" };
-            eprintln!("[{label}] stream error: {e}");
+            crate::say!("[{label}] stream error: {e}");
             crate::applog::once("error", format!("{label} stream error: {e}"));
             if let Ok(mut guard) = err_stats.stream_error.lock() {
                 *guard = Some(format!("{label} stream error: {e}"));
@@ -1300,7 +1426,7 @@ where
         },
         move |e| {
             // Only the monitor is affected: keep the mic and virtual mic running.
-            eprintln!("[monitor] stream error: {e}");
+            crate::say!("[monitor] stream error: {e}");
             crate::applog::once("error", format!("Monitor stream error: {e}"));
             err_stats.monitor_lost.store(true, Ordering::Relaxed);
         },
@@ -1459,7 +1585,7 @@ fn processing_thread(
     sr: f32,
     mut ns: Suppressor,
     mut rx: Consumer<f32>,
-    mut tx: Producer<f32>,
+    mut tx: VoiceOut,
     mut mon_proc_tx: Option<Producer<f32>>,
     mut rec: Tap,
     params: Arc<Params>,
@@ -1469,6 +1595,8 @@ fn processing_thread(
     rvc: Option<Arc<crate::rvc::RvcBridge>>,
 ) {
     set_time_critical();
+    // The plugin's answers must begin where the blocks of the mic do.
+    let whole_frames = matches!(tx, VoiceOut::Mic(_));
     let mut tone = ToneChain::new(sr, true);
     let mut mon_gain = Smoother::new(8.0, sr, 1.0);
     let mut conn_gain = Smoother::new(5.0, sr, 1.0);
@@ -1519,6 +1647,7 @@ fn processing_thread(
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
             mode = NsMode::Light;
         }
+        stats.voice_delay.store(mode.delay_samples(), Ordering::Relaxed);
         let atten = p.ns_atten_lim_db.get();
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
         let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
@@ -1539,7 +1668,7 @@ fn processing_thread(
 
         loop {
             let avail = rx.slots();
-            let n = if mode == NsMode::Off && !ai_active {
+            let n = if mode == NsMode::Off && !ai_active && !whole_frames {
                 avail.min(FRAME)
             } else if avail >= FRAME {
                 FRAME
@@ -1587,9 +1716,7 @@ fn processing_thread(
                             stats.scope.push(frame_in[i], pre_spec);
                         }
                         let mut v = run_stages(&mut tone, &mut stage_tap, &stats, &active_stages[k + 1..], &tracks[k + 1..], focus, pre_spec);
-                        if !has_limiter {
-                            v = tone.process_output_only(v);
-                        }
+                        v = tone.finish(v, has_limiter);
                         frame_out[i] = v;
                     }
                     if ai_active {
@@ -1614,9 +1741,7 @@ fn processing_thread(
                             stats.scope.push(pre_spec, pre_spec);
                         }
                         let mut v = run_stages(&mut tone, &mut stage_tap, &stats, active_stages, &tracks, focus, pre_spec);
-                        if !has_limiter {
-                            v = tone.process_output_only(v);
-                        }
+                        v = tone.finish(v, has_limiter);
                         *s = v;
                     }
                     if ai_active && n == FRAME {
@@ -1669,7 +1794,9 @@ fn processing_thread(
                 let cg = conn_gain.next();
                 let out_s = *s * cg;
                 *s = out_s;
-                let _ = tx.push(out_s);
+                if let VoiceOut::Cable(tx) = &mut tx {
+                    let _ = tx.push(out_s);
+                }
                 rec.push(out_s);
                 meter_tap.push_to(out_s, &stats.meter_tx);
                 stage_tap.push(&stats.stages, TRACK_OUT, out_s, || (0.0, 0.0));
@@ -1694,6 +1821,12 @@ fn processing_thread(
                         let _ = mtx.push(out_s * mg);
                     }
                 }
+            }
+            if let VoiceOut::Mic(link) = &mut tx {
+                link.write(&frame_out[..n]);
+                let (peak, sum) = frame_out[..n].iter().fold((0f32, 0f32), |(p, s), x| (p.max(x.abs()), s + x * x));
+                peak_hold(&stats.output_peak, peak);
+                stats.output_rms.set((sum / n as f32).sqrt());
             }
             stage_tap.end_block(&stats.stages, n);
             stats.gate_gain.set(tone.gate.last_gain);
@@ -2314,7 +2447,7 @@ mod tests {
                         let ns = Suppressor::new(mode == NsMode::Fast, mode, 100.0, 0.0, 1.0).unwrap();
                         let t = Instant::now();
                         // `stop` is only looked at between batches, so the whole minute is one batch.
-                        processing_thread(48_000.0, ns, rx, out_tx, None, proc, params, stats, stop, None, None);
+                        processing_thread(48_000.0, ns, rx, VoiceOut::Cable(out_tx), None, proc, params, stats, stop, None, None);
                         t.elapsed()
                     })
                 };
@@ -2433,6 +2566,121 @@ mod tests {
         assert!((20.0 * MONITOR_CEILING.log10() + 1.0).abs() < 1e-4);
     }
 
+    /// Cable-free mode from end to end: the real plugin link, input thread and processing thread
+    /// at the pace of a mic. Gives the mic, what comes out, and after each block the delay and the
+    /// late samples so far.
+    #[cfg(test)]
+    fn through_the_plugin(rate: u32, period: usize, mode: NsMode, secs: f32) -> (Vec<f32>, Vec<f32>, Vec<(usize, u64)>) {
+        use atomic_voice_apo::block::Block;
+        use atomic_voice_apo::link::PluginEnd;
+        struct Mem(Box<Block>, std::sync::Mutex<bool>, std::sync::Condvar);
+        impl crate::mic_link::Memory for Mem {
+            fn block(&self) -> &Block {
+                &self.0
+            }
+            fn wait(&self, ms: u32) {
+                let g = self.1.lock().unwrap();
+                let (mut g, _) = self.2.wait_timeout_while(g, Duration::from_millis(ms as u64), |woken| !*woken).unwrap();
+                *g = false;
+            }
+        }
+        let mem = Arc::new(Mem(Block::boxed(), Default::default(), Default::default()));
+        let params = Arc::new(Params::default());
+        params.bypass.store(mode == NsMode::Off, Ordering::Relaxed);
+        params.ns_mode.store(mode as u32, Ordering::Relaxed);
+        let stats = Arc::new(Stats::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (link_in, link_out) = crate::mic_link::pair();
+        let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (_recorder, rec_raw, rec_proc) = Recorder::new().unwrap();
+        let (ready_tx, ready) = crossbeam_channel::bounded(1);
+        let worker = thread::spawn({
+            let (params, stats, stop) = (params.clone(), stats.clone(), stop.clone());
+            move || {
+                let mut ns = Suppressor::new(mode != NsMode::Off, mode, 100.0, 0.0, 0.0).unwrap();
+                ns.load_in_background();
+                ready_tx.send(()).unwrap();
+                processing_thread(48_000.0, ns, proc_rx, VoiceOut::Mic(link_out), None, rec_proc, params, stats, stop, None, None);
+            }
+        });
+        ready.recv().unwrap();
+        let input: SharedInput = Arc::new(std::sync::Mutex::new(InputState {
+            pre: InputStage::new(48_000.0),
+            mon_chain: ToneChain::new(48_000.0, false),
+            mon_gain: Smoother::new(8.0, 48_000.0, 1.0),
+            params: params.clone(),
+            stats: stats.clone(),
+            proc_tx,
+            mon_tx: None,
+            rec_raw,
+            worker: worker.thread().clone(),
+            channels: 1,
+            last_cb: None,
+        }));
+        let reader = thread::spawn({
+            let (mem, stop) = (mem.clone(), stop.clone());
+            move || crate::mic_link::run(mem, &std::sync::Mutex::new(link_in), &input, &stop, |l| println!("{l}"))
+        });
+        thread::sleep(Duration::from_millis(50));
+        let mut plugin = PluginEnd::new(&mem.0, rate, period).unwrap();
+        let (mut mic, mut out, mut blocks, start) = (vec![], vec![], vec![], Instant::now());
+        for k in 0..(secs * rate as f32) as usize / period {
+            // A rising tone, so that no two moments look the same.
+            let mut b: Vec<f32> = (k * period..(k + 1) * period)
+                .map(|i| i as f64 / rate as f64)
+                .map(|t| (0.4 * (std::f64::consts::TAU * (150.0 + 60.0 * t) * t).sin()) as f32)
+                .collect();
+            mic.extend_from_slice(&b);
+            plugin.process(&mem.0, &mut b);
+            out.extend(b);
+            let delay = mem.0.wait.load(Ordering::Relaxed) + mem.0.app_delay.load(Ordering::Relaxed);
+            blocks.push((delay as usize, mem.0.late.load(Ordering::Relaxed)));
+            *mem.1.lock().unwrap() = true;
+            mem.2.notify_one();
+            let next = start + Duration::from_secs_f64((k + 1) as f64 * period as f64 / rate as f64);
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+        worker.thread().unpark();
+        worker.join().unwrap();
+        (mic, out, blocks)
+    }
+
+    #[test]
+    fn cable_free_sound_comes_back_in_place_at_every_rate() {
+        // At the same time: each one mostly sleeps.
+        let runs = [(48_000, 480), (48_000, 128), (44_100, 441), (96_000, 960), (16_000, 160), (192_000, 1920)];
+        let threads = runs.map(|(rate, period)| (rate, period, thread::spawn(move || through_the_plugin(rate, period, NsMode::Off, 3.0))));
+        for (rate, period, t) in threads {
+            let (mic, out, blocks) = t.join().unwrap();
+            let (delay, late) = blocks[blocks.len() - 1];
+            println!("{rate} Hz, {period}: {:.1} ms, {late} late", delay as f32 * 1000.0 / rate as f32);
+            // These threads have no priority, so a busy PC makes some answers late. The plain mic
+            // is blended in then and the delay grows: only settled blocks must be exact.
+            let settle = 1 + (rate as usize / 100).div_ceil(period);
+            let half = blocks.len() / 2;
+            let settled: Vec<usize> = (half..blocks.len()).filter(|&k| blocks[k - settle..=k].iter().all(|b| *b == blocks[k])).collect();
+            assert!(settled.len() * 2 > blocks.len() - half, "{rate} Hz, {period}: only {} blocks settled", settled.len());
+            for k in settled {
+                let worst = (k * period..(k + 1) * period).map(|i| (out[i] - mic[i - blocks[k].0]).abs()).fold(0.0, f32::max);
+                assert!(worst < if rate == 48_000 { 1e-5 } else { 0.02 }, "{rate} Hz, {period}, block {k}: off by {worst}");
+            }
+        }
+    }
+
+    /// How long the voice takes with each noise removal. Run alone: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn cable_free_delay() {
+        for mode in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best] {
+            let (_, out, blocks) = through_the_plugin(48_000, 480, mode, 10.0);
+            let (delay, late) = blocks[blocks.len() - 1];
+            assert!(out.iter().all(|v| v.is_finite()));
+            println!("{mode:?}: {:.1} ms in all, {late} late samples in 10 s", delay as f32 / 48.0);
+        }
+    }
+
     fn test_input_state(stats: Arc<Stats>) -> (SharedInput, Recorder, Consumer<f32>) {
         let sr = SAMPLE_RATE as f32;
         let (proc_tx, proc_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
@@ -2477,7 +2725,7 @@ mod tests {
     fn watch_reports_stalled_noise_removal() {
         let stats = Arc::new(Stats::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let spec = InputSpec { mode: InputMode::Asio, name: String::new(), backend: Backend::Wasapi, buffer: None };
+        let spec = InputSpec { mode: InputMode::Asio, name: String::new(), backend: Backend::Wasapi, buffer: None, link: None };
         let w = spawn_input_watch(None, spec, None, stats.clone(), stop.clone()).unwrap();
         let t0 = Instant::now();
         // Healthy for 4 s, then 90 % of the audio dropped.
@@ -2536,7 +2784,7 @@ mod tests {
             Ok("lowlatency") => InputMode::LowLatency,
             _ => InputMode::Standard,
         };
-        let spec = InputSpec { mode, name: name.clone(), backend: Backend::Wasapi, buffer: None };
+        let spec = InputSpec { mode, name: name.clone(), backend: Backend::Wasapi, buffer: None, link: None };
         let (h, desc) = open_input(&spec, &shared).expect("open mic");
         eprintln!("opened: {desc}");
         let stop = Arc::new(AtomicBool::new(false));

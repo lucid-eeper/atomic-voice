@@ -49,13 +49,13 @@ fn along(poly: &[Pos2], at: f32) -> Option<(Pos2, egui::Vec2)> {
     None
 }
 
-fn arrowhead(p: &egui::Painter, c: Pos2, d: egui::Vec2, z: f32, col: Color32) {
+pub(super) fn arrowhead(p: &egui::Painter, c: Pos2, d: egui::Vec2, z: f32, col: Color32) {
     let (l, n) = (d * 8.0 * z, d.rot90() * 7.0 * z);
     p.add(egui::Shape::convex_polygon(vec![c + l, c - l + n, c - l - n], col, Stroke::NONE));
 }
 
 /// Grid lines of the whole canvas: `origin` is where layout place 0, 0 is.
-fn grid_lines(area: Rect, origin: Pos2, z: f32, pal: Palette) -> egui::Mesh {
+pub(super) fn grid_lines(area: Rect, origin: Pos2, z: f32, pal: Palette) -> egui::Mesh {
     let (minor, major) = if pal.dark {
         (Color32::from_rgb(26, 29, 34), Color32::from_rgb(44, 48, 55))
     } else {
@@ -125,6 +125,17 @@ fn near_line(poly: &[Pos2], q: Pos2, reach: f32) -> bool {
     poly.windows(2).any(|s| dist_point_to_seg(q, s[0], s[1]) < reach)
 }
 
+/// What a box looks like besides its own settings.
+struct BoxLook<'a> {
+    /// Its place on the way of the voice.
+    place: Option<usize>,
+    wired: bool,
+    /// `PLACEHOLDER` for the usual one.
+    border: Color32,
+    col: Option<&'a crate::stages::Column>,
+    stats: Option<&'a crate::engine::Stats>,
+}
+
 impl VoiceApp {
     pub(super) fn boxes_ui(&mut self, ui: &mut egui::Ui, pal: Palette, canvas_rect: Rect, active_path: &[u32]) {
         let canvas_resp = ui.interact(canvas_rect, ui.scope_id().with("boxes"), egui::Sense::click_and_drag());
@@ -158,7 +169,9 @@ impl VoiceApp {
             } else if now.2 > seen.2 {
                 self.show_selected_box(canvas_rect);
             }
+            self.ch.canvas.glide |= !resized;
         }
+        let before = (self.graph_pan, self.graph_zoom);
 
         if self.menu.is_none() && ui.rect_contains_pointer(canvas_rect) {
             if let Some(ptr) = pointer_pos {
@@ -169,9 +182,20 @@ impl VoiceApp {
             }
         }
         let over_canvas = pointer_pos.is_some_and(|pt| canvas_rect.contains(pt));
-        if over_canvas && (mid_down || (space_held && canvas_resp.dragged())) {
+        // Holding the right button moves the canvas too, wherever on it the drag began. It waits
+        // until the press can no longer be a click, then catches up with the pointer.
+        let right_from = ui.input(|i| {
+            let p = &i.pointer;
+            let dragging = p.secondary_down() && !p.primary_down() && p.is_decidedly_dragging();
+            p.press_origin().filter(|_| dragging)
+        });
+        let right_from = right_from.filter(|o| self.panning_graph || (canvas_rect.contains(*o) && ui.ctx().layer_id_at(*o) == Some(ui.layer_id())));
+        if right_from.is_some() || (over_canvas && (mid_down || (space_held && canvas_resp.dragged()))) {
+            let d = match (right_from, pointer_pos) {
+                (Some(from), Some(at)) if !self.panning_graph => at - from,
+                _ => ui.input(|i| i.pointer.delta()),
+            };
             self.panning_graph = true;
-            let d = ui.input(|i| i.pointer.delta());
             self.graph_pan += d;
             self.ch.fitted &= d == egui::Vec2::ZERO;
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -179,10 +203,21 @@ impl VoiceApp {
             self.panning_graph = false;
         }
 
-        let z = self.graph_zoom;
-        let origin = canvas_rect.min + self.graph_pan;
+        // The picture on its way to where it goes. The wheel and the hand take it from there.
+        if self.ch.canvas.glide && before != (self.graph_pan, self.graph_zoom) {
+            let ((pan, zoom), by) = (self.ch.canvas.shown(), self.graph_zoom / before.1);
+            let at = pointer_pos.map_or(egui::Vec2::ZERO, |q| q - canvas_rect.min);
+            self.graph_pan = if by == 1.0 { pan + self.graph_pan - before.0 } else { pan - (at - pan) * (by - 1.0) };
+            self.graph_zoom = zoom * by;
+            self.ch.canvas.glide = false;
+        }
+        let (pan, z) = self.ch.canvas.view(ui.ctx(), self.graph_pan, self.graph_zoom);
+        let origin = canvas_rect.min + pan;
+        let in_hand = |id: u32| self.drag_undo_pushed && self.selected_nodes.contains(&id);
+        let mut canvas = std::mem::take(&mut self.ch.canvas);
+        canvas.step(ui.ctx(), &self.s.graph_nodes, &self.s.graph_wires, space, in_hand);
         let node_rect = |n: &BlueprintNode| -> Rect {
-            let min = origin + egui::vec2(n.x * space.0, n.y * space.1) * z;
+            let min = origin + canvas.spot(n.id).map_or(egui::vec2(n.x * space.0, n.y * space.1), |s| s.pos()) * z;
             Rect::from_min_size(Pos2::new(min.x.round(), min.y.round()), (egui::vec2(BOX_W, box_h(n.kind)) * z).round())
         };
         let wires: Vec<(BlueprintWire, Vec<Pos2>)> = self
@@ -232,8 +267,8 @@ impl VoiceApp {
             p.add(grid_lines(canvas_rect, origin, z, pal));
         }
         for hint in [
-            "SCROLL: ZOOM · MIDDLE-DRAG OR SPACE + DRAG: MOVE AROUND · DRAG: SELECT SEVERAL · RIGHT-CLICK: ADD",
-            "SCROLL ZOOM · MIDDLE-DRAG MOVE · DRAG SELECT · RIGHT-CLICK ADD",
+            "SCROLL: ZOOM · RIGHT-DRAG: MOVE AROUND · DRAG: SELECT SEVERAL · RIGHT-CLICK: ADD",
+            "SCROLL ZOOM · RIGHT-DRAG MOVE · DRAG SELECT · RIGHT-CLICK ADD",
         ] {
             let g = p.layout_no_wrap(hint.into(), mono(11.0), pal.dim());
             if g.size().x <= canvas_rect.width() - 32.0 {
@@ -245,12 +280,22 @@ impl VoiceApp {
         }
 
         let stats = self.live_stats();
-        let ink = WaveInk::new(pal, self.s.muted);
+        let solid = |w: &BlueprintWire| canvas.wires.iter().find(|(k, _)| k == w).map_or(1.0, |(_, a)| canvas.wire_alpha(*w, a.at));
         // First, so where two wires leave one pin neither cuts into the other.
-        for (_, poly) in &wires {
-            p.add(egui::Shape::line(poly.clone(), Stroke::new(9.0 * z, pal.recessed)));
+        for (w, poly) in &wires {
+            p.add(egui::Shape::line(poly.clone(), Stroke::new(9.0 * z, alpha(pal.recessed, solid(w)))));
+        }
+        // Wires that were taken away fade where they were.
+        for (w, a) in canvas.wires.iter().filter(|(w, _)| !self.s.graph_wires.contains(w)) {
+            if let (Some(from), Some(to)) = (canvas.spot(w.from), canvas.spot(w.to)) {
+                let poly = wire_path(node_rect(&from.node), node_rect(&to.node), z);
+                p.add(egui::Shape::line(poly, Stroke::new((3.0 * z).max(1.5), alpha(pal.faint(), canvas.wire_alpha(*w, a.at)))));
+            }
         }
         for (w, poly) in &wires {
+            let mut p = p.clone();
+            p.set_opacity(solid(w));
+            let p = &p;
             let feeds_studio = self.kind_of(w.to) == Some(BlueprintKind::Studio);
             let live = active_path.contains(&w.from) && (active_path.contains(&w.to) || feeds_studio);
             let hot = hovered_wire == Some(*w);
@@ -304,6 +349,13 @@ impl VoiceApp {
         let mut flip = None;
         let cols = self.path_columns(active_path);
 
+        // Boxes that were taken out, on their way down.
+        for spot in canvas.spots.iter().filter(|s| s.gone) {
+            let rect = node_rect(&spot.node);
+            let mut p = p.clone();
+            p.set_opacity(spot.alpha.at);
+            self.box_ui(ui, &p, pal, &spot.node, rect, z, BoxLook { place: None, wired: true, border: pal.border, col: None, stats: None });
+        }
         let nodes_snapshot = self.s.graph_nodes.clone();
         for n in &nodes_snapshot {
             let rect = node_rect(n);
@@ -331,78 +383,25 @@ impl VoiceApp {
             }
 
             // The box
-            let on = self.stage_on(n.kind) && !(self.s.bypass && n.kind.as_stage().is_some());
             let border = if pointer_inside && can_drop_here {
                 pal.ok
             } else if sel || (pointer_inside && would_cycle) {
                 pal.accent
-            } else if on && (place.is_some() || n.kind == BlueprintKind::Studio) {
-                pal.ink
             } else {
-                pal.border
+                Color32::PLACEHOLDER
             };
-            p.rect_filled(rect.translate(egui::Vec2::splat(5.0 * z)), 0.0, Color32::from_black_alpha(if pal.dark { 115 } else { 33 }));
-            p.rect_filled(rect, 0.0, pal.recessed);
-            let head = Rect::from_min_size(rect.min, egui::vec2(rect.width(), (HEAD_H * z).round()));
-            let light = if pal.dark { pal.ink } else { Color32::from_rgb(240, 236, 227) };
-            let (fill, fg) = match n.kind {
-                _ if !on => (pal.raise2(), pal.dim()),
-                BlueprintKind::Input | BlueprintKind::Output => (pal.ink, pal.bg),
-                BlueprintKind::Denoise => (pal.amber, pal.on_accent()),
-                BlueprintKind::Eq | BlueprintKind::DynEq => (pal.ok, pal.on_accent()),
-                _ => (pal.slate(), light),
-            };
-            p.rect_filled(head, 0.0, fill);
-            let fs = (13.0 * z).max(6.0);
             let sw = Self::has_switch(n.kind);
-            let room = head.width() - (if sw { 58.0 } else { 20.0 }) * z;
-            let (name, what) = stage_words(n.kind);
-            p.text(Pos2::new(rect.left() + 10.0 * z, head.center().y), egui::Align2::LEFT_CENTER, cut_text(p, name, fs, room), mono(fs), fg);
-            // The key setting, between the names of the pins
-            let reading = if n.kind == BlueprintKind::Studio {
-                "Booth, Audiobook".to_string()
-            } else if place.is_some() || n.kind == BlueprintKind::Input {
-                self.stage_reading(n.kind)
-            } else if in_wired || out_wired {
-                "No sound".to_string()
-            } else {
-                "Not wired".to_string()
-            };
-            let row_y = rect.top() + (HEAD_H + 21.0) * z;
-            let (l, r) = (rect.left() + if has_in { 34.0 } else { 10.0 } * z, rect.right() - if has_out { 40.0 } else { 10.0 } * z);
-            let fs = fit_font_size(measure_mono_text_w(ui, &reading, 13.0) * z, r - l, 13.0 * z, 9.5 * z);
-            p.text(Pos2::new((l + r) * 0.5, row_y), egui::Align2::CENTER_CENTER, cut_text(p, &reading, fs, r - l + 1.0), mono(fs), if on { pal.ink } else { pal.faint() });
-            if z >= 0.5 {
-                let f = mono(10.0 * z);
-                if has_in {
-                    p.text(Pos2::new(rect.left() + 14.0 * z, pin_in(rect, z).y), egui::Align2::LEFT_CENTER, "IN", f.clone(), pal.dim());
-                }
-                if has_out {
-                    p.text(Pos2::new(rect.right() - 14.0 * z, pin_in(rect, z).y), egui::Align2::RIGHT_CENTER, "OUT", f, pal.dim());
-                }
-            }
-            if n.kind != BlueprintKind::Studio {
-                let half = 21.0 * z;
-                let mid = (rect.top() + (HEAD_H + 42.0 + 21.0) * z).round();
-                let (x0, x1) = (rect.left() + 10.0 * z, rect.right() - 10.0 * z);
-                match (&stats, place.or((n.kind == BlueprintKind::Input).then_some(0)).and_then(|i| cols.get(i))) {
-                    (Some(st), Some(c)) => {
-                        let cell = (3.0 * z).max(2.0);
-                        let at = Place { id: ("box", n.id as usize), x0, x1, run: (x0, x1), mid, half, cell, zoom: z, newest: Side::Left };
-                        self.live_wave(p, &st.stages, *c, at, pal.dim(), (ink, ink, 0), |_| ink);
-                        if !on {
-                            p.rect_filled(Rect::from_min_max(Pos2::new(x0, mid - half), Pos2::new(x1, mid + half)), 0.0, alpha(pal.recessed, 0.6));
-                        }
-                    }
-                    _ => dotted_line(p, x0, x1, mid, pal.faint()),
-                }
-            }
-            p.rect_stroke(rect, 0.0, Stroke::new(2.0, border), egui::StrokeKind::Inside);
+            let head = Rect::from_min_size(rect.min, egui::vec2(rect.width(), (HEAD_H * z).round()));
+            let what = stage_words(n.kind).1;
+            let mut p = p.clone();
+            p.set_opacity(canvas.spot(n.id).map_or(1.0, |s| s.alpha.at));
+            let p = &p;
+            self.box_ui(ui, p, pal, n, rect, z, BoxLook { place, wired: in_wired || out_wired, border, col: place.or((n.kind == BlueprintKind::Input).then_some(0)).and_then(|i| cols.get(i)), stats: stats.as_deref() });
 
             // 1) Node body hitbox (clipped to canvas_rect and shrunk left/right so pins are unobstructed)
             let body_rect = rect.shrink2(egui::vec2(8.0 * z, 0.0)).intersect(canvas_rect);
             let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
-            if resp.drag_started() && self.active_wire.is_none() {
+            if resp.drag_started_by(egui::PointerButton::Primary) && self.active_wire.is_none() {
                 if !self.selected_nodes.contains(&n.id) {
                     if !shift_held && !ctrl_held {
                         self.selected_nodes.clear();
@@ -415,7 +414,7 @@ impl VoiceApp {
                     self.drag_undo_pushed = true;
                 }
             }
-            if resp.dragged() && self.active_wire.is_none() {
+            if resp.dragged() && self.drag_undo_pushed && self.active_wire.is_none() {
                 let d = resp.drag_delta();
                 let dx = d.x / (space.0 * z).max(1.0);
                 let dy = d.y / (space.1 * z).max(1.0);
@@ -431,7 +430,7 @@ impl VoiceApp {
                     }
                 }
             }
-            if resp.drag_stopped() && self.active_wire.is_none() {
+            if resp.drag_stopped() && self.drag_undo_pushed && self.active_wire.is_none() {
                 self.drag_undo_pushed = false;
                 if self.snap_grid && !shift_held {
                     let move_ids = if self.selected_nodes.contains(&n.id) {
@@ -477,7 +476,7 @@ impl VoiceApp {
             let _ = resp.on_hover_text(what);
             if sw {
                 let at = Pos2::new(rect.right() - 46.0 * z, head.center().y - 10.0 * z);
-                if canvas_rect.contains(at) && switch_at(ui, pal, ("box", n.id), at, z, self.stage_on(n.kind)) {
+                if canvas_rect.contains(at) && switch_with(ui, p, pal, ("box", n.id), at, z, self.stage_on(n.kind)) {
                     flip = Some(n.kind);
                 }
             }
@@ -490,7 +489,7 @@ impl VoiceApp {
                 if in_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if in_resp.drag_started() {
+                if in_resp.drag_started_by(egui::PointerButton::Primary) {
                     new_wire_start = Some((ActiveWire::FromIn(n.id), false));
                 }
                 if in_resp.clicked() {
@@ -527,7 +526,7 @@ impl VoiceApp {
                 if out_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if out_resp.drag_started() {
+                if out_resp.drag_started_by(egui::PointerButton::Primary) {
                     new_wire_start = Some((ActiveWire::FromOut(n.id), false));
                 }
                 if out_resp.clicked() {
@@ -625,9 +624,86 @@ impl VoiceApp {
             }
         }
 
+        canvas.glide |= self.ch.canvas.glide;
+        canvas.by_hand = connect_pair.is_some();
+        self.ch.canvas = canvas;
         if let Some(k) = flip {
             self.toggle_stage(k);
         }
+    }
+
+    /// Draws a box: its name, its setting and its wave.
+    #[allow(clippy::too_many_arguments)]
+    fn box_ui(&self, ui: &egui::Ui, p: &egui::Painter, pal: Palette, n: &BlueprintNode, rect: Rect, z: f32, look: BoxLook) {
+        let BoxLook { place, wired, border, col, stats } = look;
+        let ink = WaveInk::new(pal, self.s.muted);
+        let has_in = n.kind != BlueprintKind::Input;
+        let has_out = !matches!(n.kind, BlueprintKind::Output | BlueprintKind::Studio);
+        let on = self.stage_on(n.kind) && !(self.s.bypass && n.kind.as_stage().is_some());
+        let border = if border != Color32::PLACEHOLDER {
+            border
+        } else if on && (place.is_some() || n.kind == BlueprintKind::Studio) {
+            pal.ink
+        } else {
+            pal.border
+        };
+        p.rect_filled(rect.translate(egui::Vec2::splat(5.0 * z)), 0.0, Color32::from_black_alpha(if pal.dark { 115 } else { 33 }));
+        p.rect_filled(rect, 0.0, pal.recessed);
+        let head = Rect::from_min_size(rect.min, egui::vec2(rect.width(), (HEAD_H * z).round()));
+        let light = if pal.dark { pal.ink } else { Color32::from_rgb(240, 236, 227) };
+        let (fill, fg) = match n.kind {
+            _ if !on => (pal.raise2(), pal.dim()),
+            BlueprintKind::Input | BlueprintKind::Output => (pal.ink, pal.bg),
+            BlueprintKind::Denoise => (pal.amber, pal.on_accent()),
+            BlueprintKind::Eq | BlueprintKind::DynEq => (pal.ok, pal.on_accent()),
+            _ => (pal.slate(), light),
+        };
+        p.rect_filled(head, 0.0, fill);
+        let fs = (13.0 * z).max(6.0);
+        let sw = Self::has_switch(n.kind);
+        let room = head.width() - (if sw { 58.0 } else { 20.0 }) * z;
+        let name = stage_words(n.kind).0;
+        p.text(Pos2::new(rect.left() + 10.0 * z, head.center().y), egui::Align2::LEFT_CENTER, cut_text(p, name, fs, room), mono(fs), fg);
+        // The key setting, between the names of the pins
+        let reading = if n.kind == BlueprintKind::Studio {
+            "Booth, Audiobook".to_string()
+        } else if place.is_some() || n.kind == BlueprintKind::Input {
+            self.stage_reading(n.kind)
+        } else if wired {
+            "No sound".to_string()
+        } else {
+            "Not wired".to_string()
+        };
+        let row_y = rect.top() + (HEAD_H + 21.0) * z;
+        let (l, r) = (rect.left() + if has_in { 34.0 } else { 10.0 } * z, rect.right() - if has_out { 40.0 } else { 10.0 } * z);
+        let fs = fit_font_size(measure_mono_text_w(ui, &reading, 13.0) * z, r - l, 13.0 * z, 9.5 * z);
+        p.text(Pos2::new((l + r) * 0.5, row_y), egui::Align2::CENTER_CENTER, cut_text(p, &reading, fs, r - l + 1.0), mono(fs), if on { pal.ink } else { pal.faint() });
+        if z >= 0.5 {
+            let f = mono(10.0 * z);
+            if has_in {
+                p.text(Pos2::new(rect.left() + 14.0 * z, pin_in(rect, z).y), egui::Align2::LEFT_CENTER, "IN", f.clone(), pal.dim());
+            }
+            if has_out {
+                p.text(Pos2::new(rect.right() - 14.0 * z, pin_in(rect, z).y), egui::Align2::RIGHT_CENTER, "OUT", f, pal.dim());
+            }
+        }
+        if n.kind != BlueprintKind::Studio {
+            let half = 21.0 * z;
+            let mid = (rect.top() + (HEAD_H + 42.0 + 21.0) * z).round();
+            let (x0, x1) = (rect.left() + 10.0 * z, rect.right() - 10.0 * z);
+            match (stats, col) {
+                (Some(st), Some(c)) => {
+                    let cell = (3.0 * z).max(2.0);
+                    let at = Place { id: ("box", n.id as usize), x0, x1, run: (x0, x1), mid, half, cell, zoom: z, newest: Side::Left };
+                    self.live_wave(p, &st.stages, *c, at, pal.dim(), (ink, ink, 0), |_| ink);
+                    if !on {
+                        p.rect_filled(Rect::from_min_max(Pos2::new(x0, mid - half), Pos2::new(x1, mid + half)), 0.0, alpha(pal.recessed, 0.6));
+                    }
+                }
+                _ => dotted_line(p, x0, x1, mid, pal.faint()),
+            }
+        }
+        p.rect_stroke(rect, 0.0, Stroke::new(2.0, border), egui::StrokeKind::Inside);
     }
 
     /// Zooms by `by`, keeping the spot `at` (from the corner of the canvas) where it is.
@@ -715,14 +791,16 @@ impl VoiceApp {
         }
         let mid = canvas.size() * 0.5;
         let z = self.graph_zoom;
-        if btn(ui, pal, "zoom_in", place(zoom_w, -2.0), Some(Ic::Plus), "", FS, Look::Outline, z < *ZOOM.end() - 1e-3).on_hover_text("Zoom in").clicked() {
+        if btn(ui, pal, "zoom_in", place(zoom_w, -2.0), Some(Ic::PlusTurned(0.0)), "", FS, Look::Outline, z < *ZOOM.end() - 1e-3).on_hover_text("Zoom in").clicked() {
             self.zoom_canvas(1.12, mid);
+            self.ch.canvas.glide = true;
         }
         if btn(ui, pal, "zoom_all", place(pct_w, -2.0), None, &format!("{:.0}%", z * 100.0), FS, Look::Outline, true).on_hover_text("Show every box").clicked() {
             self.fit_view();
         }
         if btn(ui, pal, "zoom_out", place(zoom_w, 0.0), Some(Ic::Minimize), "", FS, Look::Outline, z > *ZOOM.start() + 1e-3).on_hover_text("Zoom out").clicked() {
             self.zoom_canvas(1.0 / 1.12, mid);
+            self.ch.canvas.glide = true;
         }
     }
 }

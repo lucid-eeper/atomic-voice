@@ -19,6 +19,9 @@ pub(super) struct Rig {
     pub(super) frame: eframe::Frame,
     pub(super) time: f64,
     pub(super) size: egui::Vec2,
+    /// Pixels for each point of the screen, and the pictures the app made, for `shots`.
+    pub(super) dense: f32,
+    pub(super) film: Option<super::shots::Film>,
 }
 
 impl Rig {
@@ -36,18 +39,43 @@ impl Rig {
             #[cfg(windows)]
             crate::tray::SystemTray::idle(),
         );
-        let mut r = Rig { app, ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), time: 0.0, size: egui::vec2(1440.0, 900.0) };
+        let mut r = Rig { app, ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), time: 0.0, size: egui::vec2(1440.0, 900.0), dense: 1.0, film: None };
         r.rest();
         r
     }
 
-    pub(super) fn step(&mut self, mods: Modifiers, mut events: Vec<Event>) {
+    pub(super) fn step(&mut self, mods: Modifiers, events: Vec<Event>) {
+        self.draw(mods, events);
+    }
+
+    /// Every text the next frame shows.
+    pub(super) fn words(&mut self) -> Vec<String> {
+        fn collect(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in &self.draw(NONE, vec![]).shapes {
+            collect(&s.shape, &mut out);
+        }
+        out
+    }
+
+    pub(super) fn draw(&mut self, mods: Modifiers, mut events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(mods));
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.dense);
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
+        if let Some(film) = &mut self.film {
+            film.take_in(&out.textures_delta);
+        }
         out.textures_delta.clear();
+        out
     }
 
     /// Long enough that the next click is not a double click.
@@ -55,8 +83,21 @@ impl Rig {
         for _ in 0..3 {
             self.step(NONE, vec![]);
         }
+        self.settle();
         self.time += 1.0;
         self.step(NONE, vec![]);
+        self.settle();
+    }
+
+    /// Until nothing moves any more, which must not take long.
+    pub(super) fn settle(&mut self) {
+        let mut n = 0;
+        self.step(NONE, vec![]);
+        while super::moves::moving(&self.ctx) {
+            self.step(NONE, vec![]);
+            n += 1;
+            assert!(n < 150, "something never stops moving");
+        }
     }
 
     pub(super) fn click_with(&mut self, mods: Modifiers, button: PointerButton, pos: Pos2) {
@@ -360,6 +401,82 @@ fn zoom_follows_the_pointer_and_the_canvas_can_be_moved() {
     r.drag(p, p + egui::vec2(50.0, 30.0));
     assert!((r.app.graph_pan - home).length() > 30.0 && r.app.marquee_start.is_none(), "{:?}", r.app.graph_pan);
     assert_eq!(r.graph(), saved, "looking around changes nothing");
+}
+
+/// Everything on the canvas a drag with the left button could have changed.
+fn untouched(r: &Rig) -> impl PartialEq + std::fmt::Debug {
+    (r.graph(), r.app.undo_stack.len(), r.app.selected_node_id, r.app.selected_nodes.clone(), r.app.active_wire.is_some(), r.app.marquee_start.is_some(), r.app.menu.is_some())
+}
+
+#[test]
+fn holding_the_right_button_moves_the_canvas_and_nothing_on_it() {
+    let by = egui::vec2(50.0, 25.0);
+    type Spot = fn(&Rig) -> Pos2;
+    let spots: [(&str, Spot); 5] = [
+        ("empty", |r| r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0)),
+        ("box", |r| r.grab(Gate)),
+        ("wire", |r| r.mid_wire(Denoise, Gate)),
+        ("in pin", |r| r.inp(Gate)),
+        ("out pin", |r| r.out(Gate)),
+    ];
+    for (name, spot) in spots {
+        for snap in [false, true] {
+            let mut r = Rig::new(ChainView::Boxes);
+            // Off the grid, so a snap at the end of the drag would show.
+            let id = r.id(Gate);
+            r.app.s.graph_nodes.iter_mut().find(|n| n.id == id).unwrap().x += 0.013;
+            r.app.snap_grid = snap;
+            r.rest();
+            let (home, before, at) = (r.app.graph_pan, untouched(&r), spot(&r));
+            r.drag_with(NONE, PointerButton::Secondary, at, at + by);
+            assert!((r.app.graph_pan - home - by).length() < 1.0, "{name}: {:?}", r.app.graph_pan - home);
+            assert_eq!(untouched(&r), before, "{name}, snap {snap}");
+            assert!(!r.app.panning_graph, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_right_click_that_trembles_is_still_a_click() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let home = r.app.graph_pan;
+    let free = r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0);
+    r.drag_with(NONE, PointerButton::Secondary, free, free + egui::vec2(2.0, 1.0));
+    assert!(matches!(r.app.menu, Some((Menu::AddEffect, _))) && r.app.graph_pan == home);
+}
+
+#[test]
+fn a_right_drag_that_begins_beside_the_canvas_or_in_a_menu_moves_nothing() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let home = r.app.graph_pan;
+    let free = r.rect(Comp).center_bottom() + egui::vec2(100.0, 60.0);
+    r.drag_with(NONE, PointerButton::Secondary, Pos2::new(free.x, 20.0), free);
+    assert_eq!(r.app.graph_pan, home, "from the top bar");
+    r.click_with(NONE, PointerButton::Secondary, free);
+    let at = r.menu_rect(Menu::AddEffect).center();
+    r.drag_with(NONE, PointerButton::Secondary, at, at + egui::vec2(60.0, 30.0));
+    assert_eq!(r.app.graph_pan, home, "from the menu");
+}
+
+#[test]
+fn the_right_button_does_not_join_in_while_the_left_one_drags() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let (home, at) = (r.app.graph_pan, r.grab(Gate));
+    let before = r.rect(Gate).min;
+    let press = |button, pos, pressed| Event::PointerButton { pos, button, pressed, modifiers: NONE };
+    r.step(NONE, vec![Event::PointerMoved(at)]);
+    r.step(NONE, vec![press(PointerButton::Primary, at, true)]);
+    r.step(NONE, vec![Event::PointerMoved(at + egui::vec2(20.0, 0.0))]);
+    r.step(NONE, vec![press(PointerButton::Secondary, at + egui::vec2(20.0, 0.0), true)]);
+    for x in [30.0, 40.0] {
+        r.step(NONE, vec![Event::PointerMoved(at + egui::vec2(x, 0.0))]);
+    }
+    let end = at + egui::vec2(40.0, 0.0);
+    r.step(NONE, vec![press(PointerButton::Primary, end, false)]);
+    r.step(NONE, vec![press(PointerButton::Secondary, end, false)]);
+    r.rest();
+    assert_eq!(r.app.graph_pan, home);
+    assert!((r.rect(Gate).min.x - before.x - 40.0).abs() < 8.0, "the box went with the left button");
 }
 
 #[test]

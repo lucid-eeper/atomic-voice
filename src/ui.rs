@@ -35,6 +35,12 @@ mod ui_log;
 mod fxui;
 #[path = "ui_shell.rs"]
 mod shell;
+#[path = "ui_move.rs"]
+mod moves;
+#[path = "ui_tabs.rs"]
+mod tabs;
+#[path = "ui_lanes.rs"]
+mod lanes;
 #[path = "ui_steady.rs"]
 mod steady;
 #[path = "ui_chain.rs"]
@@ -57,8 +63,12 @@ mod bookout_ui;
 mod redo_ui;
 #[path = "ui_apps.rs"]
 mod apps_ui;
+#[path = "ui_micsetup.rs"]
+mod micsetup;
 #[path = "ui_booth.rs"]
 mod booth;
+#[path = "ui_phones.rs"]
+mod phones_ui;
 #[path = "ui_settings.rs"]
 mod settings_ui;
 use settings_ui::{ink_switch, settings_row};
@@ -66,9 +76,20 @@ use settings_ui::{ink_switch, settings_row};
 #[path = "ui_boxes_tests.rs"]
 mod boxes_tests;
 #[cfg(test)]
+#[path = "ui_phones_tests.rs"]
+mod phones_tests;
+#[cfg(test)]
 #[path = "ui_pages_tests.rs"]
 mod pages_tests;
-
+#[cfg(test)]
+#[path = "ui_move_tests.rs"]
+mod move_tests;
+#[cfg(test)]
+#[path = "ui_shots.rs"]
+mod shots;
+#[cfg(test)]
+#[path = "ui_monkey.rs"]
+mod monkey;
 const SETTINGS_KEY: &str = "voice-settings";
 const BOOK_FONT: &str = "Literata";
 const BOOK_BOLD: &str = "Literata Bold";
@@ -150,7 +171,9 @@ enum AppPage {
     Audiobook,
     Booth,
     Edit,
-    /// The + tab: lists workspaces to open or close.
+    /// Sound effects for the headphones.
+    Headphones,
+    /// Settings (the list of the + tab opens the other pages).
     Workspaces,
 }
 
@@ -161,6 +184,7 @@ impl AppPage {
             AppPage::Audiobook => "AUDIOBOOK",
             AppPage::Booth => "BOOTH",
             AppPage::Edit => "EDIT",
+            AppPage::Headphones => "HEADPHONES",
             AppPage::Workspaces => "SETTINGS",
         }
     }
@@ -252,6 +276,23 @@ pub struct VoiceApp {
     state: EngineState,
     inputs: Vec<String>,
     outputs: Vec<String>,
+    /// The mic our plugin is set up on (cable-free mode); `None` without the plugin.
+    plugin_mic: Option<String>,
+    /// The plugin's own setup: its files are there, Windows undid part of it, and its pop-up.
+    mic_setup_there: bool,
+    mic_setup_broken: Arc<AtomicBool>,
+    mic_setup: Option<micsetup::MicSetup>,
+    ph: phones_ui::PhonesPage,
+    /// 3D sound through the virtual cable, while it is on, and when to try again after a fault.
+    room: Option<crate::room3d::Route>,
+    room_again: Option<std::time::Instant>,
+    /// What went wrong last, until it works again.
+    room_fault: Option<String>,
+    room_tidied: bool,
+    /// The app is closing.
+    room_over: bool,
+    /// The mute the plugin was last told while the audio is off.
+    mute_told: Option<bool>,
     asio_drivers: Vec<String>,
     applied_theme: Option<(Theme, bool)>,
     page: AppPage,
@@ -276,6 +317,8 @@ pub struct VoiceApp {
     focus_new_preset: bool,
     ch: chainui::ChainUi,
     /// Testing aid, see `shot::Poke`.
+    /// What moves and is kept between frames.
+    mv: moves::Kept,
     poke: Option<crate::shot::Poke>,
     book_show_chapters: bool,
     recorded_sentences: std::collections::HashSet<usize>,
@@ -469,7 +512,13 @@ impl VoiceApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let saved: Option<Settings> = cc.storage.and_then(|st| eframe::get_value(st, SETTINGS_KEY));
         let first_run = saved.is_none();
-        let mut s: Settings = saved.unwrap_or_default();
+        if let Some(t) = cc.storage.filter(|_| first_run).and_then(|st| st.get_string(SETTINGS_KEY)) {
+            // Settings of another version or damaged ones: they are about to be replaced.
+            if let Some(d) = play::app_data_dir() {
+                let _ = std::fs::write(d.join("settings-unreadable.txt"), t);
+            }
+        }
+        let mut s: Settings = saved.unwrap_or_default().repaired();
         if first_run {
             // New installs start with only Chain; Audiobook and Booth are opened from the + tab.
             // Existing users keep the tabs they had (missing fields default to open).
@@ -558,6 +607,7 @@ impl VoiceApp {
         std::thread::spawn(|| tools::delete_old_recordings(&std::env::temp_dir(), if std::env::var_os("AV_TEST_PROFILE").is_some() { Duration::from_secs(3600) } else { Duration::ZERO }));
         crate::audio_watch::start();
         app.refresh_devices();
+        app.look_at_mic_setup();
         app.apply_test_env();
         app.watch_apps(&cc.egui_ctx);
         if app.s.start_on_launch && !crate::test_build::ON && app.devices_ready() && app.rv.demo.is_none() {
@@ -586,6 +636,17 @@ impl VoiceApp {
             state: EngineState::Stopped,
             inputs: vec![],
             outputs: vec![],
+            plugin_mic: None,
+            room: None,
+            room_again: None,
+            room_fault: None,
+            room_tidied: false,
+            room_over: false,
+            mic_setup_there: false,
+            mic_setup_broken: Arc::default(),
+            mic_setup: None,
+            ph: Default::default(),
+            mute_told: None,
             asio_drivers: vec![],
             applied_theme: None,
             // `--workspaces` opens on the Workspaces page (used to check its layout).
@@ -687,6 +748,7 @@ impl VoiceApp {
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),
+            mv: Default::default(),
             poke: crate::shot::Poke::from_env(),
             drag_eq_band: None,
             selected_eq_band: 0,
@@ -929,7 +991,7 @@ impl VoiceApp {
             format!("NVIDIA driver setting {} ({from})", if allow { "allowed" } else { "not allowed" }),
         );
         #[cfg(windows)]
-        if std::env::var_os("AV_NO_NV_PROFILE").is_none() {
+        if std::env::var_os("AV_NO_NV_PROFILE").is_none() && !crate::hands::off() {
             let rtx = NsMode::from_u32(self.s.ns_mode).is_nvidia();
             std::thread::spawn(move || {
                 let r = if allow && rtx {
@@ -1018,6 +1080,9 @@ impl VoiceApp {
         if self.s.ws_edit {
             tabs.push(AppPage::Edit);
         }
+        if self.s.ws_headphones {
+            tabs.push(AppPage::Headphones);
+        }
         tabs
     }
 
@@ -1026,6 +1091,7 @@ impl VoiceApp {
             AppPage::Audiobook => self.s.ws_audiobook,
             AppPage::Booth => self.s.ws_booth,
             AppPage::Edit => self.s.ws_edit,
+            AppPage::Headphones => self.s.ws_headphones,
             AppPage::Chain | AppPage::Workspaces => true,
         }
     }
@@ -1038,6 +1104,7 @@ impl VoiceApp {
             }
             AppPage::Booth => self.s.ws_booth = true,
             AppPage::Edit => self.s.ws_edit = true,
+            AppPage::Headphones => self.s.ws_headphones = true,
             _ => {}
         }
         self.page = pg;
@@ -1061,6 +1128,7 @@ impl VoiceApp {
                 self.reader_follower = VoiceFollower::default();
             }
             AppPage::Booth => self.s.ws_booth = false,
+            AppPage::Headphones => self.s.ws_headphones = false,
             AppPage::Edit if self.s.ws_edit => {
                 self.s.ws_edit = false;
                 self.edit_close();
@@ -1134,6 +1202,7 @@ impl VoiceApp {
         match reader::load_file(path) {
             Ok((title, text)) => {
                 self.s.ws_audiobook = true;
+                play::keep_older_takes(path, &text);
                 self.load_reader_text(title, text, path.display().to_string());
                 self.page = AppPage::Audiobook;
             }
@@ -1150,8 +1219,14 @@ impl VoiceApp {
         asio_drivers: Vec<String>,
         preserve_missing: bool,
     ) {
+        // A mic that was plugged in again may have got its settings back from Windows.
+        let plugged = self.plugin_mic.as_ref().is_some_and(|m| inputs.contains(m) && !self.inputs.contains(m));
         self.inputs = inputs;
         self.outputs = outputs;
+        self.plugin_mic = crate::mic_link::plugin_mic(self.plugin_mic.take().or_else(|| Some(self.s.input_device.clone())));
+        if plugged {
+            self.look_at_mic_setup();
+        }
         self.asio_drivers = asio_drivers;
         // Windows renames a device that comes back on another USB port ("2- Yeti ..."):
         // follow the new name instead of treating the mic as missing.
@@ -1234,11 +1309,18 @@ impl VoiceApp {
     }
 
     fn devices_ready(&self) -> bool {
-        !self.mic_name().is_empty() && !self.s.output_device.is_empty()
+        !self.mic_name().is_empty() && (self.cable_free() || !self.s.output_device.is_empty())
+    }
+
+    /// The voice goes back into the mic itself, and no virtual cable is used.
+    fn cable_free(&self) -> bool {
+        self.s.mic_plugin && self.plugin_mic.is_some()
     }
 
     fn mic_name(&self) -> String {
-        if self.s.input_mode == InputMode::Asio {
+        if let (true, Some(mic)) = (self.s.mic_plugin, &self.plugin_mic) {
+            mic.clone()
+        } else if self.s.input_mode == InputMode::Asio {
             self.s.asio_device.clone()
         } else {
             self.s.input_device.clone()
@@ -1249,7 +1331,7 @@ impl VoiceApp {
         (
             self.mic_name(),
             self.s.asio_buffer,
-            self.s.output_device.clone(),
+            if self.cable_free() { String::new() } else { self.s.output_device.clone() },
             self.active_monitor(),
             self.s.input_mode,
         )
@@ -1281,6 +1363,12 @@ impl VoiceApp {
         self.wave_restarted();
         self.last_cb_count = 0;
         self.last_cb_advance = std::time::Instant::now();
+        #[cfg(test)]
+        if crate::hands::off() {
+            let (stats, info, rec, stop) = crate::engine::pretend::start(self.params.clone());
+            self.state = EngineState::Running { stats, info, rec, stop, devices: self.device_choice() };
+            return;
+        }
         let cfg = EngineConfig {
             backend: Backend::Wasapi,
             input_mode: self.s.input_mode,
@@ -1300,6 +1388,7 @@ impl VoiceApp {
             cable_target_ms: 6.0,
             monitor_target_ms: 4.0,
             cable_exclusive: self.s.cable_exclusive,
+            mic_plugin: self.cable_free(),
             with_dfn: true,
             speech_tx: Some(self.speech.audio_sender()),
             #[cfg(feature = "ai-voice")]
@@ -1400,6 +1489,32 @@ impl VoiceApp {
         }
     }
 
+    /// Restarts the sound when another device was chosen (by the user, or a backup headphone
+    /// after the first went away) and when the ASIO driver asks for it.
+    fn restart_if_devices_changed(&mut self) {
+        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer,
+        // or when the ASIO driver's own settings changed.
+        if let EngineState::Running { devices, stats, .. } = &self.state {
+            let driver_reset = stats.driver_reset.swap(false, Ordering::Relaxed)
+                && self.last_start.elapsed() > Duration::from_secs(2);
+            if driver_reset {
+                // The file may have been edited by hand: read it again.
+                self.flex_cfg = None;
+            }
+            if (*devices != self.device_choice() || self.restart_pending || driver_reset) && self.devices_ready() {
+                self.start();
+            }
+        }
+        // After a failed start, changing the mode or a device tries again right away.
+        if matches!(self.state, EngineState::Failed(_))
+            && ((self.failed_choice.is_some() && self.failed_choice != Some(self.device_choice())) || self.restart_pending)
+            && self.devices_ready()
+        {
+            self.failed_choice = None;
+            self.start();
+        }
+    }
+
     fn poll_engine(&mut self) {
         self.poll_hotplug_devices();
         self.tick_log();
@@ -1436,7 +1551,7 @@ impl VoiceApp {
                 };
                 // EXCLUSIVE refused: keep the mic working on LOW LATENCY and say why.
                 if let EngineState::Failed(e) = &self.state {
-                    if self.s.input_mode == InputMode::Exclusive {
+                    if self.s.input_mode == InputMode::Exclusive && !self.cable_free() {
                         // The log never holds device names, so say only which kind of refusal.
                         // Windows error codes can arrive as raw numbers: 0x8889000E (-2004287474)
                         // = exclusive use not allowed, 0x8889000A (-2004287478) = device in use.
@@ -1489,7 +1604,7 @@ impl VoiceApp {
         // The engine reopens a lost mic by itself (WASAPI modes) and only reports an error
         // here when that did not work for 20 s or the virtual mic output died. ASIO mics are
         // still watched here.
-        let asio = self.s.input_mode == InputMode::Asio;
+        let asio = self.s.input_mode == InputMode::Asio && !self.cable_free();
         let disconnect_msg = if let EngineState::Running { stats, .. } = &self.state {
             let stream_err = stats.stream_error.lock().ok().and_then(|g| g.clone());
             let cbs = stats.input_callbacks.load(Ordering::Relaxed);
@@ -1559,24 +1674,29 @@ impl VoiceApp {
         if devices_changed {
             self.reconnect_tries = 0;
         }
+        // Another app can hold a device for hours, and Windows says nothing when it lets go.
+        // Not for ASIO drivers that cannot start: some show a message box every time.
+        let keep_trying = matches!(&self.state, EngineState::Failed(e) if !e.contains("ASIO"));
         if self.auto_reconnect
             && matches!(self.state, EngineState::Failed(_))
-            && self.reconnect_tries < 12
+            && (self.reconnect_tries < 12 || keep_trying)
             && (self.last_reconnect_try.elapsed() >= self.reconnect_wait
                 || (devices_changed && self.last_reconnect_try.elapsed() >= Duration::from_millis(700)))
         {
             let input_ok = if asio {
                 self.asio_drivers.contains(&self.s.asio_device)
             } else {
-                devices::find_in_list(&self.inputs, &self.s.input_device).is_some()
+                devices::find_in_list(&self.inputs, &self.mic_name()).is_some()
             };
-            let output_ok = devices::find_in_list(&self.outputs, &self.s.output_device).is_some();
+            let output_ok = self.cable_free() || devices::find_in_list(&self.outputs, &self.s.output_device).is_some();
             if input_ok && output_ok {
                 self.last_reconnect_try = std::time::Instant::now();
                 self.reconnect_tries += 1;
                 // 2, 4, 8, 16, then every 30 s while it keeps failing with the devices present.
-                self.reconnect_wait = (self.reconnect_wait * 2).min(Duration::from_secs(30));
-                crate::applog::event("audio", format!("Trying to start audio again (try {})", self.reconnect_tries));
+                self.reconnect_wait = (self.reconnect_wait * 2).min(Duration::from_secs(if self.reconnect_tries < 12 { 30 } else { 60 }));
+                if self.reconnect_tries <= 12 || self.reconnect_tries.is_power_of_two() {
+                    crate::applog::event("audio", format!("Trying to start audio again (try {})", self.reconnect_tries));
+                }
                 self.start();
             }
         }
@@ -1874,10 +1994,15 @@ fn scrub_bar(
         let col = if enabled { pal.ink } else { pal.faint() };
         let val = fmt(*value);
         if label.is_empty() {
-            // A bar without words only tells its value while it is being used.
-            if hot {
-                paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
+            // A bar without words has its value in the middle. Behind it the bar goes on
+            // without its dots and handle, so the digits stay clear.
+            let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x.min(inner.width());
+            let plate = snap_rect(Rect::from_center_size(inner.center(), egui::vec2(vw + 8.0, 18.0)));
+            if enabled && edge > plate.left() - 1.0 {
+                p.rect_filled(plate, 0.0, pal.recessed);
+                p.rect_filled(plate.intersect(Rect::everything_left_of(edge)), 0.0, pal.bar_fill());
             }
+            paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
             return;
         }
         let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x;
@@ -2231,7 +2356,7 @@ mod prof {
             h.1 += 1;
             let start = *h.0.get_or_insert_with(Instant::now);
             if start.elapsed() >= Duration::from_secs(3) {
-                eprintln!("[prof] hidden in tray: {} logic passes in {:.1} s", h.1, start.elapsed().as_secs_f32());
+                crate::say!("[prof] hidden in tray: {} logic passes in {:.1} s", h.1, start.elapsed().as_secs_f32());
                 *h = (Some(Instant::now()), 0);
             }
         });
@@ -2269,11 +2394,11 @@ mod prof {
                     p.1 = Duration::ZERO;
                     p.2 = Duration::ZERO;
                 });
-                eprintln!("{line}");
+                crate::say!("{line}");
                 CAUSES.with(|m| {
                     let mut v: Vec<_> = m.borrow().iter().map(|(k, n)| (*n, k.clone())).collect();
                     v.sort_by(|x, y| y.0.cmp(&x.0));
-                    for (n, k) in v.iter().take(6) { eprintln!("    repaint x{n}: {k}"); }
+                    for (n, k) in v.iter().take(6) { crate::say!("    repaint x{n}: {k}"); }
                     m.borrow_mut().clear();
                 });
                 *a = (Some(Instant::now()), Default::default(), 0, 0.0);
@@ -2346,6 +2471,16 @@ impl VoiceApp {
     /// Before this existed, a mic lost while the app sat in the tray was only reconnected once
     /// the window was opened again, and `--quit` from the tray was ignored.
     fn background_tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // The engine tells the plugin while it runs. Without it, opening the mic again must
+        // still work, or it would stay closed for every app.
+        let off = matches!(self.state, EngineState::Stopped | EngineState::Failed(_));
+        let tell = (off && self.cable_free()).then_some(self.s.muted);
+        if tell != self.mute_told {
+            self.mute_told = tell;
+            if let Some(m) = tell {
+                crate::mic_link::mute_while_off(m);
+            }
+        }
         // Re-check every 6 hours: the app often lives in the tray for days.
         if self.s.auto_check_updates && self.last_update_check.elapsed() > Duration::from_secs(6 * 3600) {
             self.last_update_check = std::time::Instant::now();
@@ -2381,12 +2516,14 @@ impl VoiceApp {
                 crate::tray::TrayCmd::QuitIfIdle
                     if matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording()) =>
                 {
-                    eprintln!("quit request ignored: recording");
+                    crate::say!("quit request ignored: recording");
                 }
                 crate::tray::TrayCmd::Quit | crate::tray::TrayCmd::QuitIfIdle => {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.close_tool();
                     self.stop();
+                    // Puts the cable's own format back.
+                    (self.room, self.room_over) = (None, true);
                     if let Some(st) = frame.storage_mut() {
                         eframe::App::save(self, st);
                         st.flush();
@@ -2405,6 +2542,7 @@ impl VoiceApp {
         if let crate::updater::UpdateState::ReadyToRestart(installer_path) = self.updater.state() {
             self.close_tool();
             self.stop();
+            (self.room, self.room_over) = (None, true);
             if !self.update_launched {
                 self.update_launched = true;
                 crate::applog::end_session("restarting to install an update");
@@ -2453,6 +2591,7 @@ impl VoiceApp {
         if !ui_active {
             // Keep integrated loudness counting while the window is hidden, and keep this
             // running twice a second so a lost mic is noticed and reconnected.
+            self.restart_if_devices_changed();
             if let EngineState::Running { stats, .. } = &self.state {
                 self.rv.drain(stats);
             }
@@ -2679,6 +2818,7 @@ impl VoiceApp {
         }
 
         self.apply_theme(&ctx);
+        self.begin_moves(&ctx, self.last_frame.elapsed().as_secs_f64());
         self.log_window(&ctx);
         self.tick_playback(&ctx);
         self.tick_takes(&ctx);
@@ -2686,6 +2826,8 @@ impl VoiceApp {
         self.tick_words();
         self.tick_pdf(&ctx);
         self.tick_edit(&ctx);
+        self.tick_mic_setup();
+        self.tick_phones();
         self.tick_self_screenshot(&ctx);
         self.poll_mute_key_capture(&ctx);
         let since = self.last_frame.elapsed().as_secs_f64();
@@ -2703,6 +2845,10 @@ impl VoiceApp {
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true)) || real::pace_logged();
             let busy = self.punch_roll_until.is_some() || self.master_rx.is_some();
             self.next_frame(&ctx, focused, busy);
+        } else if matches!(self.state, EngineState::Failed(_)) {
+            // `background_tick` runs with each frame, and it is what tries again and sees
+            // devices come back. Nobody may be moving the mouse.
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
 
         self.anim_t += dt;
@@ -2830,7 +2976,7 @@ impl VoiceApp {
                 self.gate_wave.push_back((self.meter_in, self.meter_out, self.gate_open));
             }
 
-            self.tick_motion(&ctx, since);
+            self.tick_motion(since);
 
             // Poll offline Windows spoken-word recognizer and align against the active book/script
             let follower_active = self.s.reader_follow_voice
@@ -2899,27 +3045,7 @@ impl VoiceApp {
             let _ = self.speech.poll();
         }
 
-        // Seamless live restart when user switches ASIO/WASAPI driver, mode, or buffer,
-        // or when the ASIO driver's own settings changed.
-        if let EngineState::Running { devices, stats, .. } = &self.state {
-            let driver_reset = stats.driver_reset.swap(false, Ordering::Relaxed)
-                && self.last_start.elapsed() > Duration::from_secs(2);
-            if driver_reset {
-                // The file may have been edited by hand: read it again.
-                self.flex_cfg = None;
-            }
-            if (*devices != self.device_choice() || self.restart_pending || driver_reset) && self.devices_ready() {
-                self.start();
-            }
-        }
-        // After a failed start, changing the mode or a device tries again right away.
-        if matches!(self.state, EngineState::Failed(_))
-            && ((self.failed_choice.is_some() && self.failed_choice != Some(self.device_choice())) || self.restart_pending)
-            && self.devices_ready()
-        {
-            self.failed_choice = None;
-            self.start();
-        }
+        self.restart_if_devices_changed();
 
         prof::add("pre", t_frame.elapsed());
         let t_bar = std::time::Instant::now();
@@ -2930,6 +3056,8 @@ impl VoiceApp {
         prof::add("bar", t_bar.elapsed());
         if self.add_menu_open {
             self.add_menu_ui(&ctx, pal);
+        } else {
+            self.mv.add.closed(&ctx);
         }
         self.focus_ring_ui(&ctx, pal);
         if self.setup_step.is_some() {
@@ -2937,6 +3065,7 @@ impl VoiceApp {
         } else if self.s.nv_profile_consent.is_none() && NsMode::from_u32(self.s.ns_mode).is_nvidia() {
             self.nv_profile_prompt_ui(&ctx, pal);
         }
+        self.mic_setup_ui(&ctx, pal);
         // --- Active Page -----------------------------------------------------
         let t_page = std::time::Instant::now();
         // The new pages draw right up to the window's edges; the others keep a margin.
@@ -2949,6 +3078,7 @@ impl VoiceApp {
                 AppPage::Audiobook => self.audiobook_page_ui(ui, pal),
                 AppPage::Booth => self.booth_page_ui(ui, pal),
                 AppPage::Edit => self.edit_page_ui(ui, pal),
+                AppPage::Headphones => self.phones_page_ui(ui, pal),
                 AppPage::Workspaces => self.settings_page_ui(ui, pal),
             });
         prof::add("page", t_page.elapsed());
@@ -2983,6 +3113,7 @@ impl VoiceApp {
         }
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chassis_edge")))
             .rect_stroke(vp_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+        self.finish_moves(&ctx);
     }
 }
 
@@ -3538,6 +3669,9 @@ pub fn run() -> eframe::Result {
     let storage_file = std::env::var_os("AV_TEST_PROFILE")
         .map(|d| PathBuf::from(d).join("app.ron"))
         .or_else(|| eframe::storage_dir("Atomic Voice").map(|d| d.join("app.ron")));
+    if let Some(p) = &storage_file {
+        crate::settings::keep_copy(p);
+    }
     #[cfg(windows)]
     {
         // RTX noise removal needs the GPU at full clock; see nvprofile.rs.
@@ -3581,6 +3715,9 @@ pub fn run() -> eframe::Result {
 }
 
 fn open_folder(dir: &std::path::Path) {
+    if crate::hands::off() {
+        return;
+    }
     let _ = std::fs::create_dir_all(dir);
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
@@ -3590,6 +3727,9 @@ fn open_folder(dir: &std::path::Path) {
 
 /// Opens the app folder with THIRD_PARTY_LICENSES.md selected (the installer puts the licence files next to the exe).
 fn open_licences_folder() {
+    if crate::hands::off() {
+        return;
+    }
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
     let file = dir.join("THIRD_PARTY_LICENSES.md");
     #[cfg(windows)]
@@ -3699,6 +3839,7 @@ impl VoiceApp {
         ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
             if ink_button(ui, pal, "EDIT FILE", false, true, 32.0)
+                && !crate::hands::off()
                 && (fx::config_path().is_some_and(|p| p.exists()) || fx::save(&cfg).is_ok()) {
                     if let Some(p) = fx::config_path() {
                         let _ = std::process::Command::new("notepad.exe").arg(p).spawn();

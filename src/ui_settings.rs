@@ -3,7 +3,7 @@
 use super::shell::*;
 use super::*;
 use crate::models::PackState;
-use crate::settings::{VisualStyle, VoicePictures, WaveMotion, WaveSpeed};
+use crate::settings::{AnimationSpeed, VisualStyle, VoicePictures, WaveMotion, WaveSpeed};
 
 /// A paragraph with a little air between its lines.
 fn text(ui: &egui::Ui, t: &str, size: f32, col: Color32, w: f32) -> Arc<egui::Galley> {
@@ -111,7 +111,7 @@ pub(super) fn ink_switch(ui: &mut egui::Ui, pal: Palette, on: &mut bool) -> bool
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    paint_switch(ui.painter(), pal, snap_rect(r), 1.2, *on, resp.hovered());
+    paint_switch(ui.painter(), pal, snap_rect(r), 1.2, moves::switch(ui.ctx(), resp.id, *on), resp.hovered());
     let label = if *on { "On" } else { "Off" };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
     resp.on_hover_text(label).clicked()
@@ -250,7 +250,10 @@ impl VoiceApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             egui::ScrollArea::vertical().id_salt("settings_nav").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for sec in SettingsSection::ALL {
+                let corner = ui.cursor().min;
+                let mut places = [Rect::NOTHING; SettingsSection::ALL.len()];
+                let mut lit = None;
+                for (i, sec) in SettingsSection::ALL.into_iter().enumerate() {
                     // Everyday settings first, then tabs, downloads and help.
                     if sec == SettingsSection::Workspaces {
                         ui.add_space(14.0);
@@ -259,8 +262,9 @@ impl VoiceApp {
                     let item = snap_rect(slot.with_max_y(slot.bottom() - 3.0));
                     let on = self.settings_section == sec;
                     let p = ui.painter();
+                    places[i] = item;
                     if on {
-                        p.rect_filled(item, 0.0, pal.ink);
+                        lit = Some((i, item));
                     } else if resp.hovered() {
                         p.rect_filled(item, 0.0, pal.raise2());
                     }
@@ -269,12 +273,14 @@ impl VoiceApp {
                     }
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", sec.name())), item));
-                    let col = if on { pal.bg } else if resp.hovered() { pal.ink } else { pal.dim() };
+                    let col = if resp.hovered() { pal.ink } else { pal.dim() };
                     p.text(Pos2::new(item.left() + 12.0, item.center().y), egui::Align2::LEFT_CENTER, sec.name(), mono(13.0), col);
                     if resp.clicked() {
                         self.settings_section = sec;
                     }
                 }
+                let labels = SettingsSection::ALL.into_iter().zip(places).map(|(s, r)| (Pos2::new(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, s.name(), 13.0));
+                shell::sliding_block(ui, ui.scope_id().with("sections"), corner, lit, pal.ink, pal.bg, labels);
             });
         });
         if !foot {
@@ -290,10 +296,12 @@ impl VoiceApp {
             UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_) => ("Installing an update", pal.dim()),
             UpdateState::Error(_) => ("Update failed", pal.accent),
             _ if crate::test_build::ON => ("Test build", pal.dim()),
-            _ => ("Not checked for updates yet", pal.dim()),
+            _ => ("Not checked yet", pal.dim()),
         };
         let g = p.layout_no_wrap(status.to_string(), mono(12.5), col);
         let sr = Rect::from_min_size(Pos2::new(x, r.bottom() - 42.0), g.size());
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "settings_status")), sr));
         let resp = ui.interact(sr.expand(4.0), ui.scope_id().with("settings_status"), egui::Sense::click()).on_hover_text("Version and updates are in GENERAL");
         p.galley(sr.min, g, col);
         if resp.hovered() {
@@ -395,7 +403,7 @@ impl VoiceApp {
             }
             UpdateState::Error(_) => {
                 act.0 = ink_button_w(ui, pal, "TRY AGAIN", false, true, 0.0, 32.0);
-                if ink_button_w(ui, pal, "OPEN WEBSITE", false, true, 0.0, 32.0) {
+                if ink_button_w(ui, pal, "OPEN WEBSITE", false, true, 0.0, 32.0) && !crate::hands::off() {
                     let _ = std::process::Command::new("explorer.exe").arg(crate::updater::UPDATE_BASE_URL).spawn();
                 }
             }
@@ -440,6 +448,14 @@ impl VoiceApp {
             if !self.steady() {
                 settings_row(ui, pal, rw, "Wave speed", "How fast the waves travel. Slower is calmer and shows more of what you said.", |ui| {
                     choice(ui, pal, "wave_speed", &mut self.s.wave_speed, &[(WaveSpeed::Slow, "Slow"), (WaveSpeed::Normal, "Normal"), (WaveSpeed::Fast, "Fast")]);
+                });
+            }
+            settings_row(ui, pal, rw, "Animations", "Tabs, buttons, menus and effects glide to their places. Turn off to have everything happen at once.", |ui| {
+                ink_switch(ui, pal, &mut self.s.animations);
+            });
+            if self.s.animations {
+                settings_row(ui, pal, rw, "Animation speed", "How quickly things move into place.", |ui| {
+                    choice(ui, pal, "animation_speed", &mut self.s.animation_speed, &[(AnimationSpeed::Slow, "Slow"), (AnimationSpeed::Normal, "Normal"), (AnimationSpeed::Fast, "Fast")]);
                 });
             }
             let known = APP_SIZES.iter().any(|&(v, _)| (v - self.s.ui_scale).abs() < 0.01);
@@ -611,6 +627,7 @@ impl VoiceApp {
             (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
             (AppPage::Audiobook, "Read a book aloud with chapters, a page that follows your voice, DROP-IN recording and ACX checks."),
             (AppPage::Edit, "Open any audio file to cut, fade, change its level and save it as WAV or FLAC."),
+            (AppPage::Headphones, "Equaliser, correction for your headphone model, bass and levelling for everything this PC plays."),
         ] {
             let open = self.workspace_is_open(pg);
             settings_row(ui, pal, rw, tab_label(pg), desc, |ui| {
@@ -854,6 +871,10 @@ impl VoiceApp {
                 });
                 body(ui, "The line under each channel shows its level once audio is on.");
             }
+            2 if self.cable_free() => {
+                body(ui, &format!("Your apps hear Atomic Voice through your mic itself, so you need no virtual cable. In Discord, Zoom, OBS and games, choose \"{}\" as your microphone.", self.mic_name()));
+                body(ui, "Turn off noise removal, echo removal and automatic volume in those apps, such as Krisp in Discord. Two noise removers at once can make a voice sound robotic.");
+            }
             2 => {
                 body(ui, "Other apps, like Discord, Zoom, OBS and games, hear Atomic Voice through a virtual audio cable. Pick its playback side here, usually called \"CABLE Input\". Then, in those apps, choose its recording side, usually \"CABLE Output\", as your microphone.");
                 body(ui, "Turn off noise removal, echo removal and automatic volume in those apps, such as Krisp in Discord. Two noise removers at once can make a voice sound robotic.");
@@ -862,9 +883,12 @@ impl VoiceApp {
                 }
                 if !self.outputs.iter().any(|o| o.to_ascii_lowercase().contains("cable")) {
                     para(ui, "No virtual cable found. Install a free one, then look again.", 13.0, pal.amber);
-                    if ink_button_w(ui, pal, "LOOK AGAIN", false, true, 0.0, 32.0) {
-                        self.refresh_devices();
-                    }
+                    ui.horizontal(|ui| {
+                        if ink_button_w(ui, pal, "LOOK AGAIN", false, true, 0.0, 32.0) {
+                            self.refresh_devices();
+                        }
+                        self.no_cable_button(ui, pal);
+                    });
                 }
                 // Credit asked for by VB-Audio's licensing page.
                 ui.horizontal_wrapped(|ui| {
@@ -924,38 +948,17 @@ impl VoiceApp {
         }
     }
 
-    /// Goes to where a tool lives and opens it if what it works on is there.
-    pub(super) fn go_to_tool(&mut self, t: GoTool) {
-        // The bars stay in reach while a tool is open: that one closes, not the new one.
-        if self.tool.is_some() {
-            self.close_tool();
-        }
-        self.tool_page = None;
-        self.open_workspace(t.page());
-        match t {
-            GoTool::VoiceCheck => self.open_voice_check(),
-            GoTool::Apps => {
-                self.settings_section = SettingsSection::Audio;
-                self.show_apps = true;
-            }
-            GoTool::CleanUp => self.open_tidy(),
-            GoTool::UseChain => self.open_redo(),
-            // Needs a take, picked on the page itself.
-            GoTool::CheckScript => {}
-            GoTool::WordNotes => self.open_words(),
-            GoTool::SaveBook => self.open_bookout(),
-        }
-    }
-
-    /// The + tab's drop-down: one row per closed tab, then every tool.
+    /// The list of the + tab: the pages that are closed.
     pub(super) fn add_menu_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         let mut pick = None;
-        let mut tool = None;
         let max_h = (ctx.content_rect().bottom() - self.add_anchor.bottom() - 30.0).max(120.0);
+        let (solid, off) = self.mv.add.open(ctx, 0, false);
         let area = egui::Area::new(egui::Id::unique("add_ws_menu"))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(self.add_anchor.left(), self.add_anchor.bottom() + 6.0))
+            .fade_in(false)
+            .fixed_pos(Pos2::new(self.add_anchor.left(), self.add_anchor.bottom() + 6.0 + off))
             .show(ctx, |ui| {
+                ui.set_opacity(solid);
                 egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(4)).show(ui, |ui| {
                     ui.set_width(400.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -965,6 +968,7 @@ impl VoiceApp {
                             (AppPage::Booth, "Record singing and voice takes, with a lyrics pad."),
                             (AppPage::Audiobook, "Read a book aloud on a page that follows your voice, with ACX checks."),
                             (AppPage::Edit, "Cut, fade and save any audio file."),
+                            (AppPage::Headphones, "Equaliser, correction for your headphone model, bass and levelling for everything this PC plays."),
                         ] {
                             if !self.workspace_is_open(pg) {
                                 closed = true;
@@ -973,27 +977,14 @@ impl VoiceApp {
                                 }
                             }
                         }
-                        if closed {
-                            menu_rule(ui, pal);
-                        }
-                        // Nothing may take the page away from a take that is being recorded.
-                        if self.rec_now().is_some() {
-                            let _ = menu_row(ui, pal, "Tools", "They are here again when you stop recording.", false);
-                            return;
-                        }
-                        for t in GoTool::ALL {
-                            if menu_row(ui, pal, t.name(), t.note(), false) {
-                                tool = Some(t);
-                            }
+                        if !closed {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
+                            ui.painter().text(Pos2::new(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, "All tabs are open.", mono(13.0), pal.dim());
                         }
                     });
                 });
             });
-        if let Some(t) = tool {
-            self.go_to_tool(t);
-            self.add_menu_open = false;
-            return;
-        }
+        self.mv.add.keep(ctx, area.response.layer_id);
         if let Some(pg) = pick {
             self.open_workspace(pg);
             self.add_menu_open = false;
@@ -1003,56 +994,6 @@ impl VoiceApp {
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && !self.add_anchor.contains(p)));
         if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.add_menu_open = false;
-        }
-    }
-}
-
-/// The tools of all pages, for the + menu.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum GoTool {
-    VoiceCheck,
-    Apps,
-    CleanUp,
-    UseChain,
-    CheckScript,
-    WordNotes,
-    SaveBook,
-}
-
-impl GoTool {
-    pub(super) const ALL: [GoTool; 7] =
-        [GoTool::VoiceCheck, GoTool::Apps, GoTool::CleanUp, GoTool::UseChain, GoTool::CheckScript, GoTool::WordNotes, GoTool::SaveBook];
-
-    pub(super) fn page(self) -> AppPage {
-        match self {
-            GoTool::VoiceCheck => AppPage::Chain,
-            GoTool::Apps => AppPage::Workspaces,
-            GoTool::CleanUp | GoTool::UseChain => AppPage::Edit,
-            GoTool::CheckScript | GoTool::WordNotes | GoTool::SaveBook => AppPage::Audiobook,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            GoTool::VoiceCheck => "Voice check",
-            GoTool::Apps => "Presets for your apps",
-            GoTool::CleanUp => "Clean up a recording",
-            GoTool::UseChain => "Use your chain on a recording",
-            GoTool::CheckScript => "Check a take against the book",
-            GoTool::WordNotes => "Word notes",
-            GoTool::SaveBook => "Save the book",
-        }
-    }
-
-    fn note(self) -> &'static str {
-        match self {
-            GoTool::VoiceCheck => "Read a few lines, get settings for your voice.",
-            GoTool::Apps => "Another sound for each app, switched for you.",
-            GoTool::CleanUp => "Breaths, clicks, long pauses. Open a file first.",
-            GoTool::UseChain => "Your effects on a finished file. Open a file first.",
-            GoTool::CheckScript => "Record a take, then press CHECK SCRIPT beside it.",
-            GoTool::WordNotes => "How to say names and hard words. Open a book first.",
-            GoTool::SaveBook => "Every chapter as an MP3 for ACX. Open a book first.",
         }
     }
 }

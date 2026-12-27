@@ -258,9 +258,7 @@ fn play(s: &Settings, h: &Heard, clean: Option<&[f32]>) -> Played {
                 }
                 v = tone.process_stage(st, v);
             }
-            if !has_limiter {
-                v = tone.process_output_only(v);
-            }
+            v = tone.finish(v, has_limiter);
             r.out.push(v);
             ga = ga.min(20.0 * tone.gate.last_gain.max(1e-6).log10());
             es = es.min(tone.deesser.last_gr_db);

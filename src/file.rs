@@ -16,7 +16,7 @@ pub fn read_mono_48k(path: &Path) -> Result<Vec<f32>> {
     }
     let ch = spec.channels as usize;
     let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.map(crate::record::real)).collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>()

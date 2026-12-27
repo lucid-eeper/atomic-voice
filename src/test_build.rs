@@ -21,6 +21,17 @@ pub fn prepare() {
     std::env::set_var("AV_TEST_PROFILE", own);
 }
 
+/// Started with a throw-away profile (`AV_TEST_PROFILE` given from outside), for a picture or a
+/// check. Such a copy must not change what all copies share, like the headphone plugin's sound.
+pub fn throw_away() -> bool {
+    let own = if ON { eframe::storage_dir(TITLE) } else { None };
+    given_from_outside(std::env::var_os("AV_TEST_PROFILE").as_deref().map(Path::new), own.as_deref())
+}
+
+fn given_from_outside(profile: Option<&Path>, own: Option<&Path>) -> bool {
+    profile.is_some_and(|p| own != Some(p))
+}
+
 /// Copies `app.ron` unless the test build already has its own.
 fn copy_settings(from: &Path, to: &Path) {
     let (src, dst) = (from.join("app.ron"), to.join("app.ron"));
@@ -33,6 +44,15 @@ fn copy_settings(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_profile_from_outside_is_thrown_away() {
+        let (own, other) = (Path::new("own"), Path::new("other"));
+        assert!(!given_from_outside(None, None), "the installed app");
+        assert!(!given_from_outside(Some(own), Some(own)), "a test build with its own folder");
+        assert!(given_from_outside(Some(other), Some(own)));
+        assert!(given_from_outside(Some(other), None));
+    }
 
     #[test]
     fn settings_are_copied_once_and_the_original_is_kept() {

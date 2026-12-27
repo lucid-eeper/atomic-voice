@@ -227,6 +227,7 @@ impl VoiceApp {
             Ok("preset") => Some((shell::Menu::Preset, Rect::from_min_size(Pos2::new(24.0, 61.0), egui::vec2(190.0, 36.0)))),
             Ok("tools") => Some((shell::Menu::BoxTools, Rect::from_min_size(Pos2::new(900.0, 124.0), egui::vec2(30.0, 32.0)))),
             Ok("mic") => Some((shell::Menu::Mic, Rect::from_min_size(Pos2::new(80.0, 590.0), egui::vec2(300.0, 30.0)))),
+            Ok("send") => Some((shell::Menu::SendTo, Rect::from_min_size(Pos2::new(470.0, 600.0), egui::vec2(240.0, 36.0)))),
             Ok("hear") => Some((shell::Menu::HearOn, Rect::from_min_size(Pos2::new(770.0, 600.0), egui::vec2(140.0, 36.0)))),
             _ => None,
         };
@@ -266,6 +267,7 @@ impl VoiceApp {
                 }
             }
             Ok("edit") => self.open_workspace(AppPage::Edit),
+            Ok("headphones") => self.open_workspace(AppPage::Headphones),
             _ => {}
         }
         // AV_BOOK=<file>: load this script as if it was dropped on the window.
@@ -280,6 +282,7 @@ impl VoiceApp {
                 self.edit_open(std::path::PathBuf::from(f));
             }
         }
+        self.demo_mic_setup();
         self.seed_demo_takes();
         self.demo_take();
         self.open_test_tool();
@@ -414,7 +417,7 @@ fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
     let spec = r.spec();
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).map(crate::record::real).collect(),
         hound::SampleFormat::Int => {
             let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>().filter_map(Result::ok).map(|v| v as f32 / scale).collect()
@@ -426,7 +429,7 @@ fn load_demo_wav(path: &str) -> Option<Vec<f32>> {
 }
 
 impl Demo {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Demo {
             stats: Arc::new(Stats::default()),
             tap: MeterTap::new(),

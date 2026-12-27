@@ -1,6 +1,6 @@
 [package]
 name = "voice"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Atomic Voice — Low-latency Windows mic processor, Blueprint DSP router, and Studio recorder"
@@ -26,6 +26,8 @@ look-test = []
 [dependencies]
 cpal = "0.18"
 rtrb = "0.3"
+# The microphone plugin of cable-free mode; the app uses its shared-memory link.
+atomic-voice-apo = { path = "apo" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 nnnoiseless = { version = "0.5", default-features = false }
@@ -50,11 +52,17 @@ sherpa-onnx = "2.0.4"
 symphonia = { version = "0.5.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "aac", "isomp4", "alac", "ogg", "vorbis"] }
 flacenc = { version = "0.5.1", default-features = false }
 
+[[example]]
+name = "room"
+required-features = ["look-test"]
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 wasapi = "0.28"
+# Already there through `windows`; its `interface` needs it by name.
+windows-core = "0.62"
 # Same version wasapi uses (no new crates): mic endpoint mute check, opting out of power throttling.
-windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Threading", "Win32_Media_MediaFoundation", "Win32_System_LibraryLoader", "Win32_Foundation"] }
+windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Threading", "Win32_Media_MediaFoundation", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell"] }
 
 [profile.release]
 opt-level = 3

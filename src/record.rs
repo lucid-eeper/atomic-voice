@@ -378,8 +378,16 @@ fn writer_thread(
                     failed.store(false, Ordering::Relaxed);
                     last_save = std::time::Instant::now();
                     let r = open_take(&spec, raw_idx, &dropped);
-                    let _ = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}")));
-                    if let Ok(t) = r {
+                    let heard = reply.send(r.as_ref().map(|t| t.name.clone()).map_err(|e| anyhow!("{e:#}"))).is_ok();
+                    if let (Ok(t), false) = (&r, heard) {
+                        // A drive that took too long to wake up: the person was told that it did
+                        // not start, so nothing may go on recording behind their back.
+                        let made: Vec<PathBuf> = [&t.raw, &t.processed].into_iter().flatten().map(|f| f.1.clone()).collect();
+                        drop(r);
+                        for p in made {
+                            let _ = fs::remove_file(p);
+                        }
+                    } else if let Ok(t) = r {
                         take = Some(t);
                         take_samples.store(0, Ordering::Relaxed);
                         recording.store(true, Ordering::Relaxed);
@@ -473,20 +481,10 @@ fn drain(
 
 /// Next free "Take NN" in `dir`.
 fn next_take_name(dir: &Path) -> String {
-    let mut n = 1;
-    loop {
-        let name = format!("Take {n:02}");
-        let used = fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .any(|e| e.file_name().to_string_lossy().starts_with(&format!("{name} ")))
-            })
-            .unwrap_or(false);
-        if !used {
-            return name;
-        }
-        n += 1;
-    }
+    // Read once: a book's folder holds hundreds of takes. Windows does not tell "take" from "Take".
+    let there: Vec<String> = fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default();
+    let used: std::collections::HashSet<&str> = there.iter().filter_map(|n| n.strip_prefix("take ")?.split_once(' ').map(|(n, _)| n)).collect();
+    (1..).map(|n| format!("{n:02}")).find(|n| !used.contains(n.as_str())).map(|n| format!("Take {n}")).expect("a free number")
 }
 
 fn open_take(spec: &TakeSpec, start: u64, dropped: &AtomicU64) -> Result<Take> {
@@ -498,7 +496,10 @@ fn open_take(spec: &TakeSpec, start: u64, dropped: &AtomicU64) -> Result<Take> {
     let name = next_take_name(&spec.dir);
     let open = |suffix: &str| -> Result<(Wav, PathBuf)> {
         let p = spec.dir.join(format!("{name} - {suffix}.wav"));
-        let w = hound::WavWriter::create(&p, spec.format.spec())
+        // Never over a file that is already there.
+        let w = fs::File::create_new(&p)
+            .map_err(hound::Error::from)
+            .and_then(|f| hound::WavWriter::new(BufWriter::new(f), spec.format.spec()))
             .with_context(|| format!("creating {}", p.display()))?;
         Ok((w, p))
     };
@@ -688,12 +689,18 @@ pub fn analyse_file(path: &Path) -> Result<Loudness> {
     Ok(m.finish())
 }
 
+/// A damaged float file can hold samples that are no numbers; one of them would silence
+/// everything after it.
+pub(crate) fn real(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
 fn read_mono(path: &Path) -> Result<(Vec<f32>, hound::WavSpec)> {
     let mut r = hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
     let spec = r.spec();
     let ch = spec.channels as usize;
     let all: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Float => r.samples::<f32>().map(|s| s.map(real)).collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>().map(|s| s.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
@@ -721,7 +728,7 @@ pub(crate) fn read_blocks(path: &Path, sink: &mut dyn FnMut(&[f32]) -> Result<()
         };
     }
     match spec.sample_format {
-        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), |v: f32| v),
+        hound::SampleFormat::Float => blocks!(r.samples::<f32>(), real),
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
             blocks!(r.samples::<i32>(), |v: i32| v as f32 * scale)
@@ -824,8 +831,11 @@ impl LevelPass {
 /// so check it in the result. Streams the file, so length does not matter.
 pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
     let lev = Leveler::plan(-3.5, &mut |sink| read_blocks(input, sink))?;
-    let mut w = hound::WavWriter::create(output, RecFormat::Int24.spec())
-        .with_context(|| format!("creating {}", output.display()))?;
+    // Only a finished file gets the name; an earlier one stays until then.
+    let tmp = output.with_extension("wav.part");
+    let _clean_up = crate::mp3::Cleanup(&tmp);
+    let mut w = hound::WavWriter::create(&tmp, RecFormat::Int24.spec())
+        .with_context(|| format!("creating {}", tmp.display()))?;
     let mut m = LoudnessMeter::new();
     let mut lim = lev.start();
     let mut out = Vec::new();
@@ -843,6 +853,7 @@ pub fn master_acx(input: &Path, output: &Path) -> Result<Loudness> {
     lim.finish(&mut out);
     save(&mut out)?;
     w.finalize()?;
+    fs::rename(&tmp, output).with_context(|| format!("saving {}", output.display()))?;
     Ok(m.finish())
 }
 
@@ -1038,6 +1049,17 @@ mod tests {
             assert_eq!(r[i], p[i], "sample {i}");
         }
         assert_eq!(next_take_name(&dir), "Take 02");
+        fs::write(dir.join("take 02 - RAW.wav"), b"mine").unwrap();
+        fs::write(dir.join("Take 04 notes.txt"), b"mine").unwrap();
+        assert_eq!(next_take_name(&dir), "Take 03");
+        // Nobody waits for the answer any more: no take, no files.
+        let (tx, rx) = bounded(1);
+        drop(rx);
+        let spec = TakeSpec { dir: dir.clone(), format: RecFormat::Int24, raw: true, processed: true, processed_delay: 0 };
+        rec.ctl.cmd.send(Cmd::Start(spec, tx)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!rec.ctl.is_recording());
+        assert!(!dir.join("Take 03 - raw.wav").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

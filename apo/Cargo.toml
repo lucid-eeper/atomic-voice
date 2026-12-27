@@ -1,0 +1,55 @@
+# The microphone plugin Windows loads (an audio processing object, APO), and the link the app
+# uses to talk to it. Kept apart from the app: this DLL runs inside Windows' audio engine, so it
+# holds no models, reads no files and has as few dependencies as possible.
+[package]
+name = "atomic-voice-apo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Atomic Voice microphone plugin for the Windows audio engine"
+publish = false
+
+[features]
+# For the check program only: names that a program without administrator rights may create.
+# Never build the shipped DLL with it: Windows' audio service could not reach the app.
+local-names = []
+# For a trial only: the plugin writes each step of its set-up to the Application event log.
+trace = []
+
+[lib]
+name = "atomic_voice_apo"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "mic-setup"
+path = "src/bin/mic-setup.rs"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-core = "0.62"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Apo",
+    "Win32_Media_KernelStreaming",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_EventLog",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace]

@@ -61,7 +61,7 @@ pub fn read(path: &Path, slices: usize, cancel: &AtomicBool) -> Result<TakePic> 
                 if stop(i) {
                     bail!("cancelled");
                 }
-                add(i, x?);
+                add(i, crate::record::real(x?));
             }
         }
         hound::SampleFormat::Int => {

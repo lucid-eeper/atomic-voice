@@ -11,9 +11,10 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("AV_TEST_PROFILE") {
         return Some(PathBuf::from(d));
     }
-    // Unit tests never touch the user's own files.
+    // Unit tests never touch the user's own files, nor those of a test on another thread.
     if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("atomic-voice-tests-{}", std::process::id())));
+        let test = format!("{:?}", std::thread::current().id());
+        return Some(std::env::temp_dir().join(format!("atomic-voice-tests-{}", std::process::id())).join(test));
     }
     eframe::storage_dir("Atomic Voice")
 }
@@ -21,6 +22,20 @@ pub(super) fn app_data_dir() -> Option<PathBuf> {
 /// Tag used for whole-file plays from the session list: the take's index, offset so it never
 /// collides with a sentence id.
 pub(super) const FILE_TAG_BASE: usize = usize::MAX / 2;
+
+/// A book recorded with a version that read its file differently: give its takes to the text of
+/// today, unless that has takes of its own. The older list stays as it is.
+pub(super) fn keep_older_takes(path: &std::path::Path, text: &str) {
+    let Some(d) = app_data_dir() else { return };
+    // Most books have no takes: then there is nothing to read again.
+    if !d.join("takes").is_dir() || !TakeBook::load(&d, hash_text(text)).files.is_empty() {
+        return;
+    }
+    let Some(old) = crate::reader::text_before(path).filter(|o| o != text) else { return };
+    if let Some(tb) = TakeBook::from_older_text(&d, &old, &crate::reader::ReaderDoc::from_text("", text)) {
+        let _ = tb.save(&d);
+    }
+}
 
 impl VoiceApp {
     /// Load the take index for the current script and mark its recorded sentences.
@@ -221,5 +236,15 @@ pub(super) fn paper_palette(pal: Palette, white: bool) -> Palette {
         ink: Color32::from_rgb(0x1C, 0x1E, 0x21),
         muted: Color32::from_rgb(0x6A, 0x66, 0x5E),
         ..pal
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    #[test]
+    fn tests_on_two_threads_do_not_share_a_folder() {
+        let here = super::app_data_dir();
+        assert_eq!(here, super::app_data_dir());
+        assert_ne!(here, std::thread::spawn(super::app_data_dir).join().unwrap());
     }
 }

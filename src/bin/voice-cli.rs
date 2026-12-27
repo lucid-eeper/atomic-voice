@@ -206,6 +206,7 @@ fn main() -> Result<()> {
                 cable_target_ms,
                 monitor_target_ms: 1.0,
                 cable_exclusive: cfg!(windows),
+                mic_plugin: false,
                 with_dfn: !no_dfn,
                 speech_tx: None,
                 rvc: None,
