@@ -15,4 +15,6 @@ fn main() {
     voice::applog::init();
     voice::applog::set_enabled(true);
     voice::room3d::trial(&a[1], a[2].clone().into(), a[3].parse().expect("seconds"));
+    // The guard writes its line up to 200 ms later.
+    std::thread::sleep(std::time::Duration::from_millis(500));
 }
