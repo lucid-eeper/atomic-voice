@@ -271,3 +271,17 @@ fn footsteps_walk_and_are_dragged() {
     r.rest();
     assert!(r.app.ph.walk.is_none(), "leaving the page ends them");
 }
+
+#[test]
+fn the_headphones_here_and_the_monitor_in_the_chain_never_change_each_other() {
+    let mut r = rig(None);
+    r.app.s.monitor_device = "Speakers (One)".into();
+    press(&mut r, "phones_device");
+    r.rest();
+    let row = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("menu_row", "Speakers (One)"))));
+    r.click(row.unwrap().center());
+    assert_eq!((r.app.s.phones.device.as_str(), r.app.s.monitor_device.as_str()), ("{a}", "Speakers (One)"));
+    r.app.s.monitor_device = "Headphones (Two)".into();
+    r.rest();
+    assert_eq!((r.app.s.phones.device.as_str(), r.app.s.monitor_device.as_str()), ("{a}", "Headphones (Two)"));
+}

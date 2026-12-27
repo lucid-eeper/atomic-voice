@@ -379,18 +379,23 @@ impl VoiceApp {
             x = b.left() - 20.0;
         }
 
-        icon(&p, Pos2::new(r.left() + EDGE + 10.0, cy), 20.0, Ic::Headphones, pal.ink);
+        // A box of its own: this picks where the effects work, not where you hear your own voice.
         let name = if self.s.phones.device_name.is_empty() { "Pick your headphones" } else { &self.s.phones.device_name };
-        let left = r.left() + EDGE + 30.0;
-        let name = cut_text(&p, name, 13.0, x - left - 26.0);
+        let left = r.left() + EDGE + 42.0;
+        let name = cut_text(&p, name, 13.0, x - left - 40.0);
         let w = measure_mono_text_w(ui, &name, 13.0);
-        let hit = Rect::from_min_max(Pos2::new(r.left() + EDGE, cy - 18.0), Pos2::new(left + w + 26.0, cy + 18.0));
-        let resp = ui.interact(hit, ui.scope_id().with("phones_device"), egui::Sense::click()).on_hover_text("Pick another device");
+        let hit = Rect::from_min_max(Pos2::new(r.left() + EDGE, cy - 18.0), Pos2::new(left + w + 40.0, cy + 18.0));
+        let resp = ui.interact(hit, ui.scope_id().with("phones_device"), egui::Sense::click()).on_hover_text("The headphones or speakers this page works on. Your monitor in the Chain stays as it is");
         #[cfg(test)]
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_device")), hit));
-        let col = if resp.hovered() { pal.accent } else { pal.ink };
+        let open = self.ph.menu;
+        let hit = snap_rect(hit);
+        p.rect_filled(hit, 0.0, if resp.hovered() || open { pal.raise2() } else { pal.surface });
+        p.rect_stroke(hit, 0.0, Stroke::new(2.0, if resp.hovered() || open { pal.accent } else { pal.border }), egui::StrokeKind::Inside);
+        let col = pal.ink;
+        icon(&p, Pos2::new(hit.left() + 22.0, cy), 20.0, Ic::Headphones, col);
         p.text(Pos2::new(left, cy), egui::Align2::LEFT_CENTER, name, mono(13.0), col);
-        icon(&p, Pos2::new(left + w + 14.0, cy), 14.0, Ic::Down, col);
+        icon(&p, Pos2::new(hit.right() - 18.0, cy), 14.0, Ic::Down, col);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

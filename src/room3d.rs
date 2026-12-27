@@ -145,6 +145,16 @@ impl Route {
     }
 }
 
+/// For a check on a real PC, without the window: `examples/room.rs`.
+#[cfg(feature = "look-test")]
+pub fn trial(device: &str, keep: PathBuf, seconds: u64) {
+    let route = Route::open(device, Settings { on: true, head: 0, stereo: false }, Some(keep));
+    for _ in 0..seconds * 2 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        println!("{:?} {:.4?}", route.state(), route.levels());
+    }
+}
+
 /// Once at start, when 3D is off: a crash may have left the cable in 7.1.
 pub fn tidy(keep: PathBuf) {
     if cfg!(test) || !keep.exists() {
@@ -359,8 +369,10 @@ mod pc {
     use atomic_voice_apo::room::Room;
     use std::path::Path;
     use wasapi::{Direction, SampleType, StreamMode, TimingMode};
-    use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
-    use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0};
+    use windows::core::{Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::Media::Audio::{AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0};
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
     const MASK: u32 = 0x63F;
@@ -376,46 +388,70 @@ mod pc {
     }
     const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
-    /// The cable's format, changed to 7.1 and put back at the end.
+    /// The cable's formats, changed to 7.1 and put back at the end.
     struct Cable {
         policy: IPolicyConfig,
         id: HSTRING,
-        /// As Windows gave it. Empty when it was 7.1 already.
-        was: Vec<u8>,
+        /// The device's own format and that of the mix, as Windows gave them. `None` when they
+        /// were 7.1 already.
+        was: Option<(Vec<u8>, Vec<u8>)>,
         keep: Option<PathBuf>,
+    }
+
+    /// The first format in these bytes, as long as it says, and what comes after it.
+    fn first(b: &[u8]) -> Option<(&[u8], &[u8])> {
+        let n = 18 + u16::from_le_bytes([*b.get(16)?, *b.get(17)?]) as usize;
+        b.split_at_checked(n)
+    }
+
+    /// SAFETY: `f` is null or a format that Windows allocated; it is freed here.
+    unsafe fn taken(f: *mut WAVEFORMATEX) -> Result<Vec<u8>> {
+        if f.is_null() {
+            bail!("the cable has no format");
+        }
+        let bytes = std::slice::from_raw_parts(f as *const u8, std::mem::size_of::<WAVEFORMATEX>() + (*f).cbSize as usize).to_vec();
+        CoTaskMemFree(Some(f as *const _));
+        Ok(bytes)
+    }
+
+    fn wide(bits: u16, kind: u128) -> WAVEFORMATEXTENSIBLE {
+        let frame = CHANNELS as u16 * bits / 8;
+        WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX { wFormatTag: 0xFFFE, nChannels: CHANNELS as u16, nSamplesPerSec: 48_000, nAvgBytesPerSec: 48_000 * frame as u32, nBlockAlign: frame, wBitsPerSample: bits, cbSize: 22 },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: bits },
+            dwChannelMask: MASK,
+            SubFormat: GUID::from_u128(kind),
+        }
     }
 
     impl Cable {
         fn widen(id: &str, keep: Option<&Path>) -> Result<Cable> {
             let id = HSTRING::from(id);
-            // SAFETY: COM is up on this thread; the format is copied by its own size, then freed.
+            // SAFETY: COM is up on this thread, and the pointers are valid for the calls.
             unsafe {
                 let policy: IPolicyConfig = CoCreateInstance(&POLICY, None, CLSCTX_ALL)?;
-                let mut now: *mut WAVEFORMATEX = std::ptr::null_mut();
+                let (mut now, mut mix) = (std::ptr::null_mut(), std::ptr::null_mut());
                 policy.GetDeviceFormat(PCWSTR(id.as_ptr()), 0, &mut now).ok()?;
-                if now.is_null() {
-                    bail!("the cable has no format");
-                }
-                let was = std::slice::from_raw_parts(now as *const u8, std::mem::size_of::<WAVEFORMATEX>() + (*now).cbSize as usize).to_vec();
-                let channels = (*now).nChannels as usize;
-                CoTaskMemFree(Some(now as *const _));
-                // Left by a run that was cut off: that one is the real format.
-                let left = keep.and_then(|k| std::fs::read(k).ok()).filter(|b| whole(b));
+                let now = taken(now)?;
+                policy.GetMixFormat(PCWSTR(id.as_ptr()), &mut mix).ok()?;
+                let mix = taken(mix)?;
+                // Left by a run that was cut off: those are the real formats.
+                let left = keep.and_then(|k| std::fs::read(k).ok()).and_then(|b| {
+                    let (device, rest) = first(&b)?;
+                    let (mix, rest) = first(rest)?;
+                    rest.is_empty().then(|| (device.to_vec(), mix.to_vec()))
+                });
                 let keep = keep.map(Path::to_path_buf);
-                if channels == CHANNELS {
-                    return Ok(Cable { policy, id, was: left.unwrap_or_default(), keep });
+                if u16::from_le_bytes([now[2], now[3]]) as usize == CHANNELS {
+                    return Ok(Cable { policy, id, was: left, keep });
                 }
                 if let Some(k) = &keep {
-                    std::fs::write(k, &was)?;
+                    std::fs::write(k, [&now[..], &mix[..]].concat())?;
                 }
-                let wide = WAVEFORMATEXTENSIBLE {
-                    Format: WAVEFORMATEX { wFormatTag: 0xFFFE, nChannels: 8, nSamplesPerSec: 48_000, nAvgBytesPerSec: 48_000 * 24, nBlockAlign: 24, wBitsPerSample: 24, cbSize: 22 },
-                    Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 24 },
-                    dwChannelMask: MASK,
-                    SubFormat: GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71),
-                };
-                let cable = Cable { policy, id, was, keep };
-                cable.policy.SetDeviceFormat(PCWSTR(cable.id.as_ptr()), &wide as *const _ as *const WAVEFORMATEX, std::ptr::null()).ok()?;
+                let cable = Cable { policy, id, was: Some((now, mix)), keep };
+                let device = wide(24, 0x00000001_0000_0010_8000_00aa00389b71);
+                let mix = wide(32, 0x00000003_0000_0010_8000_00aa00389b71);
+                cable.policy.SetDeviceFormat(PCWSTR(cable.id.as_ptr()), &raw const device as *const _, &raw const mix as *const _).ok()?;
                 Ok(cable)
             }
         }
@@ -423,11 +459,9 @@ mod pc {
 
     impl Drop for Cable {
         fn drop(&mut self) {
-            if self.was.is_empty() {
-                return;
-            }
-            // SAFETY: the bytes are the format Windows gave us, whole.
-            let end = unsafe { self.policy.SetDeviceFormat(PCWSTR(self.id.as_ptr()), self.was.as_ptr() as *const WAVEFORMATEX, std::ptr::null()) };
+            let Some((device, mix)) = &self.was else { return };
+            // SAFETY: the bytes are the formats Windows gave us, whole.
+            let end = unsafe { self.policy.SetDeviceFormat(PCWSTR(self.id.as_ptr()), device.as_ptr().cast(), mix.as_ptr().cast()) };
             if end.is_err() {
                 crate::applog::event("error", format!("3D sound: the cable's format could not be put back: {end:?}"));
             } else if let Some(k) = &self.keep {
@@ -436,16 +470,55 @@ mod pc {
         }
     }
 
-    /// Whether these bytes are one format, as long as it says.
-    fn whole(b: &[u8]) -> bool {
-        b.len() >= 18 && b.len() == 18 + u16::from_le_bytes([b[16], b[17]]) as usize
+    /// Who else has sound running on a device right now: their process numbers.
+    fn users(d: &wasapi::Device) -> Result<Vec<u32>> {
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let all: IAudioSessionManager2 = d.as_immdevice().Activate(CLSCTX_ALL, None)?;
+            let all = all.GetSessionEnumerator()?;
+            let mut out = vec![];
+            for i in 0..all.GetCount()? {
+                let one = all.GetSession(i)?;
+                let who = one.cast::<IAudioSessionControl2>()?.GetProcessId().unwrap_or(0);
+                if one.GetState()? == AudioSessionStateActive && who != 0 && who != std::process::id() {
+                    out.push(who);
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    fn is_atomic_voice(process: u32) -> bool {
+        // SAFETY: the handle is closed below; `len` is the room in `name`.
+        unsafe {
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else { return false };
+            let (mut name, mut len) = ([0u16; 1024], 1024);
+            let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len);
+            let _ = CloseHandle(p);
+            let name = String::from_utf16_lossy(&name[..len as usize]).to_lowercase();
+            ok.is_ok() && name.rsplit('\\').next().is_some_and(|n| n.starts_with("atomicvoice"))
+        }
+    }
+
+    /// Whoever records from the cable would hear the game, and another copy of this app may send
+    /// the voice through it. Then the cable is not ours to use.
+    fn cable_is_free(into: &wasapi::Device, out: Option<&wasapi::Device>) -> Result<()> {
+        if let Some(out) = out {
+            if !users(out)?.is_empty() {
+                bail!("another app is listening to VB-CABLE and would hear your game");
+            }
+        }
+        if users(into)?.into_iter().any(is_atomic_voice) {
+            bail!("another copy of Atomic Voice sends your voice through VB-CABLE");
+        }
+        Ok(())
     }
 
     /// Puts back a format that a crash left changed.
     pub fn tidy(keep: &Path) -> Result<()> {
         let _ = wasapi::initialize_mta();
         let e = |x: wasapi::WasapiError| anyhow!("{x}");
-        let cable = device(&wasapi::DeviceEnumerator::new().map_err(e)?, |_, n| n.contains(crate::devices::CABLE_IN_HINT))?;
+        let cable = device(&wasapi::DeviceEnumerator::new().map_err(e)?, Direction::Render, |_, n| n.contains(crate::devices::CABLE_IN_HINT))?;
         drop(Cable::widen(&cable.get_id().map_err(e)?, Some(keep))?);
         Ok(())
     }
@@ -459,8 +532,8 @@ mod pc {
         }
     }
 
-    fn device(en: &wasapi::DeviceEnumerator, fits: impl Fn(&str, &str) -> bool) -> Result<wasapi::Device> {
-        let all = en.get_device_collection(Direction::Render).map_err(|e| anyhow!("{e}"))?;
+    fn device(en: &wasapi::DeviceEnumerator, way: Direction, fits: impl Fn(&str, &str) -> bool) -> Result<wasapi::Device> {
+        let all = en.get_device_collection(way).map_err(|e| anyhow!("{e}"))?;
         for i in 0..all.get_nbr_devices().map_err(|e| anyhow!("{e}"))? {
             let Ok(d) = all.get_device_at_index(i) else { continue };
             if fits(&d.get_id().unwrap_or_default(), &d.get_friendlyname().unwrap_or_default().to_lowercase()) {
@@ -488,7 +561,7 @@ mod pc {
 
     impl Phones {
         fn open(en: &wasapi::DeviceEnumerator, id: &str) -> Result<Phones> {
-            let to = device(en, |d, _| !id.is_empty() && d.ends_with(id)).map_err(|_| anyhow!("your headphones are not connected"))?;
+            let to = device(en, Direction::Render, |d, _| !id.is_empty() && d.ends_with(id)).map_err(|_| anyhow!("your headphones are not connected"))?;
             let mut out = to.get_iaudioclient().map_err(e)?;
             let form = out.get_mixformat().map_err(e)?;
             if !matches!(form.get_subformat(), Ok(SampleType::Float)) || form.get_bitspersample() != 32 {
@@ -567,9 +640,16 @@ mod pc {
 
     pub fn play(s: &Arc<Shared>, headphones: &str, keep: Option<&Path>) -> Result<()> {
         let en = wasapi::DeviceEnumerator::new().map_err(e)?;
-        let from = device(&en, |_, name| name.contains(crate::devices::CABLE_IN_HINT)).map_err(|_| anyhow!("VB-CABLE is not installed"))?;
+        let from = device(&en, Direction::Render, |_, name| name.contains(crate::devices::CABLE_IN_HINT)).map_err(|_| anyhow!("VB-CABLE is not installed"))?;
         // First the headphones: without them the cable is left as it is.
         let out = Phones::open(&en, headphones)?;
+        let ears = device(&en, Direction::Capture, |_, name| name.contains(crate::devices::CABLE_OUT_HINT)).ok();
+        cable_is_free(&from, ears.as_ref())?;
+        // Whoever has it for themselves, such as another program's virtual mic, keeps it as it is.
+        let mut free = from.get_iaudioclient().map_err(e)?;
+        let now = free.get_mixformat().map_err(e)?;
+        free.initialize_client(&now, Direction::Render, StreamMode::PollingShared { autoconvert: false, buffer_duration_hns: 0 }, None).map_err(|_| anyhow!("VB-CABLE is in use by another app"))?;
+        drop(free);
         let _cable = Cable::widen(&from.get_id().map_err(e)?, keep).map_err(|x| anyhow!("VB-CABLE could not be set to 7.1: {x}"))?;
 
         let mut tap = from.get_iaudioclient().map_err(e)?;
@@ -613,6 +693,10 @@ mod pc {
         };
 
         // --- The cable, on this one.
+        let lost = |x: wasapi::WasapiError| {
+            crate::applog::event("error", format!("3D sound: {x}"));
+            anyhow!("VB-CABLE was changed")
+        };
         let mut listen = || -> Result<()> {
             tap.start_stream().map_err(e)?;
             s.say(State::Waiting);
@@ -621,10 +705,11 @@ mod pc {
             let mut two = vec![0f32; raw.len() / 4 / channels * 2];
             let mut quiet = std::time::Instant::now();
             let mut playing = false;
+            let mut looked = std::time::Instant::now();
             while !s.stop.load(Relaxed) && !gone.load(Relaxed) {
                 let _ = tap_event.wait_for_event(50);
-                while capture.get_next_packet_size().map_err(e)?.unwrap_or(0) > 0 {
-                    let (n, _) = capture.read_from_device(&mut raw).map_err(e)?;
+                while capture.get_next_packet_size().map_err(lost)?.unwrap_or(0) > 0 {
+                    let (n, _) = capture.read_from_device(&mut raw).map_err(lost)?;
                     let n = n as usize;
                     for (v, b) in sound.iter_mut().zip(raw[..n * channels * 4].chunks_exact(4)) {
                         *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -639,6 +724,11 @@ mod pc {
                         chunk.fill_from_iter(two[..n * 2].iter().copied());
                     }
                 }
+                // A call may start at any time.
+                if looked.elapsed().as_secs() >= 1 {
+                    looked = std::time::Instant::now();
+                    cable_is_free(&from, ears.as_ref())?;
+                }
                 let now = quiet.elapsed().as_secs() < 2;
                 if now != playing {
                     playing = now;
@@ -651,7 +741,7 @@ mod pc {
         gone.store(true, Relaxed);
         let _ = tap.stop_stream();
         let _ = player.join();
-        end.map_err(|x| anyhow!("VB-CABLE changed or was taken by another app: {x}"))
+        end
     }
 }
 

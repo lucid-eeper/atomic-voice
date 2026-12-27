@@ -52,6 +52,10 @@ sherpa-onnx = "2.0.4"
 symphonia = { version = "0.5.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "aac", "isomp4", "alac", "ogg", "vorbis"] }
 flacenc = { version = "0.5.1", default-features = false }
 
+[[example]]
+name = "room"
+required-features = ["look-test"]
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 wasapi = "0.28"

@@ -1009,6 +1009,8 @@ pub(super) fn menu_row(ui: &mut egui::Ui, pal: Palette, title: &str, note: &str,
     let note_g = (!note.is_empty()).then(|| ui.painter().layout(note.to_string(), mono(12.0), pal.dim(), w - 24.0));
     let h = 34.0 + note_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
     let (r, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("menu_row", title)), r));
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(r, 0.0, pal.raise2());
