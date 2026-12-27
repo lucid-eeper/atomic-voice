@@ -3,6 +3,7 @@
 //!
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
+use super::moves::{self, labels_under, note, press, sized, text_size, Spring, NEAR};
 use super::*;
 use crate::stages::{db_text, meter_pos};
 
@@ -30,6 +31,10 @@ impl Palette {
     }
     pub(super) fn on_accent(&self) -> Color32 {
         if self.dark { self.bg } else { Color32::WHITE }
+    }
+    /// Behind the close mark of a tab.
+    pub(super) fn shut(&self) -> Color32 {
+        if self.dark { Color32::from_rgb(0xe0, 0x21, 0x2b) } else { Color32::from_rgb(0xc4, 0x16, 0x1f) }
     }
     pub(super) fn bar_fill(&self) -> Color32 {
         if self.dark { Color32::from_rgb(74, 21, 3) } else { Color32::from_rgb(233, 176, 156) }
@@ -60,15 +65,18 @@ pub(super) fn cut_text(p: &egui::Painter, text: &str, size: f32, max_w: f32) -> 
     format!("{}…", s.trim_end())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Ic {
     Sun,
     Moon,
+    /// Between the two: 0 is the sun, 1 the moon.
+    Daylight(f32),
     Sliders,
     Mic,
     MicOff,
     Headphones,
-    Plus,
+    /// At this many degrees; at 45 it is a x.
+    PlusTurned(f32),
     Down,
     Left,
     Right,
@@ -78,6 +86,7 @@ pub(super) enum Ic {
     Maximize,
     Restore,
     Close,
+    CloseTurned(f32),
     ExitFull,
     Play,
     Stop,
@@ -99,7 +108,17 @@ pub(super) fn icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) 
         });
         p.add(egui::Shape::line(pts.collect(), st));
     };
+    // Two crossing lines around the middle.
+    let cross = |half: f32, deg: f32| {
+        for a in [deg, deg + 90.0] {
+            let (s, co) = a.to_radians().sin_cos();
+            line(&[(12.0 - half * co, 12.0 - half * s), (12.0 + half * co, 12.0 + half * s)]);
+        }
+    };
     match ic {
+        Ic::Daylight(m) if m <= 0.0 => icon(p, c, size, Ic::Sun, col),
+        Ic::Daylight(m) if m >= 1.0 => icon(p, c, size, Ic::Moon, col),
+        Ic::Daylight(m) => daylight(p, c, k, m, st),
         Ic::Sun => {
             p.circle_stroke(c, 4.0 * k, st);
             for i in 0..8 {
@@ -146,10 +165,8 @@ pub(super) fn icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) 
                 line(&[(x, y), (x, 20.0)]);
             }
         }
-        Ic::Plus => {
-            line(&[(12.0, 5.0), (12.0, 19.0)]);
-            line(&[(5.0, 12.0), (19.0, 12.0)]);
-        }
+        Ic::PlusTurned(deg) => cross(7.0, deg),
+        Ic::CloseTurned(deg) => cross(6.0 * std::f32::consts::SQRT_2, 45.0 + deg),
         Ic::Down => line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]),
         Ic::Left => line(&[(14.0, 6.0), (8.0, 12.0), (14.0, 18.0)]),
         Ic::Right => line(&[(10.0, 6.0), (16.0, 12.0), (10.0, 18.0)]),
@@ -184,6 +201,37 @@ pub(super) fn icon(p: &egui::Painter, c: Pos2, size: f32, ic: Ic, col: Color32) 
     }
 }
 
+/// The sun on its way to the moon: the rays go into the disc while it grows, then a round bite
+/// comes in from the upper right. At both ends it has the shape of the icon there.
+fn daylight(p: &egui::Painter, c: Pos2, k: f32, m: f32, st: Stroke) {
+    const BITE: f32 = 8.0;
+    let mix = |a: f32, b: f32, x: f32| a + (b - a) * x;
+    let arc = |mid: egui::Vec2, r: f32, a0: f32, a1: f32| {
+        let pts = (0..=32).map(|i| c + (mid + egui::Vec2::angled(mix(a0, a1, i as f32 / 32.0)) * r) * k);
+        p.add(egui::Shape::line(pts.collect(), st));
+    };
+    let disc = mix(4.0, 8.4, m);
+    let rays = 1.0 - m * 2.0;
+    if rays > 0.0 {
+        for i in 0..8 {
+            let d = egui::Vec2::angled((i as f32 + m) * std::f32::consts::FRAC_PI_4);
+            p.line_segment([c + d * mix(disc, 7.0, rays) * k, c + d * mix(disc, 9.0, rays) * k], st);
+        }
+    }
+    // The bite comes from further around, so the moon turns a little as it appears.
+    let dir = -std::f32::consts::FRAC_PI_4 - (1.0 - m) * 0.6;
+    let far = mix(16.5, 5.0 * std::f32::consts::SQRT_2, m);
+    if far >= disc + BITE {
+        p.circle_stroke(c, disc * k, st);
+        return;
+    }
+    let half = |r: f32, other: f32| ((r * r + far * far - other * other) / (2.0 * r * far)).clamp(-1.0, 1.0).acos();
+    let (a, b) = (half(disc, BITE), half(BITE, disc));
+    arc(egui::Vec2::ZERO, disc, dir + a, dir + std::f32::consts::TAU - a);
+    let back = dir + std::f32::consts::PI;
+    arc(egui::Vec2::angled(dir) * far, BITE, back - b, back + b);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Look {
     /// Text only until the pointer is over it.
@@ -214,20 +262,22 @@ pub(super) fn btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Option<
         Look::Quiet => (Color32::TRANSPARENT, Color32::TRANSPARENT, pal.dim()),
     };
     let fade = if enabled { 1.0 } else { 0.4 };
+    let (k, dy) = press(ui, &resp, rect, enabled);
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, alpha(fill, fade));
-    p.rect_stroke(rect, 0.0, Stroke::new(2.0, alpha(line, fade)), egui::StrokeKind::Inside);
+    let shown = sized(rect, k);
+    p.rect_filled(shown, 0.0, alpha(fill, fade));
+    p.rect_stroke(shown, 0.0, Stroke::new(2.0, alpha(line, fade)), egui::StrokeKind::Inside);
     let fg = alpha(fg, fade);
-    let dy = if enabled && resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     let c = rect.center() + egui::vec2(0.0, dy);
     let tw = if label.is_empty() { 0.0 } else { measure_mono_text_w(ui, label, size) };
     let iw = if ic.is_some() { 18.0 } else { 0.0 };
     let gap = if ic.is_some() && !label.is_empty() { 6.0 } else { 0.0 };
     let room = rect.width() - 8.0 - iw - gap;
-    let fs = fit_font_size(tw, room, size, 7.5);
-    let x = c.x - (tw.min(room) + iw + gap) * 0.5;
+    let fs = text_size(fit_font_size(tw, room, size, 7.5), k);
+    let (iw, gap) = (iw * k, gap * k);
+    let x = c.x - (tw.min(room) * k + iw + gap) * 0.5;
     if let Some(ic) = ic {
-        icon(p, Pos2::new(x + 9.0, c.y), 18.0, ic, fg);
+        icon(p, Pos2::new(x + iw * 0.5, c.y), 18.0 * k, ic, fg);
     }
     if !label.is_empty() {
         p.with_clip_rect(rect).text(Pos2::new(x + iw + gap, c.y), egui::Align2::LEFT_CENTER, label, mono(fs), fg);
@@ -243,14 +293,15 @@ pub(super) fn icon_btn(ui: &egui::Ui, pal: Palette, id: &str, rect: Rect, ic: Ic
     let resp = ui.interact(rect, ui.scope_id().with(("ibtn", id)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", id)), rect));
+    let (k, dy) = press(ui, &resp, rect, enabled);
     let p = ui.painter();
     let hot = enabled && resp.hovered();
     let red = ic == Ic::Close && hot;
     if hot || on {
-        p.rect_filled(snap_rect(rect), 0.0, if red { pal.accent } else { pal.ink });
+        p.rect_filled(sized(snap_rect(rect), k), 0.0, if red { pal.accent } else { pal.ink });
     }
     let col = if red { pal.on_accent() } else if hot || on { pal.bg } else if enabled { pal.dim() } else { alpha(pal.dim(), 0.35) };
-    icon(p, rect.center(), size, ic, col);
+    icon(p, rect.center() + egui::vec2(0.0, dy), size * k, ic, col);
     resp
 }
 
@@ -262,6 +313,8 @@ pub(super) fn segments<T: PartialEq + Copy>(ui: &egui::Ui, pal: Palette, id: &st
     let mut pos = at;
     let mut area = Rect::from_min_size(at, egui::vec2(0.0, h));
     let mut on_rect = None;
+    let mut places = [Rect::NOTHING; 12];
+    let slides = enabled && items.len() <= places.len();
     for (i, ((item, label), w)) in items.iter().zip(widths).enumerate() {
         if pos.x > at.x && pos.x + w > at.x + max_w {
             pos = Pos2::new(at.x, pos.y + h + 4.0);
@@ -276,39 +329,62 @@ pub(super) fn segments<T: PartialEq + Copy>(ui: &egui::Ui, pal: Palette, id: &st
         let hot = enabled && resp.hovered() && !on;
         let fade = if enabled { 1.0 } else { 0.5 };
         let p = ui.painter();
-        p.rect_filled(r, 0.0, if on { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
+        // The block that slides covers the picked one.
+        let lit = on && !slides;
+        p.rect_filled(r, 0.0, if lit { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
         p.rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.border, fade)), egui::StrokeKind::Inside);
-        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(size), if on { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
+        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(size), if lit { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
+        if slides {
+            places[i] = r;
+        }
         if on {
-            on_rect = Some(r);
+            on_rect = Some((i, r));
         }
         if resp.clicked() && !on {
             pick = Some(*item);
         }
     }
-    if let Some(r) = on_rect {
+    if slides {
+        let labels = items.iter().zip(places).map(|((_, l), r)| (r.center(), egui::Align2::CENTER_CENTER, *l, size));
+        sliding_block(ui, ui.scope_id().with(("seg", id)), at, on_rect, pal.accent, pal.on_accent(), labels);
+    } else if let Some((_, r)) = on_rect {
         ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
     }
     (pick, area)
 }
 
+/// The block over the picked one of some joined choices, with the labels it covers in `ink`.
+pub(super) fn sliding_block<'a>(ui: &egui::Ui, id: egui::Id, corner: Pos2, pick: Option<(usize, Rect)>, fill: Color32, ink: Color32, labels: impl Iterator<Item = (Pos2, egui::Align2, &'a str, f32)>) {
+    let Some((r, a)) = moves::block(ui.ctx(), id, corner, pick) else { return };
+    let p = ui.painter();
+    let r = snap_rect(r);
+    p.rect_filled(r, 0.0, alpha(fill, a));
+    labels_under(p, r, a, ink, labels);
+}
+
 /// The 40 x 20 on/off switch (`k` scales it for zoomed boxes). True when clicked.
 pub(super) fn switch_at(ui: &egui::Ui, pal: Palette, id: impl std::hash::Hash + std::fmt::Debug, at: Pos2, k: f32, on: bool) -> bool {
+    switch_with(ui, ui.painter(), pal, id, at, k, on)
+}
+
+/// The same, drawn with `p`: something that fades or is cut off.
+pub(super) fn switch_with(ui: &egui::Ui, p: &egui::Painter, pal: Palette, id: impl std::hash::Hash + std::fmt::Debug, at: Pos2, k: f32, on: bool) -> bool {
     let r = Rect::from_min_size(at, egui::vec2(40.0, 20.0) * k);
     let resp = ui.interact(r.expand(4.0 * k), ui.scope_id().with(("switch", id)), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    paint_switch(ui.painter(), pal, r, k, on, resp.hovered());
+    paint_switch(p, pal, r, k, moves::switch(ui.ctx(), resp.id, on), resp.hovered());
     resp.on_hover_text(if on { "On. Click to skip this effect" } else { "Off. Click to use this effect" }).clicked()
 }
 
-pub(super) fn paint_switch(p: &egui::Painter, pal: Palette, r: Rect, k: f32, on: bool, hot: bool) {
-    p.rect_filled(r, 0.0, if on { pal.accent } else { pal.recessed });
-    let line = if hot { pal.ink } else if on { pal.accent } else { pal.border };
-    p.rect_stroke(r, 0.0, Stroke::new(2.0 * k, line), egui::StrokeKind::Inside);
-    let x = if on { r.right() - 10.0 * k } else { r.left() + 10.0 * k };
-    p.circle_filled(Pos2::new(x, r.center().y), 6.0 * k, if on { pal.on_accent() } else { pal.faint() });
+/// `on` is how far the switch is over, 0 to 1.
+pub(super) fn paint_switch(p: &egui::Painter, pal: Palette, r: Rect, k: f32, on: f32, hot: bool) {
+    let mix = |off: Color32, full: Color32| if on <= 0.0 { off } else if on >= 1.0 { full } else { off.lerp_to_gamma(full, on) };
+    p.rect_filled(r, 0.0, mix(pal.recessed, pal.accent));
+    p.rect_stroke(r, 0.0, Stroke::new(2.0 * k, if hot { pal.ink } else { mix(pal.border, pal.accent) }), egui::StrokeKind::Inside);
+    let x = r.left() + 10.0 * k + (r.width() - 20.0 * k) * on;
+    p.circle_filled(Pos2::new(x, r.center().y), 6.0 * k, mix(pal.faint(), pal.on_accent()));
 }
 
 /// Dotted fill of a slider bar, as one mesh.
@@ -456,73 +532,17 @@ impl VoiceApp {
             }
         }
         let theme_tip = if pal.dark { "Light colours" } else { "Dark colours" };
-        if icon_btn(ui, pal, "theme", slot(36.0), if pal.dark { Ic::Sun } else { Ic::Moon }, 19.0, false, true).on_hover_text(theme_tip).clicked() {
+        let m = if pal.dark { 0.0 } else { 1.0 };
+        let day = self.mv.day.get_or_insert(Spring::new(m));
+        note(&ctx, day.go(moves::tick(&ctx), m, 16.0, NEAR));
+        let day = Ic::Daylight(day.at);
+        if icon_btn(ui, pal, "theme", slot(36.0), day, 19.0, false, true).on_hover_text(theme_tip).clicked() {
             self.s.theme = if pal.dark { Theme::Light } else { Theme::Dark };
         }
         let right = x - 8.0;
 
         // Tabs, centred in the window unless that would run into the name
-        let recording = matches!(&self.state, EngineState::Running { rec, .. } if rec.is_recording());
-        let tabs = self.open_tabs();
-        let room = right - chip.right() - 28.0;
-        let mut size = 13.0;
-        let mut pad = 18.0;
-        let total = |size: f32, pad: f32| {
-            tabs.iter().map(|pg| (measure_mono_text_w(ui, tab_label(*pg), size) + pad * 2.0).round() - 2.0).sum::<f32>() + 34.0
-        };
-        while total(size, pad) > room && size > 9.5 {
-            size -= 0.5;
-            pad = (pad - 2.0).max(8.0);
-        }
-        let w = total(size, pad);
-        let mut tx = (bar.center().x - w * 0.5).min(right - 12.0 - w).max(chip.right() + 14.0).round();
-        let mut close = None;
-        let mut active_rect = None;
-        for pg in tabs {
-            let label = tab_label(pg);
-            let r = snap_rect(Rect::from_min_size(Pos2::new(tx, mid - 17.0), egui::vec2((measure_mono_text_w(ui, label, size) + pad * 2.0).round(), 34.0)));
-            tx += r.width() - 2.0;
-            let resp = ui.interact(r, ui.scope_id().with(("tab", label)), egui::Sense::click());
-            let on = self.page == pg;
-            let hot = resp.hovered();
-            p.rect_filled(r, 0.0, if on { pal.ink } else { pal.bg });
-            p.rect_stroke(r, 0.0, Stroke::new(2.0, pal.border), egui::StrokeKind::Inside);
-            let fg = if on { pal.bg } else if hot { pal.ink } else { pal.dim() };
-            p.text(r.center(), egui::Align2::CENTER_CENTER, label, mono(size), fg);
-            if on {
-                active_rect = Some(r);
-            }
-            if recording && matches!(pg, AppPage::Audiobook | AppPage::Booth) {
-                p.circle_filled(Pos2::new(r.left() + pad * 0.5, r.center().y), 3.5, pal.accent);
-            }
-            let mut over_x = false;
-            if pg != AppPage::Chain && hot {
-                // The close mark only shows under the pointer, so the row stays quiet.
-                let xr = Rect::from_center_size(Pos2::new(r.right() - pad * 0.5 - 1.0, r.center().y), egui::vec2(pad.max(12.0), 26.0));
-                over_x = resp.hover_pos().is_some_and(|q| xr.contains(q));
-                icon(&p, xr.center(), 11.0, Ic::Close, if over_x && !recording { pal.accent } else { fg });
-            }
-            if over_x {
-                let _ = resp.clone().on_hover_text(if recording { "Stop recording before closing a tab" } else { "Close tab (frees its memory)" });
-            }
-            if !recording && ((resp.clicked() && over_x) || resp.middle_clicked()) && pg != AppPage::Chain {
-                close = Some(pg);
-            } else if resp.clicked() && !over_x {
-                self.page = pg;
-            }
-        }
-        if let Some(r) = active_rect {
-            p.rect_stroke(r, 0.0, Stroke::new(2.0, pal.ink), egui::StrokeKind::Inside);
-        }
-        let r = snap_rect(Rect::from_min_size(Pos2::new(tx, mid - 17.0), egui::vec2(34.0, 34.0)));
-        tx += 34.0;
-        if btn(ui, pal, "add_tab", r, Some(Ic::Plus), "", 12.0, Look::Outline, true).on_hover_text("More pages and tools").clicked() {
-            self.add_menu_open = !self.add_menu_open;
-        }
-        self.add_anchor = r;
-        if let Some(pg) = close {
-            self.close_workspace(pg);
-        }
+        let tx = self.tabs_ui(ui, pal, mid, chip.right() + 14.0, right - 12.0);
 
         // Only while there is something to act on; the rest is in Settings.
         use crate::updater::UpdateState;
@@ -651,7 +671,7 @@ impl VoiceApp {
         if resp.secondary_clicked() {
             self.open_menu(Menu::HearOn, hear);
         }
-        slider(ui, pal, "hear_vol", vol, "", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, true, |v| format!("{v:+.0} dB"));
+        slider(ui, pal, "hear_vol", vol, "", &mut self.s.monitor_gain_db, -30.0..=6.0, 0.0, true, volume_text);
 
         // Left: mic and meters
         let mute = Rect::from_center_size(Pos2::new(bar.left() + edge + 24.0, cy), egui::vec2(48.0, 48.0));
@@ -846,7 +866,10 @@ impl VoiceApp {
 
     /// Draws the open drop-down, if any, on top of everything else.
     pub(super) fn menus_ui(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some((menu, anchor)) = self.menu else { return };
+        let Some((menu, anchor)) = self.menu else {
+            self.mv.menu.closed(ctx);
+            return;
+        };
         let screen = ctx.content_rect().shrink(12.0);
         let w = match menu {
             Menu::AddEffect => 560.0f32,
@@ -863,10 +886,13 @@ impl VoiceApp {
         let y = if up { anchor.top() - 6.0 - h.min(max_h) } else { anchor.bottom() + 6.0 };
         let x = anchor.left().min(screen.right() - w).max(screen.left());
         let mut done = false;
+        let (solid, off) = self.mv.menu.open(ctx, menu as u64, up);
         let area = egui::Area::new(egui::Id::unique(("menu", menu as u8)))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(x.round(), y.round()))
+            .fade_in(false)
+            .fixed_pos(Pos2::new(x.round(), y.round() + off))
             .show(ctx, |ui| {
+                ui.set_opacity(solid);
                 egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(4)).show(ui, |ui| {
                     ui.set_width(w - 12.0);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -883,6 +909,7 @@ impl VoiceApp {
                     });
                 });
             });
+        self.mv.menu.keep(ctx, area.response.layer_id);
         let r = area.response.rect;
         ctx.data_mut(|d| d.insert_temp(size_id, r.height()));
         let outside = !self.menu_fresh && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q) && !anchor.contains(q)));
@@ -989,6 +1016,14 @@ impl VoiceApp {
     pub(super) fn select_box(&mut self, id: u32) {
         self.selected_node_id = id;
         self.selected_nodes = vec![id];
+    }
+}
+
+/// "-6 dB", "0 dB", "+3 dB": never a zero with a sign.
+fn volume_text(v: f32) -> String {
+    match v.round() as i32 {
+        0 => "0 dB".into(),
+        v => format!("{v:+} dB"),
     }
 }
 

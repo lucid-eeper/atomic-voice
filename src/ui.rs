@@ -35,6 +35,12 @@ mod ui_log;
 mod fxui;
 #[path = "ui_shell.rs"]
 mod shell;
+#[path = "ui_move.rs"]
+mod moves;
+#[path = "ui_tabs.rs"]
+mod tabs;
+#[path = "ui_lanes.rs"]
+mod lanes;
 #[path = "ui_steady.rs"]
 mod steady;
 #[path = "ui_chain.rs"]
@@ -75,6 +81,9 @@ mod phones_tests;
 #[cfg(test)]
 #[path = "ui_pages_tests.rs"]
 mod pages_tests;
+#[cfg(test)]
+#[path = "ui_move_tests.rs"]
+mod move_tests;
 #[cfg(test)]
 #[path = "ui_monkey.rs"]
 mod monkey;
@@ -161,7 +170,7 @@ enum AppPage {
     Edit,
     /// Sound effects for the headphones.
     Headphones,
-    /// The + tab: lists workspaces to open or close.
+    /// Settings (the list of the + tab opens the other pages).
     Workspaces,
 }
 
@@ -305,6 +314,8 @@ pub struct VoiceApp {
     focus_new_preset: bool,
     ch: chainui::ChainUi,
     /// Testing aid, see `shot::Poke`.
+    /// What moves and is kept between frames.
+    mv: moves::Kept,
     poke: Option<crate::shot::Poke>,
     book_show_chapters: bool,
     recorded_sentences: std::collections::HashSet<usize>,
@@ -734,6 +745,7 @@ impl VoiceApp {
             menu_fresh: false,
             focus_new_preset: false,
             ch: Default::default(),
+            mv: Default::default(),
             poke: crate::shot::Poke::from_env(),
             drag_eq_band: None,
             selected_eq_band: 0,
@@ -1979,10 +1991,14 @@ fn scrub_bar(
         let col = if enabled { pal.ink } else { pal.faint() };
         let val = fmt(*value);
         if label.is_empty() {
-            // A bar without words only tells its value while it is being used.
-            if hot {
-                paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
+            // A bar without words has its value in the middle, on a plate where the handle
+            // would run through it.
+            let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x.min(inner.width());
+            let plate = Rect::from_center_size(inner.center(), egui::vec2(vw + 8.0, 18.0));
+            if enabled && edge > plate.left() - 1.0 && edge < plate.right() + 2.0 {
+                p.rect_filled(snap_rect(plate), 0.0, pal.recessed);
             }
+            paint_fitted_text(p, inner, egui::Align2::CENTER_CENTER, &val, value_fs, 8.0, col);
             return;
         }
         let vw = p.layout_no_wrap(val.clone(), egui::FontId::monospace(value_fs), col).size().x;
@@ -2798,6 +2814,7 @@ impl VoiceApp {
         }
 
         self.apply_theme(&ctx);
+        self.begin_moves(&ctx, self.last_frame.elapsed().as_secs_f64());
         self.log_window(&ctx);
         self.tick_playback(&ctx);
         self.tick_takes(&ctx);
@@ -2955,7 +2972,7 @@ impl VoiceApp {
                 self.gate_wave.push_back((self.meter_in, self.meter_out, self.gate_open));
             }
 
-            self.tick_motion(&ctx, since);
+            self.tick_motion(since);
 
             // Poll offline Windows spoken-word recognizer and align against the active book/script
             let follower_active = self.s.reader_follow_voice
@@ -3035,6 +3052,8 @@ impl VoiceApp {
         prof::add("bar", t_bar.elapsed());
         if self.add_menu_open {
             self.add_menu_ui(&ctx, pal);
+        } else {
+            self.mv.add.closed(&ctx);
         }
         self.focus_ring_ui(&ctx, pal);
         if self.setup_step.is_some() {
@@ -3090,6 +3109,7 @@ impl VoiceApp {
         }
         ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chassis_edge")))
             .rect_stroke(vp_rect, 0.0, Stroke::new(1.5, pal.border), egui::StrokeKind::Inside);
+        self.finish_moves(&ctx);
     }
 }
 

@@ -109,6 +109,11 @@ impl Glide {
 }
 
 impl Motion {
+    /// Once per frame, `since` seconds after the last one.
+    pub fn keep_pace(&mut self, since: f64) {
+        self.pace += (since.min(0.05) - self.pace) * 0.05;
+    }
+
     pub fn click(&mut self, row: i64) {
         if self.clicks.back().is_some_and(|r| *r > row) {
             self.clicks.clear(); // the audio was started again
@@ -284,11 +289,10 @@ impl VoiceApp {
     }
 
     /// Once per frame: the even clocks and the Windows setting.
-    pub(super) fn tick_motion(&mut self, ctx: &egui::Context, dt: f64) {
+    pub(super) fn tick_motion(&mut self, dt: f64) {
         let head = self.live_stats().map(|s| s.stages.head() as i64);
         let heard = self.player.current();
         let m = self.motion.get_mut();
-        m.pace += (dt.min(0.05) - m.pace) * 0.05;
         if let Some(head) = head {
             m.behind = std::mem::take(&mut m.needs).max(SETTLE);
             // Some room, so a block that comes late does not stop it.
@@ -303,14 +307,7 @@ impl VoiceApp {
         if m.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             m.looked = Some(std::time::Instant::now());
             let calm = windows_is_calm() || (std::env::var_os("AV_CALM").is_some() && std::env::var_os("AV_TEST_PROFILE").is_some());
-            if calm != m.calm {
-                m.calm = calm;
-                let normal = egui::Style::default();
-                ctx.all_styles_mut(|st| {
-                    st.animation_time = if calm { 0.0 } else { normal.animation_time };
-                    st.scroll_animation = if calm { egui::style::ScrollAnimation::none() } else { normal.scroll_animation };
-                });
-            }
+            m.calm = calm;
         }
     }
 
@@ -386,8 +383,7 @@ impl VoiceApp {
         let half = at.half * ppp;
         let tall = half.ceil() as usize + 2;
         let rows = self.rows_per_point() as f64 / (at.zoom * ppp) as f64;
-        let of = StripOf { history: h as *const StageHistory as usize, size: [(x1 - x0) as usize + SPARE as usize, tall * 2], rows, col, dots, ink: inks };
-        let [w, tall2] = of.size;
+        let mut of = StripOf { history: h as *const StageHistory as usize, size: [(x1 - x0) as usize + SPARE as usize, tall * 2], rows, col, dots, ink: inks };
         let head = h.head() as i64;
         // A dot is painted when all of its sound is there.
         let whole = if dots { (cell as f64 * rows).ceil() as i64 } else { 0 };
@@ -401,6 +397,12 @@ impl VoiceApp {
             head,
             next: 0,
         });
+        // While its width changes the picture keeps some room, so it is not made anew each time.
+        let (need, have) = (of.size[0], strip.of.size[0]);
+        if have > 0 && need != have {
+            of.size[0] = if (need..=need + 160).contains(&have) { have } else { need + 96 };
+        }
+        let [w, tall2] = of.size;
         // Pieces of which nothing changes any more.
         let end = ((head - settle).max(0) as f64 / rows) as i64;
         // How far this part is from where the sound comes in, in whole pixels, so that the parts
@@ -411,7 +413,7 @@ impl VoiceApp {
         } as f64;
         let edge = (newest / rows).min((end - 1).max(0) as f64) - away;
         let end = end.min(edge.ceil() as i64 + 2);
-        if strip.of != of || head < strip.head || end - strip.next >= w as i64 || strip.next - end > SPARE - 8 {
+        if strip.of != of || head < strip.head || end - strip.next >= w as i64 || strip.next - end > w as i64 - (x1 - x0) as i64 - 8 {
             if strip.of.size != of.size || end <= w as i64 {
                 strip.tex.set(egui::ColorImage::filled(of.size, Color32::TRANSPARENT), egui::TextureOptions::LINEAR_REPEAT);
             }

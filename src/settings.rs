@@ -88,6 +88,25 @@ pub enum VoicePictures {
     Dots,
 }
 
+/// How quickly tabs, buttons, menus and effects move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AnimationSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl AnimationSpeed {
+    pub fn factor(self) -> f32 {
+        match self {
+            AnimationSpeed::Slow => 0.5,
+            AnimationSpeed::Normal => 1.0,
+            AnimationSpeed::Fast => 1.6,
+        }
+    }
+}
+
 /// How the live waves move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WaveMotion {
@@ -382,6 +401,9 @@ pub struct Settings {
     pub wave_movement: WaveMotion,
     pub wave_speed: WaveSpeed,
     pub chain_view: ChainView,
+    /// Tabs, buttons, menus and effects move to their places instead of jumping there.
+    pub animations: bool,
+    pub animation_speed: AnimationSpeed,
     /// Height of the effect editor on the CHAIN page; 0 = follow the window.
     pub chain_editor_h: f32,
     /// Boxes view: the controls of the selected box are shown beside the canvas.
@@ -599,6 +621,8 @@ impl Settings {
             wave_movement: WaveMotion::default(),
             wave_speed: WaveSpeed::default(),
             chain_view: ChainView::default(),
+            animations: true,
+            animation_speed: AnimationSpeed::default(),
             chain_editor_h: 0.0,
             chain_details: true,
             chain_grid: true,
@@ -1113,6 +1137,22 @@ mod tests {
         st.set_string("k", old);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
+
+    #[test]
+    fn older_settings_have_animations_on() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let d = Settings { animations: false, animation_speed: AnimationSpeed::Slow, ..Settings::default() };
+        eframe::set_value(&mut st, "k", &d);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(!back.animations && back.animation_speed == AnimationSpeed::Slow);
+        let saved = st.get_string("k").unwrap();
+        let old = saved.replacen("animations:false,", "", 1).replacen("animation_speed:Slow,", "", 1);
+        assert!(!old.contains("animation"), "{old}");
+        st.set_string("k", old);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(back.animations && back.animation_speed == AnimationSpeed::Normal);
     }
 
     /// A file from before the new CHAIN page loads, and an older version can read ours.

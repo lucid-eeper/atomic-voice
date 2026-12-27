@@ -407,11 +407,14 @@ impl VoiceApp {
 
     fn phones_menu_ui(&mut self, ctx: &egui::Context, pal: Palette, head: Rect) {
         if !self.ph.menu {
+            self.mv.phones.closed(ctx);
             return;
         }
+        let (solid, off) = self.mv.phones.open(ctx, 0, false);
         let (devices, on) = self.ph.eyes.as_ref().map(|e| { let s = e.seen(); (s.devices.clone(), s.on.clone()) }).unwrap_or_default();
         let mut close = false;
-        let area = egui::Area::new(egui::Id::unique("phones_devices")).order(egui::Order::Foreground).fixed_pos(Pos2::new(head.left() + EDGE, head.bottom() - 4.0)).show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::unique("phones_devices")).order(egui::Order::Foreground).fade_in(false).fixed_pos(Pos2::new(head.left() + EDGE, head.bottom() - 4.0 + off)).show(ctx, |ui| {
+            ui.set_opacity(solid);
             egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(4)).show(ui, |ui| {
                 ui.set_width(420.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -435,6 +438,7 @@ impl VoiceApp {
                 });
             });
         });
+        self.mv.phones.keep(ctx, area.response.layer_id);
         let outside = !std::mem::take(&mut self.menu_fresh) && ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_latest_pos().is_some_and(|q| !area.response.rect.contains(q));
         if close || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.ph.menu = false;

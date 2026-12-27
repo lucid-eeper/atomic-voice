@@ -123,12 +123,14 @@ pub(super) fn record_btn(ui: &egui::Ui, pal: Palette, r: Rect, on: bool, enabled
     let p = ui.painter();
     let fade = if enabled { 1.0 } else { 0.4 };
     let hot = enabled && (resp.hovered() || resp.has_focus());
-    p.rect_filled(r, 0.0, alpha(pal.accent, fade));
-    p.rect_stroke(r, 0.0, Stroke::new(2.0, if on || hot { pal.ink } else { alpha(pal.accent, fade) }), egui::StrokeKind::Inside);
+    let (k, _) = moves::press(ui, &resp, r, enabled);
+    let shown = moves::sized(r, k);
+    p.rect_filled(shown, 0.0, alpha(pal.accent, fade));
+    p.rect_stroke(shown, 0.0, Stroke::new(2.0, if on || hot { pal.ink } else { alpha(pal.accent, fade) }), egui::StrokeKind::Inside);
     if on {
-        p.rect_filled(Rect::from_center_size(r.center(), egui::Vec2::splat(18.0)), 0.0, pal.on_accent());
+        p.rect_filled(Rect::from_center_size(r.center(), egui::Vec2::splat(18.0 * k)), 0.0, pal.on_accent());
     } else {
-        p.circle_filled(r.center(), 11.0, pal.on_accent());
+        p.circle_filled(r.center(), 11.0 * k, pal.on_accent());
     }
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -147,7 +149,7 @@ pub(super) fn switch_row(ui: &egui::Ui, pal: Palette, r: Rect, label: &str, on: 
     p.text(Pos2::new(r.left(), r.center().y), egui::Align2::LEFT_CENTER, cut_text(p, label, 13.0, r.width() - 52.0), mono(13.0), alpha(pal.ink, fade));
     let sw = snap_rect(Rect::from_min_size(Pos2::new(r.right() - 40.0, r.center().y - 10.0), egui::vec2(40.0, 20.0)));
     let hot = enabled && (resp.hovered() || resp.has_focus());
-    paint_switch(p, pal, sw, 1.0, on, hot);
+    paint_switch(p, pal, sw, 1.0, moves::switch(ui.ctx(), resp.id, on), hot);
     if !enabled {
         p.rect_filled(sw, 0.0, alpha(pal.surface, 0.5));
     }

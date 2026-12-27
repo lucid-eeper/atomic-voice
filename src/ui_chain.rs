@@ -3,6 +3,7 @@
 //!
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
+use super::lanes::{Canvas, Held, Lanes};
 use super::shell::*;
 use super::steady::{Place, Side};
 use super::*;
@@ -35,8 +36,12 @@ pub(super) struct ChainUi {
     levels_at: f32,
     scroll: f32,
     scroll_for: u32,
-    /// Column being dragged to another place: box id, pointer x at the start, moved yet.
-    drag: Option<(u32, f32, bool)>,
+    /// Column being dragged to another place: box id, pointer x at the start, moved yet, and
+    /// where the column was.
+    drag: Option<(u32, f32, bool, f32)>,
+    /// The columns and the boxes as drawn, on their way to where they belong.
+    lanes: Lanes,
+    pub canvas: Canvas,
     /// Noise removal mode to go back to when its switch is turned on again.
     pub last_noise: u32,
     /// Pointer height and gain where the drag of an equaliser point started.
@@ -69,6 +74,8 @@ impl Default for ChainUi {
             scroll: 0.0,
             scroll_for: 0,
             drag: None,
+            lanes: Lanes::default(),
+            canvas: Canvas::default(),
             last_noise: NsMode::Fast as u32,
             eq_grab: (0.0, 0.0),
             add_at: None,
@@ -426,13 +433,16 @@ impl VoiceApp {
         if self.s.chain_view == ChainView::Boxes {
             let mut canvas = Rect::from_min_max(tools.left_bottom(), page.max);
             let path = self.s.trace_path().unwrap_or_default();
-            if self.s.chain_details {
-                let w = if page.width() > 1160.0 { 372.0 } else { 316.0 };
-                canvas.max.x -= w;
-                let panel = Rect::from_min_max(canvas.right_top(), page.max);
+            let out = self.ch.canvas.panel(ui.ctx(), self.s.chain_details);
+            if out > 0.0 {
+                let w: f32 = if page.width() > 1160.0 { 372.0 } else { 316.0 };
+                canvas.max.x -= (w * out).round();
+                let panel = Rect::from_min_size(canvas.right_top(), egui::vec2(w, page.bottom() - canvas.top()));
                 ui.painter().rect_filled(panel, 0.0, pal.surface);
                 ui.painter().rect_filled(Rect::from_min_size(panel.min, egui::vec2(2.0, panel.height())), 0.0, pal.border);
+                self.own_choices(ui);
                 self.details_ui(ui, pal, panel, &path);
+                moves::set_owner(ui.ctx(), 0);
             }
             ui.painter().rect_filled(canvas, 0.0, pal.recessed);
             self.boxes_ui(ui, pal, canvas, &path);
@@ -460,7 +470,9 @@ impl VoiceApp {
                 }
             }
         }
+        self.own_choices(ui);
         self.editor_ui(ui, pal, editor, path.as_deref().unwrap_or(&[]));
+        moves::set_owner(ui.ctx(), 0);
 
         // The edge between them can be dragged; a double click goes back to automatic.
         let edge = Rect::from_center_size(top.center_bottom(), egui::vec2(page.width(), 7.0));
@@ -477,6 +489,12 @@ impl VoiceApp {
         }
     }
 
+    /// The choices drawn next are those of the selected effect: another effect has others.
+    fn own_choices(&self, ui: &egui::Ui) {
+        let id = self.selected_node_id;
+        moves::set_owner(ui.ctx(), id << 8 | self.kind_of(id).map_or(0, |k| k as u32 + 1));
+    }
+
     fn chain_tools_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(r, 0.0, pal.bg);
@@ -489,7 +507,7 @@ impl VoiceApp {
         // Right side first: it keeps its size, the left side gives way.
         let add_w = btn_w(ui, "ADD EFFECT", 13.0, true);
         let add = place(r.right() - EDGE - add_w, add_w);
-        if btn(ui, pal, "add", add, Some(Ic::Plus), "ADD EFFECT", 13.0, Look::Outline, true).clicked() {
+        if btn(ui, pal, "add", add, Some(Ic::PlusTurned(0.0)), "ADD EFFECT", 13.0, Look::Outline, true).clicked() {
             self.ch.add_at = None;
             self.open_menu(Menu::AddEffect, add);
         }
@@ -576,8 +594,10 @@ impl VoiceApp {
     pub(super) fn pick_btn(&self, ui: &egui::Ui, pal: Palette, id: &str, r: Rect, text: &str) -> egui::Response {
         let resp = btn(ui, pal, id, r, None, "", 13.0, Look::Outline, true);
         let p = ui.painter();
-        p.text(Pos2::new(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, cut_text(p, text, 13.0, r.width() - 42.0), mono(13.0), pal.ink);
-        icon(p, Pos2::new(r.right() - 17.0, r.center().y), 15.0, Ic::Down, pal.faint());
+        let (k, dy) = moves::pressed_now(ui.ctx(), &resp);
+        let at = |x: f32| Pos2::new(r.center().x + (x - r.center().x) * k, r.center().y + dy);
+        p.text(at(r.left() + 12.0), egui::Align2::LEFT_CENTER, cut_text(p, text, 13.0, r.width() - 42.0), mono(moves::text_size(13.0, k)), pal.ink);
+        icon(p, at(r.right() - 17.0), 15.0 * k, Ic::Down, pal.faint());
         resp
     }
 
@@ -600,10 +620,27 @@ impl VoiceApp {
                 self.ch.scroll = self.ch.scroll.clamp(x + cw - view.width(), x);
             }
         }
-        self.ch.scroll = self.ch.scroll.clamp(0.0, most);
+        // A column that is still closing can be scrolled to.
+        let drawn = self.ch.lanes.all.iter().map(|l| l.right()).fold(0.0, f32::max) - view.width();
+        self.ch.scroll = self.ch.scroll.clamp(0.0, most.max(drawn.min(most + cw)));
         let from = view.left() - self.ch.scroll;
-        let x_of = move |i: usize| (from + i as f32 * cw).round();
-        let left = x_of(0);
+        let pointer = ui.ctx().pointer_latest_pos();
+
+        // Where each column stands now. The one in the hand follows the pointer, and the others
+        // make room for it.
+        let held = match (self.ch.drag, pointer) {
+            (Some((id, start, true, at)), Some(q)) => path.iter().position(|&x| x == id).map(|i| {
+                let left = (at + q.x - start).clamp(0.0, cw * (n - 1) as f32);
+                Held { i, left, to: ((left / cw).round() as usize).clamp(1, n.max(3) - 2) }
+            }),
+            _ => None,
+        };
+        let chain: Vec<(u32, BlueprintKind)> = path.iter().filter_map(|&id| Some((id, self.kind_of(id)?))).collect();
+        self.ch.lanes.step(ui.ctx(), &chain, cw, (view.width(), ui.ctx().pixels_per_point()), held);
+        let edge = move |x: f32| (from + x).round();
+        let spots: Vec<(f32, f32, f32)> = (0..n).map(|i| self.ch.lanes.lane(i).map_or((edge(i as f32 * cw), edge((i + 1) as f32 * cw), 1.0), |l| (edge(l.left.at), edge(l.right()), l.alpha.at))).collect();
+        let hand = held.map(|h| h.i);
+        let end = self.ch.lanes.all.iter().map(|l| edge(l.right())).fold(edge(0.0), f32::max);
 
         let p = ui.painter_at(view);
         // A low window gives the wave the room around the names and switches.
@@ -615,12 +652,13 @@ impl VoiceApp {
 
         // Clicks first, so switches drawn later win.
         let mut move_to = None;
-        let pointer = ui.ctx().pointer_latest_pos();
         for (i, &id) in path.iter().enumerate() {
-            let c = Rect::from_min_max(Pos2::new(x_of(i), area.top()), Pos2::new(x_of(i + 1), area.bottom()));
+            let c = Rect::from_min_max(Pos2::new(spots[i].0, area.top()), Pos2::new(spots[i].1, area.bottom()));
             let fixed = i == 0 || i + 1 == n;
             let resp = ui.interact(c.intersect(view), ui.scope_id().with(("col", id)), if fixed { egui::Sense::click() } else { egui::Sense::click_and_drag() });
-            if sel == Some(i) {
+            if hand == Some(i) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if sel == Some(i) {
                 p.rect_filled(c, 0.0, pal.surface);
                 p.rect_filled(Rect::from_min_size(c.min, egui::vec2(c.width(), 3.0)), 0.0, pal.accent);
             } else if resp.hovered() && self.ch.drag.is_none() {
@@ -630,15 +668,15 @@ impl VoiceApp {
                 self.select_box(id);
             }
             if let (true, Some(q)) = (resp.drag_started(), pointer) {
-                self.ch.drag = Some((id, q.x, false));
+                self.ch.drag = Some((id, q.x, false, self.ch.lanes.lane(i).map_or(i as f32 * cw, |l| l.left.at)));
             }
-            if let (true, Some((d, from, moved)), Some(q)) = (resp.dragged(), self.ch.drag, pointer) {
-                self.ch.drag = Some((d, from, moved || (q.x - from).abs() > 6.0));
+            if let (true, Some((d, from, moved, at)), Some(q)) = (resp.dragged(), self.ch.drag, pointer) {
+                self.ch.drag = Some((d, from, moved || (q.x - from).abs() > 6.0, at));
             }
             if resp.drag_stopped() {
-                if let (Some((_, _, true)), Some(q)) = (self.ch.drag.take(), pointer) {
-                    let to = (((q.x - left) / cw).floor() as i64).clamp(1, n as i64 - 2) as usize;
-                    move_to = Some((id, to as i32 - i as i32));
+                self.ch.drag = None;
+                if let Some(h) = held {
+                    move_to = Some((id, h.to as i32 - i as i32));
                 }
             }
         }
@@ -669,26 +707,6 @@ impl VoiceApp {
         // The wave
         let stats = self.live_stats();
         let cols = self.path_columns(path);
-        if let Some(st) = &stats {
-            let ink = WaveInk::new(pal, self.s.muted);
-            for (i, col) in cols.iter().enumerate().take(n) {
-                let (a, b) = (x_of(i).max(view.left()), x_of(i + 1).min(view.right()));
-                if a >= b {
-                    continue;
-                }
-                let at = Place { id: ("chain", i), x0: x_of(i), x1: x_of(i + 1), run: (x_of(0), x_of(n)), mid, half, cell: CELL, zoom: 1.0, newest: Side::Left };
-                self.live_wave(&p.with_clip_rect(p.clip_rect().intersect(Rect::everything_right_of(a)).intersect(Rect::everything_left_of(b))), &st.stages, *col, at, pal.dim(), (ink, ink, 0), |_| ink);
-            }
-        }
-
-        // Lines between the columns
-        for i in 1..n {
-            if sel != Some(i) && sel != Some(i - 1) {
-                let x = x_of(i);
-                p.rect_filled(Rect::from_min_max(Pos2::new(x - 2.0, area.top() + 20.0), Pos2::new(x, area.bottom() - 20.0)), 0.0, alpha(pal.border, 0.7));
-            }
-        }
-
         if self.ch.levels.len() != n || self.anim_t - self.ch.levels_at > 0.13 || self.anim_t < self.ch.levels_at {
             self.ch.levels_at = self.anim_t;
             self.ch.levels = (0..n)
@@ -699,14 +717,56 @@ impl VoiceApp {
                 .collect();
         }
 
+        let ink = WaveInk::new(pal, self.s.muted);
+        let wave = |i: usize, x0: f32, x1: f32| {
+            let (a, b) = (x0.max(view.left()), x1.min(view.right()));
+            if let (Some(st), Some(col), true) = (&stats, cols.get(i), a < b) {
+                let at = Place { id: ("chain", i), x0, x1, run: (edge(0.0), end), mid, half, cell: CELL, zoom: 1.0, newest: Side::Left };
+                self.live_wave(&p.with_clip_rect(p.clip_rect().intersect(Rect::everything_right_of(a)).intersect(Rect::everything_left_of(b))), &st.stages, *col, at, pal.dim(), (ink, ink, 0), |_| ink);
+            }
+        };
+        for (i, s) in spots.iter().enumerate().filter(|(i, _)| hand != Some(*i)) {
+            // Up to the next one, so the wave stays whole while a gap closes or opens.
+            let place = Held::place(held, i);
+            let next = (0..n).filter(|&k| hand != Some(k) && Held::place(held, k) > place).min_by_key(|&k| Held::place(held, k));
+            wave(i, s.0, next.map_or(s.1, |k| spots[k].0));
+        }
+
+        // Lines between the columns
+        for i in 1..n {
+            if hand.is_some() || (sel != Some(i) && sel != Some(i - 1)) {
+                let x = spots[i].0;
+                p.rect_filled(Rect::from_min_max(Pos2::new(x - 2.0, area.top() + 20.0), Pos2::new(x, area.bottom() - 20.0)), 0.0, alpha(pal.border, 0.7));
+            }
+        }
+
         let (name_fs, set_fs, pad, lv) = if narrow { (12.5, 11.0, 14.0, if cw < 134.0 { 10.0 } else { 11.0 }) } else { (14.0, 12.0, 16.0, 12.0) };
         let mut flip = None;
-        for (i, &id) in path.iter().enumerate() {
-            let x = x_of(i);
-            if x > view.right() || x + cw < view.left() {
+        // What was taken out keeps its name until its column has closed.
+        for l in self.ch.lanes.all.iter().filter(|l| l.at.is_none()) {
+            let r = Rect::from_min_max(Pos2::new(edge(l.left.at), area.top()), Pos2::new(edge(l.right()), area.bottom()));
+            let room = cw - pad - 2.0;
+            let name = stage_words(l.kind).0;
+            let fs = fit_font_size(measure_mono_text_w(ui, name, name_fs), room, name_fs, 9.0);
+            p.with_clip_rect(r.intersect(view)).text(Pos2::new(r.left() + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), alpha(pal.faint(), l.alpha.at));
+        }
+        let last = hand.into_iter();
+        for i in (0..n).filter(|i| hand != Some(*i)).chain(last) {
+            let (x, right, solid) = spots[i];
+            if x > view.right() || right < view.left() {
                 continue;
             }
+            let id = path[i];
             let Some(kind) = self.kind_of(id) else { continue };
+            let lane = Rect::from_min_max(Pos2::new(x, area.top()), Pos2::new(right, area.bottom()));
+            if hand == Some(i) {
+                // On top of the others, with all that belongs to it.
+                p.rect_filled(lane, 0.0, pal.surface);
+                wave(i, x, right);
+                p.rect_stroke(lane, 0.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+            }
+            let mut p = p.with_clip_rect(p.clip_rect().intersect(lane));
+            p.set_opacity(solid);
             let on = self.stage_on(kind) && !(self.s.bypass && kind.as_stage().is_some());
             let room = cw - pad - 2.0;
             let name = stage_words(kind).0;
@@ -716,14 +776,14 @@ impl VoiceApp {
             let reading = if self.s.bypass && kind.as_stage().is_some() { "Skipped".to_string() } else { self.stage_reading(kind) };
             p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, set_fs, room), mono(set_fs), c2);
             if Self::has_switch(kind) {
-                if switch_at(ui, pal, ("col", id), Pos2::new(x + pad, area.bottom() - foot - 10.0), 1.0, self.stage_on(kind)) {
+                if switch_with(ui, &p, pal, ("col", id), Pos2::new(x + pad, area.bottom() - foot - 10.0), 1.0, self.stage_on(kind)) {
                     flip = Some(kind);
                 }
             }
             let text = &self.ch.levels[i];
             let room = cw - pad - 50.0;
             let fs = fit_font_size(measure_mono_text_w(ui, text, lv), room, lv, 8.5);
-            p.text(Pos2::new(x + cw - if narrow { 8.0 } else { 14.0 }, area.bottom() - foot), egui::Align2::RIGHT_CENTER, text, mono(fs), pal.dim());
+            p.text(Pos2::new(right - if narrow { 8.0 } else { 14.0 }, area.bottom() - foot), egui::Align2::RIGHT_CENTER, text, mono(fs), pal.dim());
         }
         if let Some(k) = flip {
             self.toggle_stage(k);
@@ -743,23 +803,6 @@ impl VoiceApp {
             p.galley(r.center() - g.size() * 0.5, g, pal.ink);
         }
 
-        // The column in the hand, and where it will land
-        if let (Some((id, from, true)), Some(q)) = (self.ch.drag, pointer) {
-            if let Some(i) = path.iter().position(|&x| x == id) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                let to = (((q.x - left) / cw).floor() as i64).clamp(1, n as i64 - 2) as usize;
-                let line = if to > i { x_of(to + 1) } else { x_of(to) };
-                if to != i {
-                    p.rect_filled(Rect::from_center_size(Pos2::new(line, area.center().y), egui::vec2(4.0, area.height())), 0.0, pal.accent);
-                }
-                let r = Rect::from_min_size(Pos2::new(x_of(i) + q.x - from, area.top() + 8.0), egui::vec2(cw, 48.0));
-                p.rect_filled(r, 0.0, pal.raise2());
-                if let Some(k) = self.kind_of(id) {
-                    let name = stage_words(k).0;
-                    paint_fitted_text(&p, r.shrink(8.0), egui::Align2::CENTER_CENTER, name, name_fs, 9.0, pal.ink);
-                }
-            }
-        }
         if let Some((id, steps)) = move_to.filter(|m| m.1 != 0) {
             self.move_box(id, steps);
         }
@@ -881,6 +924,7 @@ impl VoiceApp {
     /// Shows every box again, at the size that fits.
     pub(super) fn fit_view(&mut self) {
         self.ch.fitted = true;
+        self.ch.canvas.glide = true;
         self.ch.view_for = (0.0, 0.0, 0);
     }
 

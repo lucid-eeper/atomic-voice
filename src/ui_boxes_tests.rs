@@ -41,13 +41,34 @@ impl Rig {
         r
     }
 
-    pub(super) fn step(&mut self, mods: Modifiers, mut events: Vec<Event>) {
+    pub(super) fn step(&mut self, mods: Modifiers, events: Vec<Event>) {
+        self.draw(mods, events);
+    }
+
+    /// Every text the next frame shows.
+    pub(super) fn words(&mut self) -> Vec<String> {
+        fn collect(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in &self.draw(NONE, vec![]).shapes {
+            collect(&s.shape, &mut out);
+        }
+        out
+    }
+
+    pub(super) fn draw(&mut self, mods: Modifiers, mut events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(mods));
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(raw, |ui| app.ui_frame(ui, frame));
         out.textures_delta.clear();
+        out
     }
 
     /// Long enough that the next click is not a double click.
@@ -55,8 +76,20 @@ impl Rig {
         for _ in 0..3 {
             self.step(NONE, vec![]);
         }
+        self.settle();
         self.time += 1.0;
         self.step(NONE, vec![]);
+        self.settle();
+    }
+
+    /// Until nothing moves any more, which must not take long.
+    pub(super) fn settle(&mut self) {
+        let mut n = 0;
+        while super::moves::moving(&self.ctx) {
+            self.step(NONE, vec![]);
+            n += 1;
+            assert!(n < 150, "something never stops moving");
+        }
     }
 
     pub(super) fn click_with(&mut self, mods: Modifiers, button: PointerButton, pos: Pos2) {

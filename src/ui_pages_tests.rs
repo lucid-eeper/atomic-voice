@@ -681,36 +681,46 @@ fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
     assert_eq!(r.app.ed.tl, whole);
 }
 
+/// The + lists closed pages only, so each tool has its own way in.
 #[test]
-fn every_tool_opens_from_the_plus_menu() {
-    use settings_ui::GoTool;
-    let mut r = rig(AppPage::Chain);
-    // No file and no take: those only go to the right page. (The book is the sample.)
-    for t in GoTool::ALL {
-        r.app.go_to_tool(t);
+fn every_tool_opens_from_its_own_page() {
+    let row = |r: &Rig, name: &str| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("menu_row", name))));
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(MIN_WINDOW[0], MIN_WINDOW[1])] {
+        let mut r = rig(AppPage::Chain);
+        r.size = size;
         r.rest();
-        assert!(r.app.page == t.page(), "{t:?}");
-        let book = matches!(t, GoTool::WordNotes | GoTool::SaveBook);
-        assert_eq!(r.app.tool.is_some(), book || t == GoTool::VoiceCheck, "{t:?}");
-        r.app.tool = None;
+        press(&mut r, "preset");
+        let at = row(&r, "VOICE CHECK").expect("in the preset menu").center();
+        r.click(at);
+        assert!(r.app.tool.is_some());
+        r.key(NONE, Key::Escape);
+
+        r.app.page = AppPage::Audiobook;
+        open_test_book(&mut r);
+        for id in ["words", "save_book"] {
+            press(&mut r, id);
+            assert!(r.app.tool.is_some(), "{id}");
+            r.key(NONE, Key::Escape);
+        }
+        fake_takes(&mut r, 1);
+        assert!(tool(&r, "script_check").right() <= size.x, "beside a take");
+
+        let f = open_test_sound(&mut r, "ways.wav");
+        r.app.page = AppPage::Edit;
+        r.rest();
+        for id in ["tidy", "chain"] {
+            press(&mut r, id);
+            assert!(r.app.tool.is_some(), "{id}");
+            r.app.tool = None;
+            r.rest();
+        }
+        let _ = std::fs::remove_file(f);
+
+        r.app.page = AppPage::Workspaces;
+        r.rest();
+        press(&mut r, "AUDIO");
+        assert!(r.app.settings_section == SettingsSection::Audio);
+        #[cfg(windows)]
+        let _ = tool(&r, "app_add");
     }
-    open_test_book(&mut r);
-    let f = open_test_sound(&mut r, "plus.wav");
-    for t in [GoTool::CleanUp, GoTool::UseChain, GoTool::WordNotes, GoTool::SaveBook] {
-        // From another tool on another page.
-        r.app.go_to_tool(GoTool::VoiceCheck);
-        r.rest();
-        r.app.go_to_tool(t);
-        r.rest();
-        assert!(r.app.page == t.page() && r.app.tool.is_some(), "{t:?}");
-    }
-    r.app.tool = None;
-    r.rest();
-    // All pages open: the + is still there and opens the list.
-    assert_eq!(r.app.open_tabs().len(), 5);
-    let plus = r.app.add_anchor.center();
-    r.click(plus);
-    r.rest();
-    assert!(r.app.add_menu_open);
-    let _ = std::fs::remove_file(f);
 }

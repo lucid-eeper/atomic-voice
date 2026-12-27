@@ -169,6 +169,8 @@ fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &
     let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lines as f32 * (H - 2.0) + 2.0), egui::Sense::hover());
     let step = (area.width() - 2.0) / per as f32;
     let (mut pick, mut lit) = (None, None);
+    let mut places = [Rect::NOTHING; 12];
+    let slides = on && items.len() <= places.len();
     let fade = if on { 1.0 } else { 0.5 };
     let widest = items.iter().map(|(_, l)| measure_mono_text_w(ui, l, 12.5)).fold(0.0, f32::max);
     let fs = fit_font_size(widest, step - 8.0, 12.5, 8.5);
@@ -179,17 +181,24 @@ fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &
         let cur = *v == value;
         let hot = on && resp.hovered() && !cur;
         let p = ui.painter();
-        p.rect_filled(r, 0.0, if cur { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
+        let solid = cur && !slides;
+        p.rect_filled(r, 0.0, if solid { alpha(pal.accent, fade) } else if hot { pal.raise2() } else { pal.bg });
         p.rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.border, fade)), egui::StrokeKind::Inside);
-        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(fs), if cur { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
+        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(fs), if solid { pal.on_accent() } else if hot { pal.ink } else { alpha(pal.dim(), fade) });
+        if slides {
+            places[i] = r;
+        }
         if cur {
-            lit = Some(r);
+            lit = Some((i, r));
         }
         if resp.clicked() && !cur {
             pick = Some(*v);
         }
     }
-    if let Some(r) = lit {
+    if slides {
+        let labels = items.iter().zip(places).map(|((_, l), r)| (r.center(), egui::Align2::CENTER_CENTER, *l, fs));
+        shell::sliding_block(ui, ui.scope_id().with(("mode", id)), area.min, lit, pal.accent, pal.on_accent(), labels);
+    } else if let Some((_, r)) = lit {
         ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.accent, fade)), egui::StrokeKind::Inside);
     }
     pick
