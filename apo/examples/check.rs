@@ -242,8 +242,26 @@ mod win {
     }
 
     /// The headphone effect: takes its settings, follows changes, and rests in silence.
+    /// Deletes the made-up settings of this check. Their key has the permissions of the real one,
+    /// which keep people from deleting it, so take those off first: whoever made a key may.
+    fn forget() -> std::io::Result<()> {
+        use windows::Win32::Security::{Authorization::*, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows::Win32::System::Registry::{RegSetKeySecurity, HKEY};
+        const WRITE_DAC: u32 = 0x4_0000;
+        let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let key = user.open_subkey_with_flags(keep::PATH, WRITE_DAC)?;
+        let mut open = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the key is open, and `open` receives a descriptor that is only read.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::w!("D:(A;;KA;;;WD)"), SDDL_REVISION_1, &mut open, None)?;
+            RegSetKeySecurity(HKEY(key.raw_handle() as _), DACL_SECURITY_INFORMATION, open).ok()?;
+        }
+        drop(key);
+        user.delete_subkey_all(keep::PATH)
+    }
+
     fn phones(factory: &IClassFactory) {
-        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(keep::PATH);
+        let _ = forget();
         let mut p = Plugin::new(factory);
         unsafe {
             let r = p.apo.GetRegistrationProperties().unwrap();
@@ -309,7 +327,7 @@ mod win {
         p.lock_wide(RATE, 12, N);
         p.unlock();
         ok("headphones: 200 streams in a row, and more channels than it takes");
-        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(keep::PATH).unwrap();
+        forget().unwrap();
     }
 
     pub fn host(dll: &str) {
