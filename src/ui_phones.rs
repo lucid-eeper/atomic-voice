@@ -544,7 +544,7 @@ impl VoiceApp {
         let s = &self.s.phones;
         let text = match step {
             Step::Room => match self.room_way() {
-                Way::NotYet => "Not here yet".to_string(),
+                Way::NotYet => "Not yet".to_string(),
                 _ if switch == Some(false) => "Off".into(),
                 Way::Effect => "On".into(),
                 Way::NeedsEffect => "Not ready".into(),
@@ -863,7 +863,7 @@ impl VoiceApp {
         para(ui, "Games and films in 5.1 or 7.1 sound as if they are around you, also from behind.", 13.0, pal.dim());
         let way = self.room_way();
         if way == Way::NotYet {
-            para(ui, "3D sound isn't available on this device yet. Its driver brings effects of its own, and 3D doesn't work together with those so far.", 13.0, pal.ink);
+            para(ui, "3D sound isn't available on this device yet. Its driver brings effects of its own, and 3D isn't ready for those.", 13.0, pal.ink);
             para(ui, "If you have other headphones, pick them at the top left. The other effects on this page work here.", 13.0, pal.dim());
             return;
         }
