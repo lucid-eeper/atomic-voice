@@ -169,9 +169,20 @@ impl VoiceApp {
             }
         }
         let over_canvas = pointer_pos.is_some_and(|pt| canvas_rect.contains(pt));
-        if over_canvas && (mid_down || (space_held && canvas_resp.dragged())) {
+        // Holding the right button moves the canvas too, wherever on it the drag began. It waits
+        // until the press can no longer be a click, then catches up with the pointer.
+        let right_from = ui.input(|i| {
+            let p = &i.pointer;
+            let dragging = p.secondary_down() && !p.primary_down() && p.is_decidedly_dragging();
+            p.press_origin().filter(|_| dragging)
+        });
+        let right_from = right_from.filter(|o| self.panning_graph || (canvas_rect.contains(*o) && ui.ctx().layer_id_at(*o) == Some(ui.layer_id())));
+        if right_from.is_some() || (over_canvas && (mid_down || (space_held && canvas_resp.dragged()))) {
+            let d = match (right_from, pointer_pos) {
+                (Some(from), Some(at)) if !self.panning_graph => at - from,
+                _ => ui.input(|i| i.pointer.delta()),
+            };
             self.panning_graph = true;
-            let d = ui.input(|i| i.pointer.delta());
             self.graph_pan += d;
             self.ch.fitted &= d == egui::Vec2::ZERO;
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -232,8 +243,8 @@ impl VoiceApp {
             p.add(grid_lines(canvas_rect, origin, z, pal));
         }
         for hint in [
-            "SCROLL: ZOOM · MIDDLE-DRAG OR SPACE + DRAG: MOVE AROUND · DRAG: SELECT SEVERAL · RIGHT-CLICK: ADD",
-            "SCROLL ZOOM · MIDDLE-DRAG MOVE · DRAG SELECT · RIGHT-CLICK ADD",
+            "SCROLL: ZOOM · RIGHT-DRAG: MOVE AROUND · DRAG: SELECT SEVERAL · RIGHT-CLICK: ADD",
+            "SCROLL ZOOM · RIGHT-DRAG MOVE · DRAG SELECT · RIGHT-CLICK ADD",
         ] {
             let g = p.layout_no_wrap(hint.into(), mono(11.0), pal.dim());
             if g.size().x <= canvas_rect.width() - 32.0 {
@@ -402,7 +413,7 @@ impl VoiceApp {
             // 1) Node body hitbox (clipped to canvas_rect and shrunk left/right so pins are unobstructed)
             let body_rect = rect.shrink2(egui::vec2(8.0 * z, 0.0)).intersect(canvas_rect);
             let resp = ui.interact(body_rect, ui.scope_id().with(("bp_node", n.id)), egui::Sense::click_and_drag());
-            if resp.drag_started() && self.active_wire.is_none() {
+            if resp.drag_started_by(egui::PointerButton::Primary) && self.active_wire.is_none() {
                 if !self.selected_nodes.contains(&n.id) {
                     if !shift_held && !ctrl_held {
                         self.selected_nodes.clear();
@@ -415,7 +426,7 @@ impl VoiceApp {
                     self.drag_undo_pushed = true;
                 }
             }
-            if resp.dragged() && self.active_wire.is_none() {
+            if resp.dragged() && self.drag_undo_pushed && self.active_wire.is_none() {
                 let d = resp.drag_delta();
                 let dx = d.x / (space.0 * z).max(1.0);
                 let dy = d.y / (space.1 * z).max(1.0);
@@ -431,7 +442,7 @@ impl VoiceApp {
                     }
                 }
             }
-            if resp.drag_stopped() && self.active_wire.is_none() {
+            if resp.drag_stopped() && self.drag_undo_pushed && self.active_wire.is_none() {
                 self.drag_undo_pushed = false;
                 if self.snap_grid && !shift_held {
                     let move_ids = if self.selected_nodes.contains(&n.id) {
@@ -490,7 +501,7 @@ impl VoiceApp {
                 if in_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if in_resp.drag_started() {
+                if in_resp.drag_started_by(egui::PointerButton::Primary) {
                     new_wire_start = Some((ActiveWire::FromIn(n.id), false));
                 }
                 if in_resp.clicked() {
@@ -527,7 +538,7 @@ impl VoiceApp {
                 if out_resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if out_resp.drag_started() {
+                if out_resp.drag_started_by(egui::PointerButton::Primary) {
                     new_wire_start = Some((ActiveWire::FromOut(n.id), false));
                 }
                 if out_resp.clicked() {
