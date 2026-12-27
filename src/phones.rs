@@ -264,6 +264,8 @@ pub struct Seen {
     pub devices: Vec<Out>,
     /// The device that has the effect.
     pub on: Option<String>,
+    /// The effect there is damaged, or older than the one that came with this app.
+    pub broken: bool,
 }
 
 /// Looks at the playback devices and their level while the page is open, on its own thread:
@@ -383,7 +385,7 @@ mod pc {
             .open_subkey(r"SOFTWARE\Atomic Voice\Headphones")
             .and_then(|k| k.get_value::<String, _>("Microphone"))
             .ok();
-        Some(Seen { devices, on })
+        Some(Seen { devices, on, broken: false })
     }
 
     fn meter(id: &str) -> Option<IAudioMeterInformation> {
@@ -407,11 +409,19 @@ mod pc {
     pub fn watch(s: &Shared) {
         let _ = wasapi::initialize_mta();
         let mut looked: Option<Instant> = None;
+        // Whose effect was checked, and whether it needs a repair.
+        let mut checked: (Option<String>, bool) = Default::default();
         let mut now: (String, Option<IAudioMeterInformation>) = Default::default();
         while !s.stop.load(Relaxed) {
-            if s.again.swap(false, Relaxed) || looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            let again = s.again.swap(false, Relaxed);
+            if again || looked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
                 looked = Some(Instant::now());
-                if let Some(seen) = look() {
+                if let Some(mut seen) = look() {
+                    // This one starts a small program, so only after a change.
+                    if again || checked.0 != seen.on {
+                        checked = (seen.on.clone(), seen.on.is_some() && crate::mic_setup::phones_need_repair());
+                    }
+                    seen.broken = checked.1;
                     *s.seen.lock().unwrap_or_else(|e| e.into_inner()) = seen;
                 }
                 if now.1.is_none() {

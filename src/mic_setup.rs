@@ -10,13 +10,15 @@ pub(crate) enum Job {
     Remove,
     /// The headphone effect on the playback device `id`; `again` when it is on some device already.
     Phones { id: String, name: String, again: bool },
+    /// Off and on again on the device it is on: it was damaged, or came with an older version.
+    PhonesRepair { id: String, name: String },
     PhonesOff,
 }
 
 impl Job {
     /// About the headphones, not the mic.
     pub(crate) fn phones(&self) -> bool {
-        matches!(self, Job::Phones { .. } | Job::PhonesOff)
+        matches!(self, Job::Phones { .. } | Job::PhonesRepair { .. } | Job::PhonesOff)
     }
 }
 
@@ -108,6 +110,10 @@ mod win {
         available() && ask(&["intact"]).is_err()
     }
 
+    pub fn phones_need_repair() -> bool {
+        available() && ask(&["headphones", "intact"]).is_err()
+    }
+
     pub fn run(job: &Job) -> Outcome {
         let Some((tool, dll)) = files() else { return Outcome::Undone };
         let args = match job {
@@ -122,11 +128,12 @@ mod win {
                 format!("{verb} {id} \"{}\"", dll.display())
             }
             Job::Remove => "remove".to_string(),
-            Job::Phones { id, again, .. } => {
+            Job::Phones { id, .. } | Job::PhonesRepair { id, .. } => {
                 if let Err(why) = ask(&["headphones", "fits", id]) {
                     return Outcome::Unfit(why);
                 }
-                format!("headphones {} {id} \"{}\"", if *again { "repair" } else { "install" }, dll.display())
+                let verb = if matches!(job, Job::Phones { again: false, .. }) { "install" } else { "repair" };
+                format!("headphones {verb} {id} \"{}\"", dll.display())
             }
             Job::PhonesOff => "headphones remove".to_string(),
         };

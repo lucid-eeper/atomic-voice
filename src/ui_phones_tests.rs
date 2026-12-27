@@ -15,7 +15,7 @@ fn rig(on: Option<&str>) -> Rig {
     r.app.page = AppPage::Headphones;
     let out = |id: &str, name: &str, default| Out { id: id.into(), name: name.into(), default, made_up: false };
     let devices = vec![out("{a}", "Speakers (One)", false), out("{b}", "Headphones (Two)", true)];
-    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: on.map(str::to_string) }));
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: on.map(str::to_string), broken: false }));
     SENT.with(|s| s.borrow_mut().clear());
     r.rest();
     r
@@ -142,12 +142,27 @@ fn turning_on_and_moving_ask_first() {
 }
 
 #[test]
+fn a_damaged_effect_can_be_repaired_where_it_is() {
+    let mut r = rig(Some("{b}"));
+    r.app.mic_setup_there = true;
+    r.size = egui::vec2(880.0, 540.0);
+    r.rest();
+    let there = |r: &Rig| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "phones_repair"))));
+    assert_eq!(there(&r), None);
+    r.app.ph.eyes.as_ref().unwrap().seen().broken = true;
+    r.rest();
+    assert!(at(&r, "phones_device").right() < there(&r).unwrap().left() && there(&r).unwrap().right() < at(&r, "phones_plain").left());
+    press(&mut r, "phones_repair");
+    assert!(matches!(&r.app.mic_setup, Some(MicSetup::Ask(Job::PhonesRepair { id, .. })) if id == "{b}"));
+}
+
+#[test]
 fn virtual_devices_are_left_alone() {
     let mut r = Rig::with(Settings::default());
     r.app.page = AppPage::Headphones;
     r.app.mic_setup_there = true;
     let out = |id: &str, default| Out { id: id.into(), name: id.into(), default, made_up: default };
-    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![out("{cable}", true), out("{real}", false)], on: None }));
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![out("{cable}", true), out("{real}", false)], on: None, broken: false }));
     r.rest();
     assert_eq!(r.app.s.phones.device, "{real}");
     r.app.s.phones.device = "{cable}".into();

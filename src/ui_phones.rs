@@ -321,6 +321,15 @@ impl VoiceApp {
                 self.ph.plain = !self.ph.plain;
             }
             x = b.left() - 20.0;
+            if self.mic_setup_there && self.ph.eyes.as_ref().is_some_and(|e| e.seen().broken) {
+                let b = place(x, btn_w(ui, "REPAIR", 13.0, false));
+                let ready = self.rec_now().is_none();
+                let tip = if ready { "The effects on this device are damaged or from an older version" } else { "Stop the recording first" };
+                if btn(ui, pal, "phones_repair", b, None, "REPAIR", 13.0, Look::Main, ready).on_hover_text(tip).clicked() {
+                    self.ask_setup(Job::PhonesRepair { id: self.s.phones.device.clone(), name: self.s.phones.device_name.clone() });
+                }
+                x = b.left() - 20.0;
+            }
         } else {
             let label = if any { "MOVE THE EFFECTS HERE" } else { "TURN ON FOR THIS DEVICE" };
             let b = place(x, btn_w(ui, label, 13.0, false));
