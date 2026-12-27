@@ -49,7 +49,8 @@ pub(super) struct TabRow {
 /// above, below and to the right of it. A narrow tab shares out what there is.
 pub(super) fn mark_place(pad: f32) -> (f32, f32) {
     let room = pad - LINE;
-    let q = MARK.min(room - 2.0).max(6.0);
+    // Even, like the tab's height, so it stands exactly in the middle.
+    let q = ((MARK.min(room - 2.0) * 0.5).floor() * 2.0).max(6.0);
     (q, LINE + (room - q) * 5.0 / 13.0 + q * 0.5)
 }
 
