@@ -171,7 +171,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub(crate) use win::{available, needs_repair, run};
+pub(crate) use win::{available, needs_repair, phones_need_repair, run};
 
 #[cfg(not(windows))]
 pub(crate) fn available() -> bool {
