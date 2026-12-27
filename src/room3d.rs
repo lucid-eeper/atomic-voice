@@ -232,6 +232,8 @@ pub struct Flow {
     running: bool,
     /// Frames out since the store ran dry.
     dry: usize,
+    /// How late the sound was that ended a gap: known once it is there.
+    late: Option<usize>,
     /// The least that was left after a turn, in this window, and how long the window has run.
     low: f64,
     seen: usize,
@@ -261,7 +263,7 @@ impl Flow {
     pub fn new(rate_in: f32, rate_out: f32, piece: usize) -> Flow {
         // The store swings by a whole piece.
         let least = piece as f64 / 2.0 + SPARE;
-        Flow { store: VecDeque::with_capacity(48_000), base: rate_in as f64 / rate_out as f64, phase: 0.0, aim: least, least, mean: least, ask: 0.0, running: false, dry: PAUSE, low: f64::MAX, seen: 0, hold: 0, fade: 0.0, last: [0.0; 2], gaps: 0 }
+        Flow { store: VecDeque::with_capacity(48_000), base: rate_in as f64 / rate_out as f64, phase: 0.0, aim: least, least, mean: least, ask: 0.0, running: false, dry: PAUSE, late: Some(0), low: f64::MAX, seen: 0, hold: 0, fade: 0.0, last: [0.0; 2], gaps: 0 }
     }
 
     pub fn push(&mut self, frames: &[f32]) {
@@ -279,11 +281,18 @@ impl Flow {
         self.ask += (frames as f64 - self.ask) * if self.ask == 0.0 { 1.0 } else { 0.02 };
         let aim = self.aim + self.ask;
         if !self.running {
+            // At the end of a gap less than TAPS + 2 is left; more than that is new sound.
+            if self.late.is_none() && self.store.len() >= TAPS + 2 {
+                self.late = Some(self.dry);
+            }
             // It fills up when a piece comes, so this is its highest point, half a piece above the average.
             if self.store.len() as f64 >= aim + self.least - SPARE + TAPS as f64 {
                 if self.dry < PAUSE {
                     self.gaps += 1;
-                    self.aim = (self.aim + MORE).min(self.least + MOST);
+                    // As much more as it was late, so that one gap teaches all there is to learn.
+                    let late = self.late.unwrap_or(0) as f64 + CLOSE;
+                    // Counted from what there really was, which is more than the aim soon after a start.
+                    self.aim = (self.aim.max(self.mean - self.ask) + late.clamp(MORE, 480.0)).min(self.least + MOST);
                 }
                 (self.running, self.phase) = (true, 0.0);
                 self.mean = self.store.len() as f64 - TAPS as f64 - (self.least - SPARE);
@@ -316,7 +325,7 @@ impl Flow {
         let kernel = sinc_kernel();
         for o in out.chunks_exact_mut(2) {
             if self.running && self.store.len() < TAPS + 2 {
-                (self.running, self.dry) = (false, 0);
+                (self.running, self.dry, self.late) = (false, 0, None);
             }
             if self.running {
                 let p = self.phase * PHASES as f64;
@@ -722,8 +731,35 @@ mod pc {
         let cable_rate = heard.get_samplespersec() as f32;
         let mut room = Room::new(cable_rate, channels, MASK, s.want()).ok_or_else(|| anyhow!("VB-CABLE uses a format that isn't supported"))?;
 
-        let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(96_000);
+        // --- A call may start at any time, so a thread of its own keeps looking: asking Windows can
+        // take longer than the sound has to spare.
         let gone = Arc::new(AtomicBool::new(false));
+        let taken = Arc::new(Mutex::new(None::<String>));
+        let guard = {
+            let (s, gone, taken) = (s.clone(), gone.clone(), taken.clone());
+            std::thread::Builder::new().name("3d sound guard".into()).spawn(move || {
+                let _ = wasapi::initialize_mta();
+                let mut slowest = std::time::Duration::ZERO;
+                let mut look = || -> Result<()> {
+                    let en = wasapi::DeviceEnumerator::new().map_err(e)?;
+                    let from = device(&en, Direction::Render, |_, name| name.contains(crate::devices::CABLE_IN_HINT))?;
+                    let ears = device(&en, Direction::Capture, |_, name| name.contains(crate::devices::CABLE_OUT_HINT)).ok();
+                    while !s.stop.load(Relaxed) && !gone.load(Relaxed) {
+                        let t = std::time::Instant::now();
+                        cable_is_free(&from, ears.as_ref())?;
+                        slowest = slowest.max(t.elapsed());
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                    Ok(())
+                };
+                if let Err(x) = look() {
+                    *taken.lock().unwrap_or_else(|e| e.into_inner()) = Some(x.to_string());
+                }
+                gone.store(true, Relaxed);
+                crate::applog::event("audio", format!("3D sound: looking who uses the cable took {} ms at most", slowest.as_millis()));
+            })?
+        };
+        let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(96_000);
         // --- The headphones, on a thread of their own.
         let player = {
             let (s, gone) = (s.clone(), gone.clone());
@@ -732,7 +768,11 @@ mod pc {
                 let _ = wasapi::initialize_mta();
                 crate::wasapi_out::set_pro_audio_priority();
                 let out = out;
+                let (mut last, mut longest) = (None::<std::time::Instant>, std::time::Duration::ZERO);
                 let end = out.play(|| !s.stop.load(Relaxed) && !gone.load(Relaxed), |st| {
+                    let now = std::time::Instant::now();
+                    longest = longest.max(last.map_or(longest, |l| now - l));
+                    last = Some(now);
                     if let Ok(chunk) = rx.read_chunk(rx.slots() & !1) {
                         let (a, b) = chunk.as_slices();
                         // The ring holds an even number, so no frame is torn between the two.
@@ -746,7 +786,7 @@ mod pc {
                     s.say(State::Failed(x.to_string()));
                 }
                 gone.store(true, Relaxed);
-                crate::applog::event("audio", format!("3D sound ended: {} short gaps, {:.0} frames kept in store", flow.gaps, flow.aim + flow.ask));
+                crate::applog::event("audio", format!("3D sound ended: {} short gaps, {:.0} frames kept in store, headphones asked after {:.1} ms at most", flow.gaps, flow.aim + flow.ask, longest.as_secs_f64() * 1000.0));
             })?
         };
 
@@ -763,12 +803,14 @@ mod pc {
             let mut two = vec![0f32; raw.len() / 4 / channels * 2];
             let mut quiet = std::time::Instant::now();
             let mut playing = false;
-            let mut looked = std::time::Instant::now();
+            let (mut last, mut longest) = (std::time::Instant::now(), std::time::Duration::ZERO);
             while !s.stop.load(Relaxed) && !gone.load(Relaxed) {
                 let _ = tap_event.wait_for_event(50);
                 while capture.get_next_packet_size().map_err(lost)?.unwrap_or(0) > 0 {
                     let (n, _) = capture.read_from_device(&mut raw).map_err(lost)?;
                     let n = n as usize;
+                    longest = longest.max(last.elapsed());
+                    last = std::time::Instant::now();
                     for (v, b) in sound.iter_mut().zip(raw[..n * channels * 4].chunks_exact(4)) {
                         *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                     }
@@ -782,24 +824,26 @@ mod pc {
                         chunk.fill_from_iter(two[..n * 2].iter().copied());
                     }
                 }
-                // A call may start at any time.
-                if looked.elapsed().as_secs() >= 1 {
-                    looked = std::time::Instant::now();
-                    cable_is_free(&from, ears.as_ref())?;
-                }
                 let now = quiet.elapsed().as_secs() < 2;
                 if now != playing {
                     playing = now;
                     s.say(if now { State::Playing } else { State::Waiting });
                 }
             }
+            crate::applog::event("audio", format!("3D sound: the cable brought sound after {:.1} ms at most", longest.as_secs_f64() * 1000.0));
             Ok(())
         };
         let end = listen();
         gone.store(true, Relaxed);
         let _ = tap.stop_stream();
         let _ = player.join();
-        end
+        let taken = taken.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // The guard may be in the middle of a question to Windows; the cable goes back at once.
+        drop(guard);
+        match taken {
+            Some(why) => Err(anyhow!("{why}")),
+            None => end,
+        }
     }
 }
 
@@ -845,7 +889,7 @@ mod tests {
     fn late_sound_costs_one_soft_gap_and_then_more_store() {
         // Every second one piece is 10 ms late.
         let (y, flow) = through(480, 1.0, 40, |k| if k % 100 == 99 { 480.0 } else { 0.0 });
-        assert!((1..=4).contains(&flow.gaps), "{}", flow.gaps);
+        assert_eq!(flow.gaps, 1, "one gap teaches enough");
         assert!(jump(&y) < 0.06, "{}", jump(&y));
         assert!(jump(&y[y.len() / 2..]) < 0.031, "nothing after it has learned");
     }
@@ -866,7 +910,7 @@ mod tests {
     fn what_a_gap_taught_is_not_forgotten() {
         // 9 ms late, only every 70 seconds, for half an hour.
         let (_, flow) = through(480, 1.0, 1800, |k| if k % 7000 == 6999 { 432.0 } else { 0.0 });
-        assert!(flow.gaps <= 2, "{}", flow.gaps);
+        assert!(flow.gaps <= 1, "{}", flow.gaps);
     }
 
     #[test]
