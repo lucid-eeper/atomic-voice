@@ -155,7 +155,8 @@ pub struct Player {
     /// How much of the levelling is mixed in, now and target.
     mix: (f32, f32),
     levelling: Levelling,
-    /// The loudness the levelling goes by (mean square), and its gain now.
+    /// The mean square of the last moment, the loudness the levelling goes by, and its gain now.
+    power: f32,
     loud: f32,
     lift: f32,
     limiter: Limiter,
@@ -178,6 +179,7 @@ impl Player {
             pre: (1.0, 1.0),
             mix: (0.0, 0.0),
             levelling: Levelling::new(sound.levelling),
+            power: 0.0,
             loud: 0.0,
             lift: 1.0,
             limiter: Limiter::new(rate, channels),
@@ -256,8 +258,10 @@ impl Player {
             // The gain moves in a straight line over the part.
             let frames = (sound.len() / n).max(1);
             let power = sound.chunks_exact(n).map(|f| f.iter().fold(0f32, |m, v| m.max(v * v))).sum::<f32>() / frames as f32;
-            let ms = if power > self.loud { 10.0 } else { 250.0 };
-            self.loud += (power - self.loud) * (1.0 - (-(frames as f32) / (ms / 1000.0 * self.rate)).exp());
+            let share = |ms: f32| 1.0 - (-(frames as f32) / (ms / 1000.0 * self.rate)).exp();
+            // Evened out first: rising fast and falling slowly would else follow the tops of each wave.
+            self.power += (power - self.power) * share(10.0);
+            self.loud += (self.power - self.loud) * share(if self.power > self.loud { 5.0 } else { 250.0 });
             // A steady tone's mean square is 3 dB below its peak.
             let gain = factor(self.levelling.gain(10.0 * (self.loud * 2.0 + 1e-12).log10()));
             let to = 1.0 + (gain - 1.0) * self.mix.0;
@@ -267,7 +271,7 @@ impl Player {
                 f.iter_mut().for_each(|v| *v *= self.lift);
             }
         } else {
-            (self.loud, self.lift) = (0.0, 1.0);
+            (self.power, self.loud, self.lift) = (0.0, 0.0, 1.0);
         }
         for f in sound.chunks_exact_mut(n) {
             self.limiter.run(f, self.on);
@@ -379,6 +383,20 @@ mod tests {
         let (quiet, loud) = (out(0.01), out(0.5));
         assert!(loud - quiet < 20.0, "34 dB apart before, {} after", loud - quiet);
         assert!(quiet > -36.0, "{quiet}");
+    }
+
+    #[test]
+    fn levelling_does_what_its_curve_shows() {
+        let s = Sound { levelling_on: true, levelling: 40.0, ..Sound::default() };
+        for freq in [100.0, 1000.0, 6000.0] {
+            for level in [-50.0, -30.0, -10.0] {
+                let mut p = Player::new(RATE, 2, &s);
+                let mut y = tone(freq, factor(level), 96_000, 2);
+                y.chunks_mut(960).for_each(|c| p.run(c));
+                let (got, want) = (db(&y[96_000..]) - db(&tone(freq, factor(level), 48_000, 2)), Levelling::new(40.0).gain(level));
+                assert!((got - want).abs() < 0.2, "{freq} Hz at {level} dB: {got} instead of {want}");
+            }
+        }
     }
 
     /// The largest jump between neighbours, compared with the tone's own slope.

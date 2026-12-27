@@ -65,6 +65,14 @@ pub fn write(sound: &Sound) -> Result<()> {
 
 /// For the setup tool: makes the key. Settings that are there already stay.
 pub fn create() -> Result<()> {
+    // The folder above it first: made along the way, it would get the permissions of this key.
+    let mut above = HKEY::default();
+    let folder = PATH.rsplit_once('\\').map_or(PATH, |p| p.0);
+    // SAFETY: `above` receives the handle.
+    let _above = unsafe {
+        RegCreateKeyExW(ROOT, &HSTRING::from(folder), None, None, REG_OPTION_NON_VOLATILE, KEY_CREATE_SUB_KEY | KEY_WOW64_64KEY, None, &mut above, None).ok()?;
+        Key(above)
+    };
     let access = crate::shared::Access::new(ACCESS)?;
     let mut key = HKEY::default();
     // SAFETY: the attributes outlive the call, and `key` receives the handle.

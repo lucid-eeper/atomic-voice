@@ -254,6 +254,8 @@ pub struct Out {
     pub name: String,
     /// Where Windows plays now.
     pub default: bool,
+    /// Made by a program, like a virtual cable: there is nothing to put the effects on.
+    pub made_up: bool,
 }
 
 /// What `Eyes` see.
@@ -369,7 +371,12 @@ mod pc {
         let one = |i| {
             let d = all.get_device_at_index(i).ok()?;
             let id = id_of(&d)?;
-            Some(Out { default: default.as_ref() == Some(&id), name: d.get_friendlyname().ok()?, id })
+            let bus = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\{id}\Properties"))
+                .and_then(|k| k.get_value::<String, _>("{a45c254e-df1c-4efd-8020-67d146a850e0},24"))
+                .unwrap_or_default();
+            let made_up = bus.eq_ignore_ascii_case("ROOT") || bus.eq_ignore_ascii_case("SWD");
+            Some(Out { default: default.as_ref() == Some(&id), name: d.get_friendlyname().ok()?, made_up, id })
         };
         let devices = (0..all.get_nbr_devices().ok()?).filter_map(one).collect();
         let on = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)

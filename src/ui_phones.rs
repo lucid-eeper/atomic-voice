@@ -150,9 +150,14 @@ fn choices<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, id: &str, head:
     ui.add_space(-6.0);
     let r = row(ui, 36.0);
     let mut pick = None;
-    // Neighbours share a line, and together they fill the row.
+    // Neighbours share a line, and together they fill the row: all the same width, or if a word
+    // is too long for that, all with the same space around the word.
     let step = (r.width() - 2.0) / items.len() as f32;
-    let place = |i: usize| snap_rect(Rect::from_min_max(Pos2::new(r.left() + step * i as f32, r.top()), Pos2::new(r.left() + step * (i + 1) as f32 + 2.0, r.bottom())));
+    let words: Vec<f32> = items.iter().map(|(_, l)| measure_mono_text_w(ui, l, 12.5)).collect();
+    let even = words.iter().all(|w| w + 16.0 <= step);
+    let space = step - words.iter().sum::<f32>() / items.len() as f32;
+    let left = |i: usize| r.left() + if even { step * i as f32 } else { words[..i].iter().map(|w| w + space).sum::<f32>() };
+    let place = |i: usize| snap_rect(Rect::from_min_max(Pos2::new(left(i), r.top()), Pos2::new(left(i + 1) + 2.0, r.bottom())));
     for (i, (item, label)) in items.iter().enumerate() {
         let b = place(i);
         let resp = ui.interact(b, ui.scope_id().with((id, i)), egui::Sense::click());
@@ -217,7 +222,7 @@ impl VoiceApp {
         if self.s.phones.device.is_empty() {
             let pick = self.ph.eyes.as_ref().and_then(|e| {
                 let seen = e.seen();
-                seen.devices.iter().find(|d| seen.on.as_ref() == Some(&d.id)).or(seen.devices.iter().find(|d| d.default)).cloned()
+                seen.devices.iter().find(|d| seen.on.as_ref() == Some(&d.id)).or(seen.devices.iter().find(|d| d.default && !d.made_up)).or(seen.devices.iter().find(|d| !d.made_up)).cloned()
             });
             if let Some(d) = pick {
                 (self.s.phones.device, self.s.phones.device_name) = (d.id, d.name);
@@ -321,11 +326,14 @@ impl VoiceApp {
             let b = place(x, btn_w(ui, label, 13.0, false));
             let known = !self.s.phones.device.is_empty();
             // It restarts Windows' sound, so never during a recording.
-            let ready = self.mic_setup_there && known && self.rec_now().is_none();
+            let made_up = self.ph.eyes.as_ref().is_some_and(|e| e.seen().devices.iter().any(|d| d.made_up && d.id == self.s.phones.device));
+            let ready = self.mic_setup_there && known && !made_up && self.rec_now().is_none();
             let tip = if !self.mic_setup_there {
                 "The setup program is missing beside the app. Install Atomic Voice again to get it back."
             } else if !known {
                 "Pick your headphones first"
+            } else if made_up {
+                "This is a virtual device. Pick your real headphones or speakers"
             } else if !ready {
                 "Stop the recording first"
             } else {
@@ -377,6 +385,7 @@ impl VoiceApp {
                             (true, true) => "Has the effects. Windows plays here now.",
                             (true, false) => "Has the effects.",
                             (false, true) => "Windows plays here now.",
+                            _ if d.made_up => "Virtual device: the effects can't go here.",
                             _ => "",
                         };
                         if menu_row(ui, pal, &d.name, note, d.id == self.s.phones.device) {
@@ -581,7 +590,7 @@ impl VoiceApp {
         p.add(egui::Shape::line(pts, Stroke::new(3.0, pal.ink)));
 
         if self.ph.step == Step::Correction && self.s.phones.bands.is_empty() {
-            let b = Rect::from_center_size(r.center(), egui::vec2(300.0, 48.0));
+            let b = Rect::from_center_size(Pos2::new(g.center().x, y_of(0.0)), egui::vec2(300.0, 48.0));
             p.rect_filled(b, 0.0, pal.surface);
             p.rect_stroke(b, 0.0, Stroke::new(2.0, pal.border), egui::StrokeKind::Inside);
             p.text(b.center(), egui::Align2::CENTER_CENTER, "Pick your headphones in the list", mono(13.0), pal.ink);
@@ -842,7 +851,8 @@ fn levelling_picture(p: &egui::Painter, pal: Palette, r: Rect, amount: f32) {
 fn room_picture(p: &egui::Painter, pal: Palette, r: Rect) {
     let c = r.center();
     let rad = (r.width() * 0.5 - 54.0).min(r.height() * 0.5 - 34.0).max(60.0);
-    let (rx, ry) = ((r.width() * 0.5 - 70.0).min(rad * 1.55), rad);
+    // Wide enough for the three in front to stand side by side, also in a small window.
+    let (rx, ry) = ((r.width() * 0.5 - 61.0).min((rad * 1.55).max(180.0)), rad);
     let at = |a: f32| c + egui::vec2(a.to_radians().sin() * rx, -a.to_radians().cos() * ry);
     let ring: Vec<Pos2> = (0..=180).map(|i| at(i as f32 * 2.0)).collect();
     p.extend(egui::Shape::dashed_line(&ring, Stroke::new(2.0, pal.border), 4.0, 6.0));

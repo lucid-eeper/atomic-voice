@@ -13,7 +13,7 @@ const NONE: Modifiers = Modifiers::NONE;
 fn rig(on: Option<&str>) -> Rig {
     let mut r = Rig::with(Settings::default());
     r.app.page = AppPage::Headphones;
-    let out = |id: &str, name: &str, default| Out { id: id.into(), name: name.into(), default };
+    let out = |id: &str, name: &str, default| Out { id: id.into(), name: name.into(), default, made_up: false };
     let devices = vec![out("{a}", "Speakers (One)", false), out("{b}", "Headphones (Two)", true)];
     r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: on.map(str::to_string) }));
     SENT.with(|s| s.borrow_mut().clear());
@@ -139,6 +139,21 @@ fn turning_on_and_moving_ask_first() {
     r.rest();
     press(&mut r, "phones_add");
     assert!(matches!(&r.app.mic_setup, Some(MicSetup::Ask(Job::Phones { again: true, .. }))));
+}
+
+#[test]
+fn virtual_devices_are_left_alone() {
+    let mut r = Rig::with(Settings::default());
+    r.app.page = AppPage::Headphones;
+    r.app.mic_setup_there = true;
+    let out = |id: &str, default| Out { id: id.into(), name: id.into(), default, made_up: default };
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![out("{cable}", true), out("{real}", false)], on: None }));
+    r.rest();
+    assert_eq!(r.app.s.phones.device, "{real}");
+    r.app.s.phones.device = "{cable}".into();
+    r.rest();
+    press(&mut r, "phones_add");
+    assert!(r.app.mic_setup.is_none());
 }
 
 #[test]
