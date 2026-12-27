@@ -2,6 +2,8 @@
 
 ## Next version (draft) — Headphone Sound & Your Mic Without a Cable
 - New HEADPHONES page: change how everything your PC plays sounds on your headphones, such as games, music, films and calls. It has an equaliser with five bands you drag in a picture, extra bass, and levelling that lifts quiet sounds and holds loud ones back. The effects stay on while Atomic Voice is closed. HEAR WITHOUT EFFECTS plays the plain sound, to compare.
+- HEADPHONES: 3D SOUND, new. Games and films in 5.1 or 7.1 sound as if they are around you, also from behind. It is off until you turn it on, and there are footsteps that walk around you to try it out. It works through VB-CABLE: let the game play on CABLE Input, and Atomic Voice plays it on your headphones. That adds about 75 ms, which is fine for films, but you may notice it in fast games.
+- 3D SOUND does not start while another app uses the cable, or while your voice goes to other apps through it, so nobody hears your game. The page then says why. Headphones and speakers whose driver has effects of its own do not have 3D yet; the page says so there.
 - HEADPHONES: correction for your model. Pick your headphones from a list of more than 6,000 measured ones, and choose how strong it is. The measurements come from OPRA, an open directory kept by its community (CC BY-SA 4.0).
 - HEADPHONES: pick which headphones or speakers the page works on. Your monitor in CHAIN stays as it is.
 - Use your mic without a virtual cable: Atomic Voice can put a small plugin on your mic, so Discord, OBS and games keep using that mic and hear your finished voice. Set it up from the list of what your apps hear, or from the setup guide.

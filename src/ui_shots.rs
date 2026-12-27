@@ -261,6 +261,26 @@ fn shots() {
                         s.shot(&format!("{th}{tag}-headphones-{name}"), None, 1);
                     }
                 }
+                // 3D: off, on, refused while the voice uses the cable, and on a device that has none yet.
+                s.r.app.ph.step = Step::Room;
+                s.r.app.s.phones.room_on = false;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-off"), None, 1);
+                s.r.app.s.phones.room_on = true;
+                s.steps(2);
+                if let Some(room) = &s.r.app.room {
+                    room.pretend(crate::room3d::State::Waiting);
+                }
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-on"), None, 1);
+                let was = std::mem::replace(&mut s.r.app.s.output_device, "CABLE Input (VB-Audio Virtual Cable)".into());
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-refused"), None, 1);
+                s.r.app.s.output_device = was;
+                s.r.app.ph.eyes.as_ref().unwrap().seen().lists = vec!["{b}".into()];
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-not-yet"), None, 1);
+                s.r.app.s.phones.room_on = false;
                 let at = s.rect("tool", "phones_device").center();
                 s.r.click(at);
                 s.r.settle();

@@ -23,7 +23,6 @@ pub(super) enum Step {
     Out,
 }
 
-/// In the order of `Step`.
 const STEPS: [(Step, &str); 7] = [
     (Step::Apps, "YOUR APPS"),
     (Step::Room, "3D SOUND"),
@@ -43,6 +42,8 @@ pub(super) enum Way {
     NeedsEffect,
     /// The driver gives plugins only stereo, so games play into VB-CABLE.
     Cable,
+    /// Only the effect could do it here, and this version leaves that out.
+    NotYet,
 }
 
 const HEAD_H: f32 = 56.0;
@@ -201,6 +202,15 @@ fn choices<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, id: &str, head:
 fn bar_slider(ui: &mut egui::Ui, pal: Palette, id: &str, label: &str, v: &mut f32, range: RangeInclusive<f32>, default: f32, fmt: impl Fn(f32) -> String) {
     let r = row(ui, 36.0);
     slider(ui, pal, id, r, label, v, range, default, true, fmt);
+}
+
+/// NEW in a small frame, as BETA beside the app's name. `at`: the middle of its left edge.
+fn new_mark(p: &egui::Painter, pal: Palette, at: Pos2) -> Rect {
+    let t = p.layout_no_wrap("NEW".into(), mono(10.0), pal.accent);
+    let r = snap_rect(Rect::from_min_size(at - egui::vec2(0.0, 7.5), egui::vec2(t.size().x + 10.0, 15.0)));
+    p.rect_stroke(r, 0.0, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, "NEW", mono(10.0), pal.accent);
+    r
 }
 
 /// A line with something at each end.
@@ -465,10 +475,8 @@ impl VoiceApp {
         let top = (area.top() + (area.height() - 2.0 - h) * 0.5).round();
         let room = area.width() - EDGE * 2.0;
         let gap = (room * 0.0266).clamp(16.0, 60.0);
-        let steps = STEPS.into_iter().filter(|(step, _)| *step != Step::Room || crate::room3d::offered());
-        let n = steps.clone().count() as f32;
-        let w = (room - gap * (n - 1.0)) / n;
-        for (i, (step, name)) in steps.enumerate() {
+        let w = (room - gap * 6.0) / 7.0;
+        for (i, (step, name)) in STEPS.into_iter().enumerate() {
             let x = area.left() + EDGE + i as f32 * (w + gap);
             let r = snap_rect(Rect::from_min_size(Pos2::new(x, top), egui::vec2(w, h)));
             if i > 0 {
@@ -477,13 +485,20 @@ impl VoiceApp {
                 super::boxes::arrowhead(&p, b - egui::vec2(6.0, 0.0), egui::vec2(1.0, 0.0), 0.75, pal.ink);
             }
             self.phones_box_ui(ui, pal, r, step, name);
+            if step == Step::Room {
+                let b = new_mark(&p, pal, Pos2::new(r.left(), r.top() - 11.0));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_new")), b));
+                let _ = b;
+            }
         }
     }
 
     fn phones_box_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, step: Step, name: &str) {
         let all = self.s.phones.on && !self.ph.plain;
-        let switch = self.step_on(step).map(|on| *on);
-        let lit = switch.is_none_or(|on| on && all);
+        let not_yet = step == Step::Room && self.room_way() == Way::NotYet;
+        let switch = self.step_on(step).map(|on| *on).filter(|_| !not_yet);
+        let lit = !not_yet && switch.is_none_or(|on| on && all);
         let picked = self.ph.step == step;
         let resp = ui.interact(r, ui.scope_id().with(("phones_box", name)), egui::Sense::click());
         #[cfg(test)]
@@ -529,7 +544,8 @@ impl VoiceApp {
         let s = &self.s.phones;
         let text = match step {
             Step::Room => match self.room_way() {
-                _ if switch == Some(false) => "Off".to_string(),
+                Way::NotYet => "Not here yet".to_string(),
+                _ if switch == Some(false) => "Off".into(),
                 Way::Effect => "On".into(),
                 Way::NeedsEffect => "Not ready".into(),
                 Way::Cable => match self.room.as_ref().map(Route::state) {
@@ -541,7 +557,7 @@ impl VoiceApp {
                 .into(),
             },
             _ if switch == Some(false) => "Off".into(),
-            Step::Apps => if s.sound().room_on { "Up to 7.1" } else { "Stereo" }.into(),
+            Step::Apps => if s.room_on && self.room_way() != Way::NotYet { "Up to 7.1" } else { "Stereo" }.into(),
             // Without the maker's name, which would push the model out.
             Step::Correction => s.model.split_once(' ').map_or(s.model.as_str(), |m| m.1).into(),
             Step::Eq => format!("{EQ} bands"),
@@ -697,7 +713,11 @@ impl VoiceApp {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 14.0);
                 ui.add_space(20.0);
                 let name = STEPS[self.ph.step as usize].1;
+                let top = ui.cursor().min;
                 para(ui, name, 16.0, pal.ink);
+                if self.ph.step == Step::Room {
+                    new_mark(ui.painter(), pal, Pos2::new(top.x + measure_mono_text_w(ui, name, 16.0) + 12.0, (top.y + ui.min_rect().bottom()) * 0.5));
+                }
                 match self.ph.step {
                     Step::Apps => {
                         para(ui, "Everything Windows plays on this device comes in here: games, music, videos and calls. The picture shows all your changes together.", 13.0, pal.dim());
@@ -762,9 +782,12 @@ impl VoiceApp {
 
     /// How the 3D reaches the device on the page.
     fn room_way(&self) -> Way {
-        let Some(e) = &self.ph.eyes else { return if self.s.phones.room_cable { Way::Cable } else { Way::Effect } };
+        let Some(e) = &self.ph.eyes else { return if self.s.phones.room_cable { Way::Cable } else if crate::room3d::in_plugin() { Way::Effect } else { Way::NotYet } };
         let (seen, id) = (e.seen(), &self.s.phones.device);
-        if seen.on.as_ref() == Some(id) && seen.room {
+        let effect = seen.on.as_ref() == Some(id) && seen.room;
+        if (effect || seen.lists.contains(id)) && !crate::room3d::in_plugin() {
+            Way::NotYet
+        } else if effect {
             Way::Effect
         } else if seen.lists.contains(id) {
             Way::NeedsEffect
@@ -783,22 +806,24 @@ impl VoiceApp {
         if self.room_over || crate::hands::off() || crate::test_build::throw_away() {
             return;
         }
-        if !crate::room3d::offered() {
-            if !std::mem::replace(&mut self.room_tidied, true) {
-                phones::end_room();
-            }
-            return;
-        }
         if self.ph.eyes.as_ref().is_some_and(|e| !e.seen().devices.is_empty()) {
             self.s.phones.room_cable = self.room_way() == Way::Cable;
         }
         let keep = play::app_data_dir().map(|d| d.join("cable-format.bin"));
+        if !self.room_tidied && !crate::room3d::in_plugin() {
+            phones::end_room();
+        }
         if let (false, false, Some(k)) = (std::mem::replace(&mut self.room_tidied, true), self.s.phones.room_on, &keep) {
             crate::room3d::tidy(k.clone());
         }
         let s = &self.s.phones;
-        let mut want = s.sound().room();
+        let mut want = s.room();
         want.on &= !self.ph.plain;
+        // The button that stops them is gone with another device.
+        let stays = |w: &Route| w.device == s.device && self.room_way() != Way::NotYet;
+        if self.ph.walk.as_ref().is_some_and(|w| !stays(w)) {
+            self.ph.walk = None;
+        }
         if let Some(w) = &mut self.ph.walk {
             w.set(want);
         }
@@ -837,11 +862,17 @@ impl VoiceApp {
     fn phones_room_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         para(ui, "Games and films in 5.1 or 7.1 sound as if they are around you, also from behind.", 13.0, pal.dim());
         let way = self.room_way();
+        if way == Way::NotYet {
+            para(ui, "3D sound isn't available on this device yet. Its driver brings effects of its own, and 3D doesn't work together with those so far.", 13.0, pal.ink);
+            para(ui, "If you have other headphones, pick them at the top left. The other effects on this page work here.", 13.0, pal.dim());
+            return;
+        }
         let cable = way == Way::Cable;
         if self.s.phones.room_on {
             let (text, bad) = match way {
                 Way::Effect => ("3D is on.".to_string(), false),
                 Way::NeedsEffect if self.phones_on().1 => ("The effects on this device are from before 3D. Press REPAIR at the top right.".into(), true),
+                Way::NotYet => unreachable!("said above"),
                 Way::NeedsEffect => ("First turn the effects on at the top right. 3D comes with them.".into(), true),
                 Way::Cable if self.cable_is_taken() => ("VB-CABLE carries your voice to other apps now, and they would hear your game too. Use your mic without a cable first.".into(), true),
                 Way::Cable => match self.room.as_ref().map(Route::state) {
@@ -863,7 +894,7 @@ impl VoiceApp {
         let walks = self.ph.walk.is_some();
         let (label, look) = if walks { ("STOP THE FOOTSTEPS", Look::Main) } else { ("HEAR FOOTSTEPS AROUND YOU", Look::Outline) };
         if btn(ui, pal, "phones_walk", r, None, label, 13.0, look, !self.s.phones.device.is_empty()).clicked() {
-            self.ph.walk = if walks { None } else { Some(Route::walk(&self.s.phones.device, self.s.phones.sound().room())) };
+            self.ph.walk = if walks { None } else { Some(Route::walk(&self.s.phones.device, self.s.phones.room())) };
         }
         if let Some(State::Failed(why)) = self.ph.walk.as_ref().map(Route::state) {
             para(ui, &format!("The footsteps can't play: {why}."), 13.0, pal.accent);
@@ -900,7 +931,7 @@ impl VoiceApp {
         let at = |a: f32, k: f32| c + egui::vec2(a.to_radians().sin() * rx * k, -a.to_radians().cos() * ry * k);
         let ring: Vec<Pos2> = (0..=180).map(|i| at(i as f32 * 2.0, 1.0)).collect();
         p.extend(egui::Shape::dashed_line(&ring, Stroke::new(2.0, pal.border), 4.0, 6.0));
-        let lit = self.ph.walk.is_some() || (self.s.phones.room_on && self.s.phones.on && !self.ph.plain);
+        let lit = self.ph.walk.is_some() || (self.s.phones.room_on && self.s.phones.on && !self.ph.plain && self.room_way() != Way::NotYet);
         for (i, name) in ["Front L", "Front R", "Centre", "", "Back L", "Back R", "Side L", "Side R"].into_iter().enumerate() {
             let Some(a) = ANGLES[i] else { continue };
             let b = snap_rect(Rect::from_center_size(at(a, 1.0), egui::vec2(74.0, 30.0)));

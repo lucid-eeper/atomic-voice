@@ -155,23 +155,23 @@ pub fn trial(device: &str, keep: PathBuf, seconds: u64) {
     }
 }
 
-/// 3D sound: this one word turns it on. Off, the app neither shows nor starts it, and always tells
-/// the plugin that it is off. Saved settings stay as they are. Nothing in the plugin depends on
-/// this: it stays the same file, so an installed one needs no repair.
-const OFFERED: bool = false;
+/// 3D inside the plugin, for devices whose driver brings a list of effects: this one word turns it
+/// on. Off, the page says that such a device has no 3D yet, and the plugin is always told that 3D
+/// is off. The way through VB-CABLE doesn't ask here. Nothing in the plugin depends on this: it
+/// stays the same file, so an installed one needs no repair.
+const IN_PLUGIN: bool = false;
 
-/// Whether this version has 3D sound.
-pub fn offered() -> bool {
+pub fn in_plugin() -> bool {
     #[cfg(test)]
     if let Some(on) = PRETEND.get() {
         return on;
     }
-    OFFERED
+    IN_PLUGIN
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Lets a test try the page with and without it.
+    /// Lets a test try the page both ways.
     pub static PRETEND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 

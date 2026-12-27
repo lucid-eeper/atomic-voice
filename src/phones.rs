@@ -113,12 +113,17 @@ impl Phones {
             bass_hz: self.bass_hz.clamp(BASS_HZ.0, BASS_HZ.1),
             levelling_on: self.levelling_on,
             levelling: self.levelling * 100.0,
-            room_on: self.room_on && crate::room3d::offered(),
+            room_on: self.room_on && crate::room3d::in_plugin(),
             head: self.head as u32,
             room_stereo: self.room_stereo,
         };
         // The settings file may have been edited by hand: into range, as the plugin does it.
         Sound::read(&sound.write()).unwrap_or_default()
+    }
+
+    /// What the app's own 3D plays by. The plugin's own is in `sound`.
+    pub fn room(&self) -> atomic_voice_apo::room::Settings {
+        atomic_voice_apo::room::Settings { on: self.on && self.room_on, head: self.head.min(atomic_voice_apo::room::HEADS - 1), stereo: self.room_stereo }
     }
 
     /// Takes a correction from the list; `None` for none.
@@ -367,7 +372,7 @@ pub fn send(sound: &Sound) -> bool {
     }
 }
 
-/// For a version without 3D: takes it out of what a trial version left with the plugin, which
+/// For a version without 3D in the plugin: takes it out of what a trial version left with the plugin, which
 /// plays by that also while the page is closed.
 pub fn end_room() {
     #[cfg(all(windows, not(test)))]
