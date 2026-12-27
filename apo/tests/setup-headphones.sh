@@ -17,6 +17,8 @@ BUS='{a45c254e-df1c-4efd-8020-67d146a850e0},24'
 ME='7B1F0C5E-2D64-4E8B-A7C9-16E3D05B4F38'
 MIC='C2C6A4F1-6E0B-4D0C-9A53-7D1E5B8F2A94'
 OTHER='{A07032BF-3499-4A07-BDFA-FE0523773D7F}'
+ROOM='3D9A64B2-81F7-4C35-9E0D-52B8C61F7A49'
+DOLBY='{0EBD8505-17BB-4AE7-AD76-E86F99A425E9}'
 SOUND='HKLM\SOFTWARE\Atomic Voice\Headphone Sound'
 fails=0
 reg() { $W reg "$@" >/dev/null 2>&1; }
@@ -29,6 +31,7 @@ CABLE='{00000000-0000-0000-0000-0000000000c1}'
 MICROPHONE='{00000000-0000-0000-0000-0000000000d1}'
 device "$BARE"; device "$LIST"; device "$CABLE"
 reg add "$K\\$LIST\\FxProperties" /v "$FX,15" /t REG_MULTI_SZ /d "$OTHER" /f
+reg add "$K\\$LIST\\FxProperties" /v "$FX,13" /t REG_MULTI_SZ /d "$DOLBY" /f
 reg add "$K\\$CABLE\\Properties" /v "$BUS" /t REG_SZ /d ROOT /f
 reg add "$A\\Capture\\$MICROPHONE\\FxProperties" /f
 reg add "$A\\Capture\\$MICROPHONE\\Properties" /f
@@ -54,7 +57,12 @@ says "bare device: the old place, and nothing newer" 'show "$BARE" | grep -qi "$
 $S remove --registry-only >/dev/null
 $S install "$LIST" "$DLL" --registry-only >/dev/null
 says "maker's effects stay, first in the list" 'show "$LIST" | grep -qi "$OTHER.*$ME"'
+says "3D stands ahead of the maker's effects on each app's sound" 'show "$LIST" | grep -F "$FX,13 " | grep -qi "$ROOM.*$DOLBY"'
+says "3D registered, and not as one that keeps the channels" '$W reg query "HKLM\\SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{$ROOM}" 2>/dev/null | grep "Flags" | grep -qi "0xc"'
+reg add "$K\\$LIST\\FxProperties" /v "$FX,13" /t REG_MULTI_SZ /d "$DOLBY" /f
+says "3D wiped from the list by a driver: not intact" '! $S intact >/dev/null'
 $S remove --registry-only >/dev/null
+says "3D went with it" '! show "$LIST" | grep -qi "$ROOM" && show "$LIST" | grep -qi "$DOLBY" && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ROOM}" >/dev/null 2>&1'
 $S install "$CABLE" "$DLL" --registry-only >/dev/null
 says "a virtual cable is refused" 'test $? -ne 0 && ! show "$CABLE" | grep -qi "$ME"'
 

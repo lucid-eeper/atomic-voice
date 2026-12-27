@@ -38,12 +38,13 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[allow(non_snake_case)] // Windows' own names
 mod win {
     use atomic_voice_apo::block::mode;
     use atomic_voice_apo::link::AppEnd;
     use atomic_voice_apo::shared::Shared;
     use atomic_voice_apo::sound::Sound;
-    use atomic_voice_apo::{keep, CLSID, PHONES};
+    use atomic_voice_apo::{keep, CLSID, PHONES, ROOM};
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -116,6 +117,8 @@ mod win {
     const EFFECTS: &str = r"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects";
     const EFFECT: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}";
     const MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7";
+    /// The same for the effects on each app's own sound.
+    const STREAM_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
     const DEFAULT_MODE: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
     const RAW: &str = "{8943b373-388c-4395-b557-bc6dbaffafdb},2";
     /// What the device is plugged into: USB, HDAUDIO, ROOT...
@@ -131,6 +134,15 @@ mod win {
         if let Some(f) = LOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = writeln!(f, "{text}");
         }
+    }
+
+    /// The 3D effect, which comes with the headphone one where a device has a list of effects.
+    fn room() -> String {
+        format!("{{{ROOM:?}}}")
+    }
+
+    fn ours(class: &str) -> bool {
+        class.eq_ignore_ascii_case(&clsid()) || side().phones && class.eq_ignore_ascii_case(&room())
     }
 
     fn clsid() -> String {
@@ -219,7 +231,7 @@ mod win {
             return Err(format!("audio enhancements are switched off for this {} in Windows' sound settings", side().device));
         }
         let used = |n: u32| {
-            texts(&fx, &format!("{EFFECT},{n}")).iter().any(|c| !c.is_empty() && !c.starts_with("{00000000-") && !c.eq_ignore_ascii_case(&clsid()))
+            texts(&fx, &format!("{EFFECT},{n}")).iter().any(|c| !c.is_empty() && !c.starts_with("{00000000-") && !ours(c))
         };
         if [13, 14, 15].into_iter().any(used) {
             return Ok(Place::List);
@@ -333,26 +345,27 @@ mod win {
         if refused.is_empty() { Ok(()) } else { Err(refused.join("; ")) }
     }
 
-    fn register(dll: &Path) -> Res<()> {
+    /// `flags`: 15 for sound that goes out in the shape it came in, 12 when the channels change.
+    fn register(dll: &Path, clsid: &str, title: &str, flags: u32) -> Res<()> {
         let e = |e: std::io::Error| format!("registering: {e}");
         // Straight to our own two keys: write access to all of Classes is more than we need.
         let own = |place: &str| {
-            let path = format!(r"{place}\{}", clsid());
+            let path = format!(r"{place}\{clsid}");
             hklm().create_subkey_with_flags(&path, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map(|(k, _)| k).map_err(|e| format!("{path}: {e}"))
         };
         let class = own(CLASSES)?;
-        class.set_value("", &side().title).map_err(e)?;
+        class.set_value("", &title).map_err(e)?;
         let (server, _) = class.create_subkey("InprocServer32").map_err(e)?;
         server.set_value("", &dll.as_os_str()).map_err(e)?;
         server.set_value("ThreadingModel", &"Both").map_err(e)?;
         let apo = own(EFFECTS)?;
-        apo.set_value("FriendlyName", &side().title).map_err(e)?;
+        apo.set_value("FriendlyName", &title).map_err(e)?;
         apo.set_value("Copyright", &"Atomic Voice contributors, MIT OR Apache-2.0").map_err(e)?;
         apo.set_value("APOInterface0", &"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}").map_err(e)?;
         for (n, v) in [
             ("MajorVersion", 1u32),
             ("MinorVersion", 0),
-            ("Flags", 15),
+            ("Flags", flags),
             ("MinInputConnections", 1),
             ("MaxInputConnections", 1),
             ("MinOutputConnections", 1),
@@ -424,7 +437,7 @@ mod win {
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let target = folder.join("atomic_voice_apo.dll");
         std::fs::copy(dll, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        register(&target)?;
+        register(&target, &clsid(), side().title, 15)?;
         if side().phones {
             keep::create().map_err(|e| format!("{}: {e}", keep::PATH))?;
         }
@@ -439,6 +452,23 @@ mod win {
                 all.retain(|c| !c.eq_ignore_ascii_case(&clsid()));
                 all.push(clsid());
                 change(&notes, id, "FxProperties", &format!("{EFFECT},15"), multi(&all))?;
+                if side().phones {
+                    // 3D goes ahead of the maker's effects on each app's sound: behind them a
+                    // game's surround is stereo already.
+                    if live {
+                        note_format(&notes, id)?;
+                    }
+                    register(&target, &room(), "Atomic Voice 3D sound", 12)?;
+                    let mut all = texts(&fx, &format!("{EFFECT},13"));
+                    all.retain(|c| !ours(c));
+                    all.insert(0, room());
+                    change(&notes, id, "FxProperties", &format!("{EFFECT},13"), multi(&all))?;
+                    let mut modes = texts(&fx, STREAM_MODES);
+                    if !modes.iter().any(|m| m.eq_ignore_ascii_case(DEFAULT_MODE)) {
+                        modes.push(DEFAULT_MODE.into());
+                        change(&notes, id, "FxProperties", STREAM_MODES, multi(&modes))?;
+                    }
+                }
             }
         }
         let mut modes = texts(&fx, MODES);
@@ -453,7 +483,11 @@ mod win {
         if !side().phones && props.get_raw_value(RAW).is_ok_and(|v| v.bytes.len() >= 10 && v.bytes[8..10] != [0, 0]) {
             change(&notes, id, "Properties", RAW, RegValue { bytes: RAW_NO.to_vec().into(), vtype: REG_BINARY })?;
         }
-        if live { restart_audio() } else { Ok(()) }
+        if live {
+            restart_audio()?;
+            same_format_again(&notes, id);
+        }
+        Ok(())
     }
 
     /// Goes on after an error, so that one stubborn value never keeps the rest from being undone.
@@ -475,6 +509,10 @@ mod win {
             if let Err(e) = restart_audio() {
                 problems.push(e);
             }
+            // The format last: Windows asks the effects again when it is set, and ours is off by now.
+            if let Ok(notes) = open(side().notes, KEY_READ) {
+                same_format_again(&notes, &notes.get_value::<String, _>("Microphone").unwrap_or_default());
+            }
         }
         let gone = |r: std::io::Result<()>| r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
         let mut check = |what: &str, r: std::io::Result<()>| {
@@ -485,8 +523,10 @@ mod win {
         if side().phones {
             check("settings", hklm().delete_subkey_all(keep::PATH));
         }
-        check("class", hklm().delete_subkey_all(format!(r"{CLASSES}\{}", clsid())));
-        check("effect", hklm().delete_subkey_all(format!(r"{EFFECTS}\{}", clsid())));
+        for class in [Some(clsid()), side().phones.then(room)].into_iter().flatten() {
+            check("class", hklm().delete_subkey_all(format!(r"{CLASSES}\{class}")));
+            check("effect", hklm().delete_subkey_all(format!(r"{EFFECTS}\{class}")));
+        }
         let folder = program_folder()?;
         let mut deleted = std::fs::remove_file(folder.join("atomic_voice_apo.dll"));
         for _ in 0..20 {
@@ -526,7 +566,7 @@ mod win {
             let Ok(at) = open(&key_of(&id, sub), KEY_READ) else { return Ok(()) }; // unplugged for good
             let now = at.get_raw_value(value).ok().map(|v| RegValue { bytes: v.bytes.to_vec().into(), vtype: v.vtype });
             // Others may add to a list; our own name must be in it.
-            let listed = texts(&at, value).iter().any(|c| c.eq_ignore_ascii_case(&clsid()));
+            let listed = texts(&at, value).iter().any(|c| ours(c));
             if now != value_of(&new.bytes)? && !listed {
                 return Err(format!("{sub} {value} was changed"));
             }
@@ -545,8 +585,10 @@ mod win {
 
     /// What of ours is on this PC right now.
     fn leftovers() -> Vec<String> {
-        let mut left: Vec<String> = [side().notes.to_string(), format!(r"{CLASSES}\{}", clsid()), format!(r"{EFFECTS}\{}", clsid())]
+        let classes = [Some(clsid()), side().phones.then(room)].into_iter().flatten().flat_map(|c| [format!(r"{CLASSES}\{c}"), format!(r"{EFFECTS}\{c}")]);
+        let mut left: Vec<String> = [side().notes.to_string()]
             .into_iter()
+            .chain(classes)
             .filter(|k| match hklm().open_subkey_with_flags(k, KEY_READ | KEY_WOW64_64KEY) {
                 Ok(_) => true,
                 // A key we may not read is still there.
@@ -578,7 +620,7 @@ mod win {
             // name in a list: it would point to a DLL that is about to go.
             let mut all = texts(&at, value);
             let n = all.len();
-            all.retain(|c| !c.eq_ignore_ascii_case(&clsid()));
+            all.retain(|c| !ours(c));
             if all.len() == n {
                 return Ok(());
             }
@@ -612,6 +654,67 @@ mod win {
             std::thread::sleep(Duration::from_millis(250));
         }
         Err("Windows audio did not come back; restarting the PC brings it back".into())
+    }
+
+    /// The call behind "Apply" in Windows' own sound settings. Not documented by Microsoft; used by
+    /// its sound panel and many audio tools. Only up to the function needed.
+    #[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    unsafe trait IPolicyConfig: windows::core::IUnknown {
+        unsafe fn GetMixFormat(&self, id: windows::core::PCWSTR, f: *mut *mut WAVEFORMATEX) -> windows::core::HRESULT;
+        unsafe fn GetDeviceFormat(&self, id: windows::core::PCWSTR, standard: i32, f: *mut *mut WAVEFORMATEX) -> windows::core::HRESULT;
+        unsafe fn ResetDeviceFormat(&self, id: windows::core::PCWSTR) -> windows::core::HRESULT;
+        unsafe fn SetDeviceFormat(&self, id: windows::core::PCWSTR, device: *const WAVEFORMATEX, mix: *const WAVEFORMATEX) -> windows::core::HRESULT;
+    }
+
+    fn policy() -> windows::core::Result<IPolicyConfig> {
+        let _ = enumerator();
+        // SAFETY: plain COM creation.
+        unsafe { CoCreateInstance(&GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9), None, CLSCTX_ALL) }
+    }
+
+    /// Keeps the device's formats from before the 3D effect is on, to set them again later.
+    fn note_format(notes: &RegKey, id: &str) -> Res<()> {
+        if notes.get_raw_value("Format").is_ok() {
+            return Ok(());
+        }
+        let e = |e: windows::core::Error| format!("sound format: {e}");
+        let to = HSTRING::from(format!("{{0.0.0.00000000}}.{id}"));
+        let to = windows::core::PCWSTR(to.as_ptr());
+        let p = policy().map_err(e)?;
+        let (mut device, mut mix) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: Windows allocates a header and `cbSize` more bytes; freed after the copy.
+        unsafe {
+            p.GetDeviceFormat(to, 0, &mut device).ok().map_err(e)?;
+            p.GetMixFormat(to, &mut mix).ok().map_err(e)?;
+            for (name, f) in [("Format", device), ("Mix", mix)] {
+                if f.is_null() {
+                    return Err("sound format: none is set".into());
+                }
+                let bytes = std::slice::from_raw_parts(f as *const u8, size_of::<WAVEFORMATEX>() + (*f).cbSize as usize).to_vec();
+                CoTaskMemFree(Some(f as *const _));
+                notes.set_raw_value(name, &RegValue { bytes: bytes.into(), vtype: REG_BINARY }).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the formats that were noted, so that Windows asks the effects anew what apps may play.
+    /// Without it 3D has to wait for the next start of the PC; no reason to undo the rest.
+    fn same_format_again(notes: &RegKey, id: &str) {
+        let read = |n: &str| notes.get_raw_value(n).ok().map(|v| v.bytes.to_vec()).filter(|b| b.len() >= 18 && b.len() == 18 + u16::from_le_bytes([b[16], b[17]]) as usize);
+        let (Some(device), Some(mix)) = (read("Format"), read("Mix")) else { return };
+        let to = HSTRING::from(format!("{{0.0.0.00000000}}.{id}"));
+        let mut last = Ok(());
+        // A USB device needs a moment after the sound restarts.
+        for _ in 0..20 {
+            // SAFETY: both hold a header and as many bytes as it says; the header has no alignment.
+            last = policy().and_then(|p| unsafe { p.SetDeviceFormat(windows::core::PCWSTR(to.as_ptr()), device.as_ptr().cast(), mix.as_ptr().cast()) }.ok());
+            if last.is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        say(&format!("the sound format could not be set again: {last:?}"));
     }
 
     fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {

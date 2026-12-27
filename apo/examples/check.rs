@@ -27,7 +27,7 @@ mod win {
     use atomic_voice_apo::link::AppEnd;
     use atomic_voice_apo::shared::Shared;
     use atomic_voice_apo::sound::Sound;
-    use atomic_voice_apo::{keep, CLSID, PHONES};
+    use atomic_voice_apo::{keep, room, CLSID, PHONES, ROOM};
     use std::ffi::c_void;
     use std::mem::ManuallyDrop;
     use std::process::{Child, Command};
@@ -330,6 +330,60 @@ mod win {
         forget().unwrap();
     }
 
+    /// The 3D effect: any channels in, two out, and the same sound as the engine it is made from.
+    fn around(factory: &IClassFactory) {
+        let _ = forget();
+        keep::create().unwrap();
+        let sound = Sound { room_on: true, head: 1, ..Sound::default() };
+        keep::write(&sound).unwrap();
+        let mut p = Plugin::new(factory);
+        unsafe {
+            let r = p.apo.GetRegistrationProperties().unwrap();
+            assert_eq!(((*r).clsid, (*r).Flags.0), (ROOM, 12));
+            CoTaskMemFree(Some(r as *const c_void));
+        }
+        assert_eq!(asked(&p.apo, None, &media(RATE, 8, 32)).0, 0, "7.1 as it is");
+        assert_eq!(asked(&p.apo, Some(&media(RATE, 2, 32)), &media(RATE, 6, 32)).0, 0, "with stereo behind it");
+        assert_eq!(asked(&p.apo, None, &media(RATE, 4, 32)), (1, Some((RATE as f32, 2, 32))));
+        ok("3D: takes 7.1 and 5.1, and says so");
+
+        fn lock(p: &Plugin, from: u32, to: u32) -> Result<()> {
+            let side = |n| APO_CONNECTION_DESCRIPTOR { u32MaxFrameCount: N as u32, pFormat: ManuallyDrop::new(Some(media(RATE, n, 32))), ..Default::default() };
+            let (i, o) = (side(from), side(to));
+            let end = unsafe { p.config.LockForProcess(&[&i as *const _], &[&o as *const _]) };
+            drop((ManuallyDrop::into_inner(i.pFormat), ManuallyDrop::into_inner(o.pFormat)));
+            end
+        }
+        assert!(lock(&p, 8, 8).is_err() && lock(&p, 8, 6).is_err());
+        for (n, mask, same_place) in [(8u32, 0x63F, false), (8, 0x63F, true), (6, 0x3F, false), (2, 3, true), (1, 4, false)] {
+            lock(&p, n, 2).unwrap();
+            let mut reference = room::Room::new(RATE as f32, n as usize, mask, sound.room());
+            for k in 0..60 {
+                let mut from: Vec<f32> = (0..N * n as usize).map(|i| tone((k * N + i / n as usize) * (i % n as usize + 1), 1)[0] * 0.2).collect();
+                let mut want = vec![0f32; N * 2];
+                match &mut reference {
+                    Some(r) => r.run(&from, &mut want),
+                    None => want.chunks_exact_mut(2).zip(&from).for_each(|(w, v)| w.fill(*v)),
+                }
+                let mut to = vec![9f32; N * 2];
+                let i = APO_CONNECTION_PROPERTY { pBuffer: from.as_mut_ptr() as usize, u32ValidFrameCount: N as u32, u32BufferFlags: BUFFER_VALID, u32Signature: 0 };
+                // Windows may give the same memory for both; it never writes past the stereo there.
+                let mut o = APO_CONNECTION_PROPERTY { pBuffer: if same_place && n > 1 { from.as_mut_ptr() } else { to.as_mut_ptr() } as usize, u32ValidFrameCount: 0, ..i };
+                unsafe { p.rt.APOProcess(1, &(&i as *const _), 1, &mut (&mut o as *mut _)) };
+                if same_place && n > 1 {
+                    to.copy_from_slice(&from[..N * 2]);
+                }
+                assert_eq!((o.u32ValidFrameCount, o.u32BufferFlags), (N as u32, BUFFER_VALID));
+                assert!(to == want, "{n} channels, block {k}");
+            }
+            assert_eq!(unsafe { p.apo.GetLatency() }.unwrap(), 0);
+            assert_eq!(unsafe { p.apo.GetInputChannelCount() }.unwrap(), n);
+            p.unlock();
+        }
+        ok("3D: 7.1, 5.1, stereo and mono come out as they should, without delay");
+        forget().unwrap();
+    }
+
     pub fn host(dll: &str) {
         type GetClass = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
         let path = std::fs::canonicalize(dll).unwrap();
@@ -341,6 +395,7 @@ mod win {
             IClassFactory::from_raw(out)
         } };
         phones(&factory(PHONES));
+        around(&factory(ROOM));
         let factory = factory(CLSID);
         let mut p = Plugin::new(&factory);
         ok("made inside another object, as Windows does");

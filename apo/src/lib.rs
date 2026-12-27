@@ -13,10 +13,13 @@
 //!
 //! The same DLL holds the headphone effect (sound, player, keep): equaliser, correction, bass and
 //! levelling for everything the PC plays. That one works alone, also while the app is closed.
+//! Where a driver brings its own list of effects, a third one (room) stands ahead of them and
+//! turns a game's 7.1 into 3D for headphones.
 
 pub mod block;
 pub mod link;
 pub mod player;
+pub mod room;
 pub mod sound;
 
 #[cfg(windows)]
@@ -31,4 +34,4 @@ pub mod shared;
 pub mod trace;
 
 #[cfg(windows)]
-pub use com::{create_instance, Class, CLSID, PHONES};
+pub use com::{create_instance, Class, CLSID, PHONES, ROOM};

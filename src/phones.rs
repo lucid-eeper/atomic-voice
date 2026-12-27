@@ -31,6 +31,13 @@ pub struct Phones {
     pub levelling_on: bool,
     /// 0 to 1
     pub levelling: f32,
+    pub room_on: bool,
+    /// Which of the measured heads
+    pub head: usize,
+    /// Music and other stereo sound in 3D too
+    pub room_stereo: bool,
+    /// This device gets its 3D through the virtual cable: its driver leaves no place for it.
+    pub room_cable: bool,
 }
 
 impl Default for Phones {
@@ -52,6 +59,10 @@ impl Default for Phones {
             bass_hz: sound.bass_hz,
             levelling_on: false,
             levelling: sound.levelling / 100.0,
+            room_on: false,
+            head: 0,
+            room_stereo: false,
+            room_cable: false,
         }
     }
 }
@@ -81,6 +92,7 @@ impl Phones {
         fix(&mut self.bass, 0.0, BASS_MAX, start.bass);
         fix(&mut self.bass_hz, BASS_HZ.0, BASS_HZ.1, start.bass_hz);
         fix(&mut self.levelling, 0.0, 1.0, start.levelling);
+        self.head = self.head.min(atomic_voice_apo::room::HEADS - 1);
     }
 
     /// What the plugin plays by.
@@ -101,6 +113,9 @@ impl Phones {
             bass_hz: self.bass_hz.clamp(BASS_HZ.0, BASS_HZ.1),
             levelling_on: self.levelling_on,
             levelling: self.levelling * 100.0,
+            room_on: self.room_on,
+            head: self.head as u32,
+            room_stereo: self.room_stereo,
         };
         // The settings file may have been edited by hand: into range, as the plugin does it.
         Sound::read(&sound.write()).unwrap_or_default()
@@ -266,6 +281,10 @@ pub struct Seen {
     pub on: Option<String>,
     /// The effect there is damaged, or older than the one that came with this app.
     pub broken: bool,
+    /// Devices whose driver brings a list of effects: there 3D needs no cable.
+    pub lists: Vec<String>,
+    /// The 3D effect stands on the device that has the effect.
+    pub room: bool,
 }
 
 /// Looks at the playback devices and their level while the page is open, on its own thread:
@@ -386,7 +405,17 @@ mod pc {
             .open_subkey(r"SOFTWARE\Atomic Voice\Headphones")
             .and_then(|k| k.get_value::<String, _>("Microphone"))
             .ok();
-        Some(Seen { devices, on, broken: false })
+        let devices: Vec<Out> = devices;
+        let effects = |id: &str, n: u32| -> Vec<String> {
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\{id}\FxProperties"))
+                .and_then(|k| k.get_value(format!("{{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}},{n}")))
+                .unwrap_or_default()
+        };
+        let lists = devices.iter().filter(|d| [13, 14, 15].into_iter().any(|n| effects(&d.id, n).iter().any(|c| !c.is_empty()))).map(|d| d.id.clone()).collect();
+        let ours = format!("{{{:?}}}", atomic_voice_apo::ROOM);
+        let room = on.as_ref().is_some_and(|id| effects(id, 13).iter().any(|c| c.eq_ignore_ascii_case(&ours)));
+        Some(Seen { devices, on, broken: false, lists, room })
     }
 
     fn meter(id: &str) -> Option<IAudioMeterInformation> {

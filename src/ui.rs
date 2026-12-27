@@ -271,6 +271,14 @@ pub struct VoiceApp {
     mic_setup_broken: Arc<AtomicBool>,
     mic_setup: Option<micsetup::MicSetup>,
     ph: phones_ui::PhonesPage,
+    /// 3D sound through the virtual cable, while it is on, and when to try again after a fault.
+    room: Option<crate::room3d::Route>,
+    room_again: Option<std::time::Instant>,
+    /// What went wrong last, until it works again.
+    room_fault: Option<String>,
+    room_tidied: bool,
+    /// The app is closing.
+    room_over: bool,
     /// The mute the plugin was last told while the audio is off.
     mute_told: Option<bool>,
     asio_drivers: Vec<String>,
@@ -615,6 +623,11 @@ impl VoiceApp {
             inputs: vec![],
             outputs: vec![],
             plugin_mic: None,
+            room: None,
+            room_again: None,
+            room_fault: None,
+            room_tidied: false,
+            room_over: false,
             mic_setup_there: false,
             mic_setup_broken: Arc::default(),
             mic_setup: None,
@@ -2489,6 +2502,8 @@ impl VoiceApp {
                     self.quitting.store(true, Ordering::SeqCst);
                     self.close_tool();
                     self.stop();
+                    // Puts the cable's own format back.
+                    (self.room, self.room_over) = (None, true);
                     if let Some(st) = frame.storage_mut() {
                         eframe::App::save(self, st);
                         st.flush();
@@ -2507,6 +2522,7 @@ impl VoiceApp {
         if let crate::updater::UpdateState::ReadyToRestart(installer_path) = self.updater.state() {
             self.close_tool();
             self.stop();
+            (self.room, self.room_over) = (None, true);
             if !self.update_launched {
                 self.update_launched = true;
                 crate::applog::end_session("restarting to install an update");

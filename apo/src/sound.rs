@@ -115,6 +115,10 @@ pub struct Sound {
     pub levelling_on: bool,
     /// 0 to 100
     pub levelling: f32,
+    /// 3D for surround sound, whose ears (see `room`), and stereo in 3D too.
+    pub room_on: bool,
+    pub head: u32,
+    pub room_stereo: bool,
 }
 
 impl Default for Sound {
@@ -137,6 +141,9 @@ impl Default for Sound {
             bass_hz: 100.0,
             levelling_on: false,
             levelling: 40.0,
+            room_on: false,
+            head: 0,
+            room_stereo: false,
         }
     }
 }
@@ -148,6 +155,8 @@ impl Sound {
         for (i, on) in [self.on, self.correction_on, self.eq_on, self.bass_on, self.levelling_on].into_iter().enumerate() {
             w[1] |= (on as u32) << i;
         }
+        // A plugin from before 3D passes over these.
+        w[1] |= (self.room_on as u32) << 5 | (self.room_stereo as u32) << 6 | (self.head & 7) << 8;
         w[2] = self.bass.to_bits();
         w[3] = self.bass_hz.to_bits();
         w[4] = self.levelling.to_bits();
@@ -188,6 +197,9 @@ impl Sound {
             bass_hz: within(f(w[3]), BASS_HZ, 100.0),
             levelling_on: on(4),
             levelling: within(f(w[4]), (0.0, 100.0), 0.0),
+            room_on: on(5),
+            head: (w[1] >> 8 & 7).min(crate::room::HEADS as u32 - 1),
+            room_stereo: on(6),
         })
     }
 
@@ -205,6 +217,11 @@ impl Sound {
             *w = u32::from_le_bytes(b.try_into().ok()?);
         }
         Sound::read(&w)
+    }
+
+    /// What `room` does; off with everything else.
+    pub fn room(&self) -> crate::room::Settings {
+        crate::room::Settings { on: self.on && self.room_on, head: self.head as usize, stereo: self.room_stereo }
     }
 
     pub fn bass_band(&self) -> Band {
@@ -274,7 +291,7 @@ mod tests {
     use super::*;
 
     fn busy() -> Sound {
-        let mut s = Sound { correction_on: true, bass_on: true, levelling_on: true, ..Sound::default() };
+        let mut s = Sound { correction_on: true, bass_on: true, levelling_on: true, room_on: true, head: 1, room_stereo: true, ..Sound::default() };
         s.correction[0] = Band { kind: Kind::LowShelf, freq: 105.0, gain: 10.1, q: 0.7 };
         s.correction[9] = Band { kind: Kind::Peak, freq: 9436.0, gain: -4.8, q: 5.3 };
         s.eq[4].gain = 6.0;

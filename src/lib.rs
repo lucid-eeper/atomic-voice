@@ -36,6 +36,7 @@ pub mod meters;
 pub(crate) mod mic_link;
 pub(crate) mod mic_setup;
 pub(crate) mod phones;
+pub(crate) mod room3d;
 pub mod models;
 pub mod mp3;
 pub mod ns;

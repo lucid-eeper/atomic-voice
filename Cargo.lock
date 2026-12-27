@@ -5068,6 +5068,7 @@ dependencies = [
  "tract-onnx",
  "wasapi",
  "windows",
+ "windows-core",
  "winreg",
 ]
 

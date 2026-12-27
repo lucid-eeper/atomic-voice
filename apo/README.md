@@ -11,6 +11,7 @@ The same DLL holds a second effect, for playback: EQ, headphone correction, bass
 
 - `src/sound.rs`: the settings, their filters and how they are stored. `src/player.rs`: plays through them.
 - `src/keep.rs`: the settings in the registry, written by the app and watched by the DLL.
+- `src/room.rs`: 3D sound, 7.1 or 5.1 in and stereo out, with ears from the SADIE II Database (`assets/`). It is an effect of its own, the first in the list for each app's sound (`,13`): behind the maker's effects surround is stereo already. Devices without such a list give plugins only stereo, so there the app does it, through VB-CABLE (`src/room3d.rs` of the app).
 - `mic-setup headphones <list|install|repair|remove|trial>`: the same commands as for a microphone, with its own folder and notes.
 
 ## Tests

@@ -275,7 +275,7 @@ fn find_render_device(en: &DeviceEnumerator, name: &str) -> Result<wasapi::Devic
         .ok_or_else(|| anyhow!("can't find the output \"{name}\" in Windows' device list"))
 }
 
-fn set_pro_audio_priority() {
+pub(crate) fn set_pro_audio_priority() {
     #[link(name = "avrt")]
     extern "system" {
         fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> isize;

@@ -11,6 +11,7 @@ use crate::link::PluginEnd;
 use crate::keep::Watch;
 use crate::media::{self, FLOAT};
 use crate::player::{Player, MAX_CHANNELS};
+use crate::room::{Room, Settings};
 use crate::shared::Shared;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -30,11 +31,26 @@ pub const CLSID: GUID = GUID::from_u128(0xC2C6A4F1_6E0B_4D0C_9A53_7D1E5B8F2A94);
 /// The headphone effect. Never change it either.
 pub const PHONES: GUID = GUID::from_u128(0x7B1F0C5E_2D64_4E8B_A7C9_16E3D05B4F38);
 
-/// The two effects in this DLL.
+/// 3D sound for headphones whose driver brings a list of effects: stands ahead of the maker's
+/// ones, where a game's 7.1 is still whole, and hands them stereo. Never change it either.
+pub const ROOM: GUID = GUID::from_u128(0x3D9A64B2_81F7_4C35_9E0D_52B8C61F7A49);
+
+/// Windows asks an effect which format it would rather get, and offers apps that one.
+#[repr(C)]
+struct PreferredVtbl {
+    base__: IUnknown_Vtbl,
+    input: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+    output: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+}
+/// IAudioProcessingObjectPreferredFormatSupport, from audioengineextensionapo.idl.
+const PREFERRED_IID: GUID = GUID::from_u128(0x51CBD3C4_F1F3_4D2F_A0E1_7E9C4DD0FEB3);
+
+/// The effects in this DLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     Mic,
     Phones,
+    Room,
 }
 
 /// A note for a trial; nothing in the DLL that ships.
@@ -171,6 +187,68 @@ impl Phones {
     }
 }
 
+/// The 3D effect for one stream: any channels in, two out.
+struct Around {
+    /// `None` for sound without a left and a right.
+    room: Option<Room>,
+    watch: Option<Watch>,
+    channels: usize,
+    /// The input is copied here, as the output may lie in the same place.
+    input: Vec<f32>,
+    quiet: usize,
+    rest: usize,
+    broken: bool,
+}
+
+impl Around {
+    fn new(rate: u32, channels: usize, mask: u32, frames: usize) -> Option<Around> {
+        let (want, watch) = match Watch::new(rate as f32) {
+            Ok((s, w)) => (s.room(), Some(w)),
+            Err(_e) => {
+                note!("3D settings: {_e}");
+                (Settings { on: false, head: 0, stereo: false }, None)
+            }
+        };
+        let mask = if mask == 0 { places(channels as u32) } else { mask };
+        Some(Around { room: Room::new(rate as f32, channels, mask, want), watch, channels, input: vec![0.0; frames * channels], quiet: 0, rest: rate as usize, broken: false })
+    }
+
+    /// One block; no `source` for silence. False when silence went out. Never blocks, never allocates.
+    ///
+    /// SAFETY: `source` holds `frames` frames of the stream, and no more than it was made for.
+    unsafe fn run(&mut self, source: Option<*const f32>, out: &mut [f32], frames: usize) -> bool {
+        self.quiet = if source.is_none() { self.quiet.saturating_add(frames) } else { 0 };
+        if self.quiet > self.rest {
+            out.fill(0.0);
+            return false;
+        }
+        let input = &mut self.input[..frames * self.channels];
+        match source {
+            Some(s) => std::ptr::copy_nonoverlapping(s, input.as_mut_ptr(), input.len()),
+            None => input.fill(0.0),
+        }
+        let n = self.channels;
+        if let (Some(room), false) = (&mut self.room, self.broken) {
+            let done = catch_unwind(AssertUnwindSafe(|| {
+                if let Some((sound, _)) = self.watch.as_mut().and_then(Watch::news) {
+                    room.set(sound.room());
+                }
+                room.run(input, out);
+            }));
+            if done.is_err() {
+                // A bug, not a reason to take the PC's sound down: the first two channels from here on.
+                self.broken = true;
+                out.fill(0.0);
+            }
+            return true;
+        }
+        for (f, o) in input.chunks_exact(n).zip(out.chunks_exact_mut(2)) {
+            (o[0], o[1]) = (f[0], f[1.min(n - 1)]);
+        }
+        true
+    }
+}
+
 /// What the effect does while a stream is locked.
 #[derive(Default)]
 enum Work {
@@ -179,6 +257,7 @@ enum Work {
     Plain,
     Mic(Box<Linked>),
     Phones(Box<Phones>),
+    Room(Box<Around>),
 }
 
 struct State {
@@ -197,6 +276,8 @@ struct Object {
     rt: *const IAudioProcessingObjectRT_Vtbl,
     config: *const IAudioProcessingObjectConfiguration_Vtbl,
     effects: *const IAudioSystemEffects_Vtbl,
+    /// For the 3D effect only.
+    preferred: *const PreferredVtbl,
     /// The object's own identity, used by whoever owns it.
     inner: *const IUnknown_Vtbl,
     refs: AtomicU32,
@@ -210,6 +291,7 @@ const APO: usize = offset_of!(Object, apo);
 const RT: usize = offset_of!(Object, rt);
 const CONFIG: usize = offset_of!(Object, config);
 const EFFECTS: usize = offset_of!(Object, effects);
+const PREFERRED: usize = offset_of!(Object, preferred);
 const INNER: usize = offset_of!(Object, inner);
 
 /// SAFETY: `this` is a pointer to the interface at offset `AT` of a live `Object`.
@@ -263,6 +345,8 @@ unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *
         CONFIG
     } else if iid == IAudioSystemEffects::IID {
         EFFECTS
+    } else if iid == PREFERRED_IID && (*object::<INNER>(this).state.get()).class == Class::Room {
+        PREFERRED
     } else {
         note!("asked for an interface it does not have: {iid:?}");
         return E_NOINTERFACE;
@@ -303,7 +387,7 @@ unsafe extern "system" fn get_latency(this: *mut c_void, time: *mut i64) -> HRES
     let s = state::<APO>(this);
     note!("GetLatency");
     let frames = match &s.work {
-        Work::Plain => 0,
+        Work::Plain | Work::Room(_) => 0,
         Work::Mic(l) => l.shared.block().wait.load(Ordering::Relaxed) as i64,
         Work::Phones(p) => p.player.delay() as i64,
     };
@@ -332,10 +416,12 @@ unsafe extern "system" fn get_registration(this: *mut c_void, out: *mut *mut APO
     let (clsid, name) = match state::<APO>(this).class {
         Class::Mic => (CLSID, "Atomic Voice microphone"),
         Class::Phones => (PHONES, "Atomic Voice headphones"),
+        Class::Room => (ROOM, "Atomic Voice 3D sound"),
     };
+    let class = state::<APO>(this).class;
     (*out).write(APO_REG_PROPERTIES {
         clsid,
-        Flags: APO_FLAG(APO_FLAG_DEFAULT.0 | APO_FLAG_INPLACE.0),
+        Flags: if class == Class::Room { APO_FLAG(APO_FLAG_FRAMESPERSECOND_MUST_MATCH.0 | APO_FLAG_BITSPERSAMPLE_MUST_MATCH.0) } else { APO_FLAG(APO_FLAG_DEFAULT.0 | APO_FLAG_INPLACE.0) },
         szFriendlyName: wide(name),
         szCopyrightInfo: wide("Atomic Voice contributors, MIT OR Apache-2.0"),
         u32MajorVersion: 1,
@@ -403,14 +489,15 @@ fn same_shape(a: &UNCOMPRESSEDAUDIOFORMAT, b: &UNCOMPRESSEDAUDIOFORMAT) -> bool 
 /// The same question for both directions: this effect changes neither rate nor channels. The
 /// answer to a format it cannot take is the nearest one it can, with S_FALSE: the engine then
 /// converts. A plain error would make it leave the plugin out.
-unsafe extern "system" fn is_supported<const INPUT: bool>(_this: *mut c_void, opposite: *mut c_void, wanted: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+unsafe extern "system" fn is_supported<const INPUT: bool>(this: *mut c_void, opposite: *mut c_void, wanted: *mut c_void, out: *mut *mut c_void) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
     *out = null_mut();
     let Some(wanted) = IAudioMediaType::from_raw_borrowed(&wanted) else { return E_POINTER };
     let opposite = IAudioMediaType::from_raw_borrowed(&opposite);
-    let (answer, media) = match catch_unwind(AssertUnwindSafe(|| nearest(opposite, wanted))) {
+    let room = state::<APO>(this).class == Class::Room;
+    let (answer, media) = match catch_unwind(AssertUnwindSafe(|| if room { nearest_room::<INPUT>(opposite, wanted) } else { nearest(opposite, wanted) })) {
         Ok(Some((true, media))) => (S_OK, Some(media)),
         Ok(Some((false, media))) => (S_FALSE, Some(media)),
         Ok(None) => (APOERR_FORMAT_NOT_SUPPORTED, None),
@@ -429,13 +516,61 @@ unsafe extern "system" fn is_supported<const INPUT: bool>(_this: *mut c_void, op
     answer
 }
 
+fn read(m: &IAudioMediaType) -> Option<UNCOMPRESSEDAUDIOFORMAT> {
+    let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+    // SAFETY: `f` is valid for writing.
+    unsafe { m.GetUncompressedAudioFormat(&mut f) }.ok().map(|()| f)
+}
+
+/// Windows' usual speakers for this many channels.
+fn places(channels: u32) -> u32 {
+    match channels {
+        1 => 0x4,
+        6 => 0x3F,
+        8 => 0x63F,
+        _ => 0x3,
+    }
+}
+
+/// The same for the 3D effect. In: 1, 2, 6 or 8 channels. Out: always 2. The rate follows the
+/// other side.
+fn nearest_room<const INPUT: bool>(opposite: Option<&IAudioMediaType>, wanted: &IAudioMediaType) -> Option<(bool, IAudioMediaType)> {
+    let asked = read(wanted)?;
+    let rate = opposite.and_then(read).map_or(asked.fFramesPerSecond, |o| o.fFramesPerSecond);
+    let n = asked.dwSamplesPerFrame;
+    let good = if INPUT { [1, 2, 6, 8].contains(&n) } else { n == 2 };
+    if fits(&asked) && good && asked.fFramesPerSecond == rate {
+        return Some((true, wanted.clone()));
+    }
+    let n = if good { n } else { 2 };
+    let offer = media::float(rate, n, places(n));
+    format(&offer).map(|_| (false, offer))
+}
+
+unsafe fn prefer(channels: u32, given: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    let Some(given) = IAudioMediaType::from_raw_borrowed(&given) else { return E_POINTER };
+    let Some(f) = read(given) else { return APOERR_FORMAT_NOT_SUPPORTED };
+    *out = media::float(f.fFramesPerSecond, channels, places(channels)).into_raw();
+    S_OK
+}
+
+unsafe extern "system" fn preferred_input(_this: *mut c_void, given: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+    note!("asked what it would rather get");
+    catch_unwind(AssertUnwindSafe(|| prefer(8, given, out))).unwrap_or(E_FAIL)
+}
+
+unsafe extern "system" fn preferred_output(_this: *mut c_void, given: *mut c_void, out: *mut *mut c_void) -> HRESULT {
+    catch_unwind(AssertUnwindSafe(|| prefer(2, given, out))).unwrap_or(E_FAIL)
+}
+
+static PREFERRED_TABLE: PreferredVtbl = PreferredVtbl { base__: outward::<PREFERRED>(), input: preferred_input, output: preferred_output };
+
 /// The format to use, and whether it is the one that was asked for.
 fn nearest(opposite: Option<&IAudioMediaType>, wanted: &IAudioMediaType) -> Option<(bool, IAudioMediaType)> {
-    let read = |m: &IAudioMediaType| {
-        let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
-        // SAFETY: `f` is valid for writing.
-        unsafe { m.GetUncompressedAudioFormat(&mut f) }.ok().map(|()| f)
-    };
     let asked = read(wanted)?;
     // The other side is already settled, so rate and channels follow it.
     let lead = opposite.and_then(read).unwrap_or(asked);
@@ -497,7 +632,8 @@ unsafe fn lock_stream(
     }
     let (fi, frames_in) = connection(n_in, inputs)?;
     let (fo, frames_out) = connection(n_out, outputs)?;
-    if !same_shape(&fi, &fo) {
+    let good = if s.class == Class::Room { fo.dwSamplesPerFrame == 2 && fi.dwSamplesPerFrame <= 8 && fi.fFramesPerSecond == fo.fFramesPerSecond } else { same_shape(&fi, &fo) };
+    if !good {
         return Err(APOERR_INVALID_CONNECTION_FORMAT);
     }
     if frames_out < frames_in {
@@ -510,6 +646,7 @@ unsafe fn lock_stream(
     s.work = match s.class {
         Class::Mic => Linked::new(s.rate, frames_in).map(|l| Work::Mic(Box::new(l))),
         Class::Phones => Phones::new(s.rate, s.channels).map(|p| Work::Phones(Box::new(p))),
+        Class::Room => Around::new(s.rate, s.channels, fi.dwChannelMask, frames_in).map(|r| Work::Room(Box::new(r))),
     }
     .unwrap_or_default();
     note!("ready: {:?}, {} channels, {} Hz, blocks of {}, working {}", s.class, s.channels, s.rate, frames_in, !matches!(s.work, Work::Plain));
@@ -573,6 +710,14 @@ unsafe extern "system" fn process(
         return;
     }
     let frames = (frames as usize).min(s.max_frames);
+    if let Work::Room(r) = &mut s.work {
+        let source = (flags == BUFFER_VALID && !source.is_null()).then_some(source);
+        let heard = r.run(source, std::slice::from_raw_parts_mut(target, frames * 2), frames);
+        let o = output.as_mut();
+        o.u32ValidFrameCount = frames as u32;
+        o.u32BufferFlags = if heard { BUFFER_VALID } else { BUFFER_SILENT };
+        return;
+    }
     let samples = frames * s.channels;
     if flags != BUFFER_VALID || source.is_null() {
         std::ptr::write_bytes(target, 0, samples);
@@ -587,6 +732,7 @@ unsafe extern "system" fn process(
             l.run(sound, s.channels);
             true
         }
+        Work::Room(_) => return,
         Work::Phones(p) => p.run(sound, frames, flags != BUFFER_VALID),
     };
     let o = output.as_mut();
@@ -626,6 +772,7 @@ pub unsafe fn create_instance(class: Class, outer: *mut c_void, iid: *const GUID
         rt: &RT_TABLE,
         config: &CONFIG_TABLE,
         effects: &EFFECTS_TABLE,
+        preferred: &PREFERRED_TABLE,
         inner: &INNER_TABLE,
         refs: AtomicU32::new(1),
         outer,
@@ -670,6 +817,7 @@ pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, iid: *const 
     let class = match *class {
         CLSID => Class::Mic,
         PHONES => Class::Phones,
+        ROOM => Class::Room,
         _ => return CLASS_E_CLASSNOTAVAILABLE,
     };
     let factory: IClassFactory = Factory(class).into();

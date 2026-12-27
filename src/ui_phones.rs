@@ -6,8 +6,10 @@ use super::shell::*;
 use super::*;
 use crate::mic_setup::Job;
 use crate::phones::{self, Eyes, Models, Phones};
+use crate::room3d::{Route, State, ANGLES, CHANNELS};
 use atomic_voice_apo::sound::{curve_freqs, Band, Levelling, Sound, BASS_HZ, BASS_MAX, CORRECTION, EQ};
 use std::sync::mpsc::Receiver as Rx;
+use std::time::Instant;
 
 /// The boxes, in the order the sound goes through them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +32,17 @@ const STEPS: [(Step, &str); 7] = [
     (Step::Levelling, "LEVELLING"),
     (Step::Out, "HEADPHONES"),
 ];
+
+/// How 3D reaches a device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Way {
+    /// Our effect stands where surround is still whole.
+    Effect,
+    /// It could, but isn't there yet.
+    NeedsEffect,
+    /// The driver gives plugins only stereo, so games play into VB-CABLE.
+    Cable,
+}
 
 const HEAD_H: f32 = 56.0;
 /// The graphs show this much up and down, in dB.
@@ -70,6 +83,10 @@ pub(super) struct PhonesPage {
     /// What the plugin was last given.
     sent: Option<Sound>,
     levels: [f32; 2],
+    /// Footsteps around the head, to hear the 3D without a game.
+    pub(super) walk: Option<Route>,
+    /// How loud each speaker of the picture is.
+    around: [f32; CHANNELS],
     logo: Option<egui::TextureHandle>,
     menu: bool,
 }
@@ -88,6 +105,8 @@ impl Default for PhonesPage {
             plain: false,
             sent: None,
             levels: [0.0; 2],
+            walk: None,
+            around: [0.0; CHANNELS],
             logo: None,
             menu: false,
         }
@@ -196,6 +215,7 @@ fn pair(ui: &mut egui::Ui, pal: Palette, a: &str, b: &str) {
 impl VoiceApp {
     /// Each frame. Everything the page holds goes when it is left.
     pub(super) fn tick_phones(&mut self) {
+        self.tick_room();
         if self.page != AppPage::Headphones {
             if self.ph.eyes.is_some() || self.ph.models.is_some() || self.ph.loading.is_some() {
                 let (step, band, plain) = (self.ph.step, self.ph.band, self.ph.plain);
@@ -267,7 +287,12 @@ impl VoiceApp {
         for (l, n) in self.ph.levels.iter_mut().zip(now) {
             *l = bar(n).max(*l - fall);
         }
-        let moving = self.ph.levels.iter().any(|l| *l > 0.0);
+        let route = self.ph.walk.as_ref().or(self.room.as_ref());
+        let now = route.map_or([0.0; CHANNELS], Route::levels);
+        for (l, n) in self.ph.around.iter_mut().zip(now) {
+            *l = bar(n).max(*l - fall);
+        }
+        let moving = self.ph.levels.iter().chain(&self.ph.around).any(|l| *l > 0.0) || self.ph.walk.is_some();
         ui.ctx().request_repaint_after(Duration::from_millis(if moving { 33 } else { 250 }));
 
         let p = ui.painter().clone();
@@ -414,6 +439,7 @@ impl VoiceApp {
     fn step_on(&mut self, step: Step) -> Option<&mut bool> {
         let s = &mut self.s.phones;
         match step {
+            Step::Room => Some(&mut s.room_on),
             Step::Correction => Some(&mut s.correction_on),
             Step::Eq => Some(&mut s.eq_on),
             Step::Bass => Some(&mut s.bass_on),
@@ -445,7 +471,7 @@ impl VoiceApp {
     fn phones_box_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, step: Step, name: &str) {
         let all = self.s.phones.on && !self.ph.plain;
         let switch = self.step_on(step).map(|on| *on);
-        let lit = step != Step::Room && switch.is_none_or(|on| on && all);
+        let lit = switch.is_none_or(|on| on && all);
         let picked = self.ph.step == step;
         let resp = ui.interact(r, ui.scope_id().with(("phones_box", name)), egui::Sense::click());
         #[cfg(test)]
@@ -490,9 +516,20 @@ impl VoiceApp {
 
         let s = &self.s.phones;
         let text = match step {
-            Step::Room => "Comes next".to_string(),
+            Step::Room => match self.room_way() {
+                _ if switch == Some(false) => "Off".to_string(),
+                Way::Effect => "On".into(),
+                Way::NeedsEffect => "Not ready".into(),
+                Way::Cable => match self.room.as_ref().map(Route::state) {
+                    Some(State::Playing) => "Playing",
+                    Some(State::Waiting) => "Waiting",
+                    Some(State::Starting) => "Starting",
+                    _ => "Not ready",
+                }
+                .into(),
+            },
             _ if switch == Some(false) => "Off".into(),
-            Step::Apps => "Stereo".into(),
+            Step::Apps => if self.s.phones.room_on { "Up to 7.1" } else { "Stereo" }.into(),
             // Without the maker's name, which would push the model out.
             Step::Correction => s.model.split_once(' ').map_or(s.model.as_str(), |m| m.1).into(),
             Step::Eq => format!("{EQ} bands"),
@@ -527,10 +564,10 @@ impl VoiceApp {
         match step {
             Step::Room => {
                 p.circle_filled(g.center(), 5.0, fade(pal.ink));
-                for a in [-30f32, 30.0, 0.0, -90.0, 90.0, -145.0, 145.0] {
+                for (i, a) in ANGLES.into_iter().enumerate().filter_map(|(i, a)| Some((i, a?))) {
                     let (s, co) = a.to_radians().sin_cos();
                     let at = g.center() + egui::vec2(s * (g.width() * 0.34).min(46.0), -co * g.height() * 0.38);
-                    p.rect_filled(Rect::from_center_size(at, egui::Vec2::splat(7.0)), 0.0, fade(pal.border));
+                    p.rect_filled(Rect::from_center_size(at, egui::Vec2::splat(7.0)), 0.0, fade(if self.ph.around[i] > 0.0 { pal.accent } else { pal.dim() }));
                 }
             }
             Step::Levelling => {
@@ -563,7 +600,7 @@ impl VoiceApp {
             Step::Correction => c.correction.clone(),
             Step::Eq => c.eq.clone(),
             Step::Bass => c.bass.clone(),
-            Step::Room => return room_picture(&p, pal, r),
+            Step::Room => return self.phones_room_stage(ui, pal, r),
             Step::Levelling => return levelling_picture(&p, pal, r, self.s.phones.levelling * 100.0),
             Step::Out => {
                 let w = (r.width() / 6.0).min(90.0);
@@ -654,10 +691,7 @@ impl VoiceApp {
                         para(ui, "Everything Windows plays on this device comes in here: games, music, videos and calls. The picture shows all your changes together.", 13.0, pal.dim());
                         para(ui, "Programs that take the device for themselves, such as music software with ASIO, skip the effects.", 13.0, pal.dim());
                     }
-                    Step::Room => {
-                        para(ui, "Comes next. Games and films in 5.1 or 7.1 will sound as if they are around you, also from behind.", 13.0, pal.dim());
-                        para(ui, "Everything else on this page already works without it.", 13.0, pal.dim());
-                    }
+                    Step::Room => self.phones_room_ui(ui, pal),
                     Step::Correction => self.phones_correction_ui(ui, pal, r.height()),
                     Step::Eq => {
                         para(ui, "Drag a dot: sideways for pitch, up for louder. Double-click puts it back to 0.", 13.0, pal.dim());
@@ -710,6 +744,180 @@ impl VoiceApp {
                 ui.add_space(EDGE - 14.0);
             });
         });
+    }
+
+    // --- 3D sound -------------------------------------------------------------------------------
+
+    /// How the 3D reaches the device on the page.
+    fn room_way(&self) -> Way {
+        let Some(e) = &self.ph.eyes else { return if self.s.phones.room_cable { Way::Cable } else { Way::Effect } };
+        let (seen, id) = (e.seen(), &self.s.phones.device);
+        if seen.on.as_ref() == Some(id) && seen.room {
+            Way::Effect
+        } else if seen.lists.contains(id) {
+            Way::NeedsEffect
+        } else {
+            Way::Cable
+        }
+    }
+
+    /// The voice goes to other apps through the same cable: they would hear the game.
+    fn cable_is_taken(&self) -> bool {
+        !self.cable_free() && self.s.output_device.to_lowercase().contains(crate::devices::CABLE_IN_HINT)
+    }
+
+    /// Opens and closes the way through the cable, on every page.
+    fn tick_room(&mut self) {
+        if self.room_over || crate::hands::off() || crate::test_build::throw_away() {
+            return;
+        }
+        if self.ph.eyes.as_ref().is_some_and(|e| !e.seen().devices.is_empty()) {
+            self.s.phones.room_cable = self.room_way() == Way::Cable;
+        }
+        let keep = play::app_data_dir().map(|d| d.join("cable-format.bin"));
+        if let (false, false, Some(k)) = (std::mem::replace(&mut self.room_tidied, true), self.s.phones.room_on, &keep) {
+            crate::room3d::tidy(k.clone());
+        }
+        let s = &self.s.phones;
+        let mut want = s.sound().room();
+        want.on &= !self.ph.plain;
+        if let Some(w) = &mut self.ph.walk {
+            w.set(want);
+        }
+        let may = s.room_cable && !s.device.is_empty() && !self.cable_is_taken();
+        if let Some(r) = &mut self.room {
+            r.set(want);
+            let failed = match r.state() {
+                State::Failed(why) => {
+                    self.room_fault = Some(why);
+                    true
+                }
+                State::Starting => false,
+                State::Waiting | State::Playing => {
+                    self.room_fault = None;
+                    false
+                }
+            };
+            // Switched off while something plays: it goes on, as plain sound, until it is over.
+            let done = !s.room_on && r.state() != State::Playing;
+            if !may || done || r.device != s.device {
+                (self.room, self.room_again) = (None, None);
+            } else if failed {
+                // Once more in a while: the headphones may be back.
+                let again = *self.room_again.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
+                if Instant::now() >= again {
+                    (self.room, self.room_again) = (None, None);
+                }
+            }
+        }
+        if self.room.is_none() && may && s.room_on {
+            self.room = Some(Route::open(&s.device, want, keep));
+        }
+    }
+
+    /// The controls of the 3D box.
+    fn phones_room_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        para(ui, "Games and films in 5.1 or 7.1 sound as if they are around you, also from behind.", 13.0, pal.dim());
+        let way = self.room_way();
+        let cable = way == Way::Cable;
+        if self.s.phones.room_on {
+            let (text, bad) = match way {
+                Way::Effect => ("3D is on.".to_string(), false),
+                Way::NeedsEffect if self.phones_on().1 => ("The effects on this device are from before 3D. Press REPAIR at the top right.".into(), true),
+                Way::NeedsEffect => ("First turn the effects on at the top right. 3D comes with them.".into(), true),
+                Way::Cable if self.cable_is_taken() => ("VB-CABLE carries your voice to other apps now, and they would hear your game too. Use your mic without a cable first.".into(), true),
+                Way::Cable => match self.room.as_ref().map(Route::state) {
+                    Some(State::Starting) | None if self.room_fault.is_some() => (format!("3D can't start: {}.", self.room_fault.as_deref().unwrap_or_default()), true),
+                    Some(State::Playing) => ("3D is on, and sound is coming in.".into(), false),
+                    Some(State::Failed(why)) => (format!("3D can't start: {why}."), true),
+                    Some(State::Waiting) => ("3D is on and waits for sound on CABLE Input.".into(), false),
+                    _ => ("Starting.".into(), false),
+                },
+            };
+            para(ui, &text, 13.0, if bad { pal.accent } else { pal.ink });
+        }
+        let heads = [(0, "Head A"), (1, "Head B")];
+        if let Some(h) = choices(ui, pal, "phones_head", "WHOSE EARS", self.s.phones.head, &heads) {
+            self.s.phones.head = h;
+        }
+        para(ui, "Ears differ. Pick the one that sounds most clearly behind you.", 12.0, pal.dim());
+        let r = row(ui, 36.0);
+        let walks = self.ph.walk.is_some();
+        let (label, look) = if walks { ("STOP THE FOOTSTEPS", Look::Main) } else { ("HEAR FOOTSTEPS AROUND YOU", Look::Outline) };
+        if btn(ui, pal, "phones_walk", r, None, label, 13.0, look, !self.s.phones.device.is_empty()).clicked() {
+            self.ph.walk = if walks { None } else { Some(Route::walk(&self.s.phones.device, self.s.phones.sound().room())) };
+        }
+        if let Some(State::Failed(why)) = self.ph.walk.as_ref().map(Route::state) {
+            para(ui, &format!("The footsteps can't play: {why}."), 13.0, pal.accent);
+        }
+        if let Some(v) = choices(ui, pal, "phones_stereo", "MUSIC IN STEREO", self.s.phones.room_stereo, &[(false, "Leave it"), (true, "3D too")]) {
+            self.s.phones.room_stereo = v;
+        }
+
+        para(ui, "HOW TO USE IT", 12.0, pal.dim());
+        ui.add_space(-6.0);
+        if cable {
+            para(ui, "1. In Windows, let the game play on CABLE Input.", 13.0, pal.ink);
+            para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
+            para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 1/20 second late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
+        } else {
+            para(ui, "Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
+            para(ui, "Turn Dolby Atmos and other 3D sound off for these headphones, or both will change the sound.", 13.0, pal.dim());
+        }
+        let r = row(ui, 36.0);
+        if btn(ui, pal, "phones_windows", r, None, "OPEN WINDOWS SOUND SETTINGS", 13.0, Look::Outline, true).clicked() && !crate::hands::off() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab("ms-settings:sound"));
+        }
+        para(ui, "Ears: SADIE II, University of York.", 12.0, pal.dim());
+    }
+
+    /// The seven speakers of a surround set around a head, lit by what they play. While the
+    /// footsteps walk, their place can be dragged.
+    fn phones_room_stage(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect) {
+        let p = ui.painter().with_clip_rect(r);
+        let c = r.center();
+        let rad = (r.width() * 0.5 - 54.0).min(r.height() * 0.5 - 34.0).max(60.0);
+        // Wide enough for the three in front to stand side by side, also in a small window.
+        let (rx, ry) = ((r.width() * 0.5 - 61.0).min((rad * 1.55).max(180.0)), rad);
+        let at = |a: f32, k: f32| c + egui::vec2(a.to_radians().sin() * rx * k, -a.to_radians().cos() * ry * k);
+        let ring: Vec<Pos2> = (0..=180).map(|i| at(i as f32 * 2.0, 1.0)).collect();
+        p.extend(egui::Shape::dashed_line(&ring, Stroke::new(2.0, pal.border), 4.0, 6.0));
+        let lit = self.ph.walk.is_some() || (self.s.phones.room_on && self.s.phones.on && !self.ph.plain);
+        for (i, name) in ["Front L", "Front R", "Centre", "", "Back L", "Back R", "Side L", "Side R"].into_iter().enumerate() {
+            let Some(a) = ANGLES[i] else { continue };
+            let b = snap_rect(Rect::from_center_size(at(a, 1.0), egui::vec2(74.0, 30.0)));
+            p.rect_filled(b, 0.0, pal.recessed);
+            let inner = b.shrink(2.0);
+            p.rect_filled(inner.with_max_x(inner.left() + inner.width() * self.ph.around[i]), 0.0, alpha(pal.accent, 0.55));
+            p.rect_stroke(b, 0.0, Stroke::new(2.0, if lit { pal.ink } else { pal.border }), egui::StrokeKind::Inside);
+            p.text(b.center(), egui::Align2::CENTER_CENTER, name, mono(12.0), if lit { pal.ink } else { pal.dim() });
+        }
+        // The head from above, its nose to the front.
+        let k = (ry * 0.2).clamp(16.0, 34.0);
+        let line = Stroke::new(2.5, if lit { pal.ink } else { pal.dim() });
+        p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-k * 0.28, -k * 0.9), c + egui::vec2(0.0, -k * 1.35), c + egui::vec2(k * 0.28, -k * 0.9)], pal.recessed, line));
+        for x in [-1.0, 1.0] {
+            p.rect(Rect::from_center_size(c + egui::vec2(k * x, 0.0), egui::vec2(k * 0.36, k * 0.8)), 3.0, pal.recessed, line, egui::StrokeKind::Middle);
+        }
+        p.circle(c, k, pal.recessed, line);
+
+        let Some(walk) = &self.ph.walk else { return };
+        let dot = at(walk.angle(), 0.66);
+        let hit = Rect::from_center_size(dot, egui::Vec2::splat(44.0));
+        // The whole picture leads it, so that a fast hand never loses it.
+        let resp = ui.interact(r, ui.scope_id().with("phones_walk_at"), egui::Sense::click_and_drag());
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_step")), hit));
+        if let (true, Some(m)) = (resp.is_pointer_button_down_on(), resp.interact_pointer_pos()) {
+            let d = m - c;
+            walk.hold(Some((d.x / rx).atan2(-d.y / ry).to_degrees()));
+        } else {
+            walk.hold(None);
+        }
+        if resp.hover_pos().is_some_and(|m| hit.contains(m)) || resp.dragged() {
+            ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        p.circle(dot, 13.0, pal.accent, Stroke::new(2.5, pal.ink));
     }
 
     fn phones_remove_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -854,24 +1062,4 @@ fn levelling_picture(p: &egui::Painter, pal: Palette, r: Rect, amount: f32) {
     p.add(egui::Shape::line((0..=120).map(|i| -60.0 + i as f32 * 0.5).map(|d| Pos2::new(x(d), y(d + l.gain(d)))).collect(), Stroke::new(4.0, pal.accent)));
     p.text(g.min + egui::vec2(12.0, 14.0), egui::Align2::LEFT_CENTER, "What you hear, dB", mono(12.0), pal.dim());
     p.text(g.max - egui::vec2(12.0, 14.0), egui::Align2::RIGHT_CENTER, "What the app plays, dB", mono(12.0), pal.dim());
-}
-
-/// The seven speakers of a surround set around a head.
-fn room_picture(p: &egui::Painter, pal: Palette, r: Rect) {
-    let c = r.center();
-    let rad = (r.width() * 0.5 - 54.0).min(r.height() * 0.5 - 34.0).max(60.0);
-    // Wide enough for the three in front to stand side by side, also in a small window.
-    let (rx, ry) = ((r.width() * 0.5 - 61.0).min((rad * 1.55).max(180.0)), rad);
-    let at = |a: f32| c + egui::vec2(a.to_radians().sin() * rx, -a.to_radians().cos() * ry);
-    let ring: Vec<Pos2> = (0..=180).map(|i| at(i as f32 * 2.0)).collect();
-    p.extend(egui::Shape::dashed_line(&ring, Stroke::new(2.0, pal.border), 4.0, 6.0));
-    for (a, name) in [(-30.0, "Front L"), (30.0, "Front R"), (0.0, "Centre"), (-90.0, "Side L"), (90.0, "Side R"), (-145.0, "Back L"), (145.0, "Back R")] {
-        let b = snap_rect(Rect::from_center_size(at(a), egui::vec2(74.0, 30.0)));
-        p.rect_filled(b, 0.0, pal.recessed);
-        p.rect_stroke(b, 0.0, Stroke::new(2.0, pal.border), egui::StrokeKind::Inside);
-        p.text(b.center(), egui::Align2::CENTER_CENTER, name, mono(12.0), pal.dim());
-    }
-    let b = snap_rect(Rect::from_center_size(c, egui::vec2(146.0, 40.0)));
-    p.rect_filled(b, 0.0, pal.amber);
-    p.text(b.center(), egui::Align2::CENTER_CENTER, "COMES NEXT", mono(14.0), pal.bg);
 }

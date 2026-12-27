@@ -15,7 +15,7 @@ fn rig(on: Option<&str>) -> Rig {
     r.app.page = AppPage::Headphones;
     let out = |id: &str, name: &str, default| Out { id: id.into(), name: name.into(), default, made_up: false };
     let devices = vec![out("{a}", "Speakers (One)", false), out("{b}", "Headphones (Two)", true)];
-    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: on.map(str::to_string), broken: false }));
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: on.map(str::to_string), broken: false, ..Default::default() }));
     SENT.with(|s| s.borrow_mut().clear());
     r.rest();
     r
@@ -162,7 +162,7 @@ fn virtual_devices_are_left_alone() {
     r.app.page = AppPage::Headphones;
     r.app.mic_setup_there = true;
     let out = |id: &str, default| Out { id: id.into(), name: id.into(), default, made_up: default };
-    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![out("{cable}", true), out("{real}", false)], on: None, broken: false }));
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![out("{cable}", true), out("{real}", false)], on: None, broken: false, ..Default::default() }));
     r.rest();
     assert_eq!(r.app.s.phones.device, "{real}");
     r.app.s.phones.device = "{cable}".into();
@@ -187,4 +187,87 @@ fn everything_stays_inside_the_window() {
         }
         assert_eq!(r.app.ph.step, Step::Out);
     }
+}
+
+fn walk_at(r: &Rig) -> Pos2 {
+    at(r, "phones_step").center()
+}
+
+#[test]
+fn three_d_through_the_cable_opens_and_closes() {
+    let mut r = rig(None);
+    press(&mut r, "3D SOUND");
+    assert!(r.app.room.is_none() && r.app.s.phones.room_cable);
+    let b = at(&r, "3D SOUND");
+    let switch = Pos2::new(b.right() - 26.0, b.top() + 15.0);
+    r.click(switch);
+    assert!(r.app.s.phones.room_on);
+    assert_eq!(r.app.room.as_ref().map(|x| (x.device.clone(), x.wanted().on)), Some(("{b}".into(), true)));
+    // The other head, at once.
+    let seg = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "phones_head", 1usize)))).unwrap();
+    r.click(seg.center());
+    assert_eq!(r.app.room.as_ref().unwrap().wanted().head, 1);
+    // Another page doesn't end it.
+    r.app.page = AppPage::Chain;
+    r.rest();
+    assert!(r.app.room.is_some());
+    r.app.page = AppPage::Headphones;
+    r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: vec![Out { id: "{b}".into(), name: "Two".into(), default: true, made_up: false }], ..Default::default() }));
+    r.rest();
+    // Switched off in the middle of a game: plain sound, never silence.
+    r.app.room.as_ref().unwrap().pretend(crate::room3d::State::Playing);
+    r.click(switch);
+    assert_eq!(r.app.room.as_ref().map(|x| x.wanted().on), Some(false));
+    r.app.room.as_ref().unwrap().pretend(crate::room3d::State::Waiting);
+    r.rest();
+    assert!(r.app.room.is_none());
+}
+
+#[test]
+fn three_d_never_sends_the_game_to_friends() {
+    let mut r = rig(None);
+    r.app.s.output_device = "CABLE Input (VB-Audio Virtual Cable)".into();
+    r.app.s.phones.room_on = true;
+    r.rest();
+    assert!(r.app.room.is_none());
+    r.app.s.output_device = "Speakers".into();
+    r.rest();
+    assert!(r.app.room.is_some());
+    r.app.s.output_device = "CABLE Input (VB-Audio Virtual Cable)".into();
+    r.rest();
+    assert!(r.app.room.is_none());
+}
+
+#[test]
+fn a_device_with_a_place_for_it_needs_no_cable() {
+    let mut r = rig(None);
+    r.app.s.phones.room_on = true;
+    r.app.ph.eyes.as_ref().unwrap().seen().lists = vec!["{b}".into()];
+    r.rest();
+    assert!(r.app.room.is_none() && !r.app.s.phones.room_cable);
+    {
+        let eyes = r.app.ph.eyes.as_ref().unwrap();
+        let mut seen = eyes.seen();
+        (seen.on, seen.room) = (Some("{b}".into()), true);
+    }
+    r.rest();
+    assert!(r.app.room.is_none());
+    assert!(sent().is_some_and(|s| s.room_on && s.head == 0), "the plugin does it");
+}
+
+#[test]
+fn footsteps_walk_and_are_dragged() {
+    let mut r = rig(None);
+    press(&mut r, "3D SOUND");
+    press(&mut r, "phones_walk");
+    assert!(r.app.ph.walk.is_some());
+    // From the front to the right side.
+    let from = walk_at(&r);
+    let to = from + egui::vec2(120.0, 130.0);
+    r.drag(from, to);
+    let a = r.app.ph.walk.as_ref().unwrap().angle();
+    assert!((40.0..140.0).contains(&a), "{a}");
+    r.app.page = AppPage::Chain;
+    r.rest();
+    assert!(r.app.ph.walk.is_none(), "leaving the page ends them");
 }

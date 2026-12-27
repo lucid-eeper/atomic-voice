@@ -71,6 +71,16 @@ Atomic Voice incorporates and links against the following open-source libraries 
 
 ---
 
+## 3D Headphone Sound (Bundled Data)
+
+- **SADIE II Database**, University of York: the measured ears behind 3D SOUND (`apo/assets/ears.i16`)
+  - Cal Armstrong, Lewis Thresh, Damian Murphy and Gavin Kearney, "A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database", Applied Sciences, 2018
+  - License: `Apache-2.0` (its full text is in this repository)
+  - Source: <https://www.york.ac.uk/sadie-project/database.html>
+  - Changes: seven directions of two heads were taken, shortened to 256 samples at 48 kHz, levelled for headphones and stored as 16-bit numbers.
+
+---
+
 ## Optional Speech Models (Downloaded In-App, Not Bundled)
 
 These models are not included in the installer. When you press Download on the Workspaces page, the app fetches them directly from the official sherpa-onnx release on GitHub and checks a pinned SHA-256 before use.
