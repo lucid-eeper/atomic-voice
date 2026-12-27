@@ -10,6 +10,29 @@ use egui::{Event, Modifiers};
 
 const NONE: Modifiers = Modifiers::NONE;
 
+/// Until it is dropped: tests may share a thread.
+struct Pretend;
+
+impl Drop for Pretend {
+    fn drop(&mut self) {
+        crate::room3d::PRETEND.set(None);
+    }
+}
+
+/// 3D sound as in a version that has it, whatever this one is built with.
+#[must_use]
+fn with_3d() -> Pretend {
+    crate::room3d::PRETEND.set(Some(true));
+    Pretend
+}
+
+/// As in a version without it.
+#[must_use]
+fn without_3d() -> Pretend {
+    crate::room3d::PRETEND.set(Some(false));
+    Pretend
+}
+
 fn rig(on: Option<&str>) -> Rig {
     let mut r = Rig::with(Settings::default());
     r.app.page = AppPage::Headphones;
@@ -173,14 +196,23 @@ fn virtual_devices_are_left_alone() {
 
 #[test]
 fn everything_stays_inside_the_window() {
+    let off = without_3d();
+    stays_inside(["YOUR APPS", "CORRECTION", "EQUALISER", "BASS", "LEVELLING", "HEADPHONES"]);
+    drop(off);
+    let _it = with_3d();
+    stays_inside(["YOUR APPS", "3D SOUND", "CORRECTION", "EQUALISER", "BASS", "LEVELLING", "HEADPHONES"]);
+}
+
+fn stays_inside<const N: usize>(names: [&str; N]) {
     for size in [egui::vec2(1440.0, 900.0), egui::vec2(1080.0, 660.0), egui::vec2(880.0, 540.0), egui::vec2(2560.0, 1400.0)] {
         let mut r = rig(Some("{b}"));
         r.size = size;
         r.rest();
-        let names = ["YOUR APPS", "3D SOUND", "CORRECTION", "EQUALISER", "BASS", "LEVELLING", "HEADPHONES"];
         let boxes = names.map(|n| at(&r, n));
         assert!(boxes.windows(2).all(|w| w[0].right() + 10.0 < w[1].left()), "{size:?}");
-        assert!(boxes[0].left() >= 24.0 && boxes[6].right() <= size.x - 23.0);
+        // No hole anywhere: one width, one distance, from edge to edge.
+        assert!(boxes.windows(2).all(|w| (w[0].width() - w[1].width()).abs() <= 1.0 && (w[1].left() - w[0].right() - (boxes[1].left() - boxes[0].right())).abs() <= 1.0), "{size:?}");
+        assert!((24.0..26.0).contains(&boxes[0].left()) && (size.x - 26.0..=size.x - 23.0).contains(&boxes[names.len() - 1].right()));
         assert!(at(&r, "phones_device").right() < at(&r, "phones_plain").left());
         for n in names {
             press(&mut r, n);
@@ -195,6 +227,7 @@ fn walk_at(r: &Rig) -> Pos2 {
 
 #[test]
 fn three_d_through_the_cable_opens_and_closes() {
+    let _it = with_3d();
     let mut r = rig(None);
     press(&mut r, "3D SOUND");
     assert!(r.app.room.is_none() && r.app.s.phones.room_cable);
@@ -225,6 +258,7 @@ fn three_d_through_the_cable_opens_and_closes() {
 
 #[test]
 fn three_d_never_sends_the_game_to_friends() {
+    let _it = with_3d();
     let mut r = rig(None);
     r.app.s.output_device = "CABLE Input (VB-Audio Virtual Cable)".into();
     r.app.s.phones.room_on = true;
@@ -240,6 +274,7 @@ fn three_d_never_sends_the_game_to_friends() {
 
 #[test]
 fn a_device_with_a_place_for_it_needs_no_cable() {
+    let _it = with_3d();
     let mut r = rig(None);
     r.app.s.phones.room_on = true;
     r.app.ph.eyes.as_ref().unwrap().seen().lists = vec!["{b}".into()];
@@ -257,6 +292,7 @@ fn a_device_with_a_place_for_it_needs_no_cable() {
 
 #[test]
 fn footsteps_walk_and_are_dragged() {
+    let _it = with_3d();
     let mut r = rig(None);
     press(&mut r, "3D SOUND");
     press(&mut r, "phones_walk");
@@ -284,4 +320,42 @@ fn the_headphones_here_and_the_monitor_in_the_chain_never_change_each_other() {
     r.app.s.monitor_device = "Headphones (Two)".into();
     r.rest();
     assert_eq!((r.app.s.phones.device.as_str(), r.app.s.monitor_device.as_str()), ("{a}", "Headphones (Two)"));
+}
+
+#[test]
+fn a_version_without_3d_neither_shows_nor_starts_it() {
+    let _it = without_3d();
+    let mut r = rig(Some("{b}"));
+    // From a trial version: on, through the cable, with the other head.
+    let p = &mut r.app.s.phones;
+    (p.room_on, p.room_cable, p.room_stereo, p.head) = (true, true, true, 1);
+    let saved = p.clone();
+    for page in [AppPage::Headphones, AppPage::Chain, AppPage::Headphones] {
+        r.app.page = page;
+        r.rest();
+        assert!(r.app.room.is_none() && r.app.ph.walk.is_none());
+    }
+    assert!(r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "3D SOUND")))).is_none());
+    // Leaving the page let go of what it had seen.
+    r.app.ph.eyes = rig(Some("{b}")).app.ph.eyes.take();
+    // The plugin is told "off", also when something else changes.
+    r.app.s.phones.bass_on = true;
+    r.rest();
+    assert!(SENT.with(|s| !s.borrow().is_empty() && s.borrow().iter().all(|s| !s.room_on)));
+    assert!(sent().is_some_and(|s| s.bass_on));
+    // On a device whose driver has a list of effects as well.
+    r.app.ph.eyes.as_ref().unwrap().seen().lists = vec!["{b}".into()];
+    r.rest();
+    assert!(r.app.room.is_none() && sent().is_some_and(|s| !s.room_on));
+    // What was set is kept for the version that has it.
+    let now = &r.app.s.phones;
+    assert_eq!((now.room_on, now.room_cable, now.room_stereo, now.head), (saved.room_on, saved.room_cable, saved.room_stereo, saved.head));
+    let text = serde_json::to_string(now).unwrap();
+    let back: crate::phones::Phones = serde_json::from_str(&text).unwrap();
+    assert!(back.room_on && back.room_cable && back.room_stereo && back.head == 1);
+}
+
+#[test]
+fn this_version_comes_without_3d() {
+    assert!(!crate::room3d::offered() && !crate::phones::Phones { room_on: true, ..Default::default() }.sound().room_on);
 }

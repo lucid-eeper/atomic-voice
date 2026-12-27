@@ -23,6 +23,7 @@ pub(super) enum Step {
     Out,
 }
 
+/// In the order of `Step`.
 const STEPS: [(Step, &str); 7] = [
     (Step::Apps, "YOUR APPS"),
     (Step::Room, "3D SOUND"),
@@ -464,8 +465,10 @@ impl VoiceApp {
         let top = (area.top() + (area.height() - 2.0 - h) * 0.5).round();
         let room = area.width() - EDGE * 2.0;
         let gap = (room * 0.0266).clamp(16.0, 60.0);
-        let w = (room - gap * 6.0) / 7.0;
-        for (i, (step, name)) in STEPS.into_iter().enumerate() {
+        let steps = STEPS.into_iter().filter(|(step, _)| *step != Step::Room || crate::room3d::offered());
+        let n = steps.clone().count() as f32;
+        let w = (room - gap * (n - 1.0)) / n;
+        for (i, (step, name)) in steps.enumerate() {
             let x = area.left() + EDGE + i as f32 * (w + gap);
             let r = snap_rect(Rect::from_min_size(Pos2::new(x, top), egui::vec2(w, h)));
             if i > 0 {
@@ -538,7 +541,7 @@ impl VoiceApp {
                 .into(),
             },
             _ if switch == Some(false) => "Off".into(),
-            Step::Apps => if self.s.phones.room_on { "Up to 7.1" } else { "Stereo" }.into(),
+            Step::Apps => if s.sound().room_on { "Up to 7.1" } else { "Stereo" }.into(),
             // Without the maker's name, which would push the model out.
             Step::Correction => s.model.split_once(' ').map_or(s.model.as_str(), |m| m.1).into(),
             Step::Eq => format!("{EQ} bands"),
@@ -778,6 +781,12 @@ impl VoiceApp {
     /// Opens and closes the way through the cable, on every page.
     fn tick_room(&mut self) {
         if self.room_over || crate::hands::off() || crate::test_build::throw_away() {
+            return;
+        }
+        if !crate::room3d::offered() {
+            if !std::mem::replace(&mut self.room_tidied, true) {
+                phones::end_room();
+            }
             return;
         }
         if self.ph.eyes.as_ref().is_some_and(|e| !e.seen().devices.is_empty()) {
