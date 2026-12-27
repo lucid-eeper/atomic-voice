@@ -165,7 +165,7 @@ mod win {
             // These two change nothing and need no administrator.
             ["fits", id] => place(id).map(|_| ()),
             ["intact"] => intact(),
-            // Windows or a driver undid part of it: off and on again.
+            // Windows or a driver undid part of it, or the app was updated: off and on again.
             ["repair", id, dll] => remove(true).and_then(|()| install(id, Path::new(dll), true)),
             ["remove"] => remove(true),
             ["remove", "--registry-only"] => remove(false),
@@ -515,7 +515,8 @@ mod win {
     }
 
     /// Whether everything we wrote on the microphone still stands. Windows brings the raw stream
-    /// back when a mic is plugged in again, and a new driver can wipe the whole effect list.
+    /// back when a mic is plugged in again, and a new driver can wipe the whole effect list. After
+    /// an update of the app, the copy under Program Files is still the old one.
     fn intact() -> Res<()> {
         let notes = open(side().notes, KEY_READ).map_err(|_| "not installed".to_string())?;
         let id: String = notes.get_value("Microphone").map_err(|e| e.to_string())?;
@@ -530,7 +531,16 @@ mod win {
                 return Err(format!("{sub} {value} was changed"));
             }
         }
-        Ok(())
+        let ours = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("atomic_voice_apo.dll");
+        up_to_date(&program_folder()?.join("atomic_voice_apo.dll"), &ours)
+    }
+
+    /// Whether the plugin Windows loads is the one that came with this program. Without one beside
+    /// it there is nothing to compare with.
+    fn up_to_date(installed: &Path, ours: &Path) -> Res<()> {
+        let Ok(ours) = std::fs::read(ours) else { return Ok(()) };
+        let installed = std::fs::read(installed).map_err(|e| format!("{}: {e}", installed.display()))?;
+        if installed == ours { Ok(()) } else { Err("an older version of the plugin is installed".into()) }
     }
 
     /// What of ours is on this PC right now.
@@ -942,5 +952,27 @@ mod win {
         };
         let quick = like(97);
         if quick < -0.8 { like(1) } else { quick.max(-0.8) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_older_plugin_is_noticed_but_only_with_one_to_compare() {
+            let dir = std::env::temp_dir().join(format!("av-up-to-date-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (installed, ours) = (dir.join("installed.dll"), dir.join("ours.dll"));
+            std::fs::write(&installed, b"plugin 1").unwrap();
+            assert_eq!(up_to_date(&installed, &ours), Ok(()), "none beside the program");
+            std::fs::write(&ours, b"plugin 1").unwrap();
+            assert_eq!(up_to_date(&installed, &ours), Ok(()));
+            // Same length, so only the content tells.
+            std::fs::write(&ours, b"plugin 2").unwrap();
+            assert_eq!(up_to_date(&installed, &ours), Err("an older version of the plugin is installed".into()));
+            std::fs::remove_file(&installed).unwrap();
+            assert!(up_to_date(&installed, &ours).is_err(), "gone from Program Files");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }

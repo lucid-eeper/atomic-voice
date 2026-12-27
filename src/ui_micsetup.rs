@@ -57,7 +57,7 @@ impl VoiceApp {
         let job = match &self.plugin_mic {
             Some(mic) => {
                 let mut job = None;
-                if self.mic_setup_broken.load(Ordering::Relaxed) && menu_row(ui, pal, "Repair your mic's plugin", "Windows changed its settings, so some apps may miss your finished voice.", false) {
+                if self.mic_setup_broken.load(Ordering::Relaxed) && menu_row(ui, pal, "Repair your mic's plugin", "Part of it was changed or is out of date, so some apps may miss your finished voice.", false) {
                     job = Some(Job::Repair { mic: mic.clone() });
                 }
                 if menu_row(ui, pal, "Remove the plugin", &format!("Takes it off \"{mic}\"."), false) {
