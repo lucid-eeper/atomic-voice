@@ -864,7 +864,7 @@ impl VoiceApp {
         if cable {
             para(ui, "1. In Windows, let the game play on CABLE Input.", 13.0, pal.ink);
             para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
-            para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 1/20 second late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
+            para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 75 ms late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
         } else {
             para(ui, "Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Turn Dolby Atmos and other 3D sound off for these headphones, or both will change the sound.", 13.0, pal.dim());
