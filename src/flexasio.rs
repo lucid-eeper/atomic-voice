@@ -123,6 +123,9 @@ pub fn render(cfg: &FlexConfig) -> String {
 
 /// Write the file. A file not written by the app is kept once as FlexASIO.toml.bak.
 pub fn save(cfg: &FlexConfig) -> std::io::Result<()> {
+    if crate::hands::off() {
+        return Ok(());
+    }
     let Some(path) = config_path() else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no user profile folder"));
     };

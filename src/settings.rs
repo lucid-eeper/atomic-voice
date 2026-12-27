@@ -88,6 +88,25 @@ pub enum VoicePictures {
     Dots,
 }
 
+/// How quickly tabs, buttons, menus and effects move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AnimationSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl AnimationSpeed {
+    pub fn factor(self) -> f32 {
+        match self {
+            AnimationSpeed::Slow => 0.5,
+            AnimationSpeed::Normal => 1.0,
+            AnimationSpeed::Fast => 1.6,
+        }
+    }
+}
+
 /// How the live waves move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WaveMotion {
@@ -261,6 +280,8 @@ pub struct Settings {
     pub input_mode: InputMode,
     pub output_device: String,
     pub cable_exclusive: bool,
+    /// Cable-free: the voice goes back into the mic through the plugin on it.
+    pub mic_plugin: bool,
     pub monitor_device: String,
     /// Backup monitor devices, in order, used when the one above is missing.
     pub monitor_backups: Vec<String>,
@@ -287,6 +308,9 @@ pub struct Settings {
     pub ws_booth: bool,
     /// The EDIT workspace (closed until opened from the + tab or a take's EDIT button).
     pub ws_edit: bool,
+    /// The HEADPHONES tab, and the sound set there.
+    pub ws_headphones: bool,
+    pub phones: crate::phones::Phones,
     /// Voice Follow recognizer: a downloaded model's id, or empty for Windows speech.
     pub speech_model: String,
     /// Global mute shortcut: RegisterHotKey modifier bits and virtual-key code (0 = none).
@@ -377,6 +401,9 @@ pub struct Settings {
     pub wave_movement: WaveMotion,
     pub wave_speed: WaveSpeed,
     pub chain_view: ChainView,
+    /// Tabs, buttons, menus and effects move to their places instead of jumping there.
+    pub animations: bool,
+    pub animation_speed: AnimationSpeed,
     /// Height of the effect editor on the CHAIN page; 0 = follow the window.
     pub chain_editor_h: f32,
     /// Boxes view: the controls of the selected box are shown beside the canvas.
@@ -427,6 +454,61 @@ pub struct Settings {
     pub nv_profile_consent: Option<bool>,
 }
 
+/// Before the settings are read: if the file was cut off or emptied (the power went while it was
+/// written), take the copy from the last start; if it is whole, it becomes the copy.
+pub fn keep_copy(file: &std::path::Path) {
+    let copy = file.with_extension("ron.bak");
+    let whole = |p: &std::path::Path| std::fs::read_to_string(p).is_ok_and(|t| t.trim().starts_with('{') && t.trim().ends_with('}') && t.contains(':'));
+    let (from, to) = if whole(file) {
+        (file, copy.as_path())
+    } else if whole(&copy) {
+        (copy.as_path(), file)
+    } else {
+        return;
+    };
+    let part = file.with_extension("ron.part");
+    if std::fs::copy(from, &part).is_ok() {
+        let _ = std::fs::rename(&part, to);
+    }
+}
+
+/// JSON has no infinity: such numbers are `null` in it. Puts what `standard` has in their place,
+/// true if there were any.
+fn fill_gaps(v: &mut serde_json::Value, standard: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (&mut *v, standard) {
+        (Value::Null, d) if !d.is_null() => {
+            *v = d.clone();
+            true
+        }
+        (Value::Object(m), Value::Object(d)) => m.iter_mut().fold(false, |any, (k, v)| fill_gaps(v, d.get(k).unwrap_or(&Value::Null)) | any),
+        (Value::Array(a), Value::Array(d)) if a.len() == d.len() => a.iter_mut().zip(d).fold(false, |any, (v, d)| fill_gaps(v, d) | any),
+        (Value::Array(a), _) => {
+            // Lists of the person's own things (presets, boxes): one with such a number goes. A
+            // place or a size is unknown as a whole.
+            let before = a.len();
+            a.retain(|v| !gap(v));
+            let lost = a.len() < before;
+            if lost && standard.is_null() {
+                *v = Value::Null;
+            }
+            lost
+        }
+        _ => false,
+    }
+}
+
+/// A list of numbers with a `null` in it, at any depth. (Elsewhere `null` can mean "not chosen".)
+fn gap(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.iter().any(gap),
+        Value::Object(m) => m.iter().any(|(k, v)| if v.is_null() { !matches!(k.as_str(), "fx2") } else { gap(v) }),
+        _ => false,
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let p = Params::default();
@@ -455,6 +537,7 @@ impl Settings {
             input_mode: InputMode::LowLatency,
             output_device: String::new(),
             cable_exclusive: cfg!(windows),
+            mic_plugin: false,
             monitor_device: String::new(),
             monitor_backups: Vec::new(),
             asio_device: String::new(),
@@ -471,6 +554,8 @@ impl Settings {
             ws_audiobook: true,
             ws_booth: true,
             ws_edit: false,
+            ws_headphones: true,
+            phones: Default::default(),
             speech_model: String::new(),
             mute_key_mods: 0,
             mute_key_vk: 0,
@@ -536,6 +621,8 @@ impl Settings {
             wave_movement: WaveMotion::default(),
             wave_speed: WaveSpeed::default(),
             chain_view: ChainView::default(),
+            animations: true,
+            animation_speed: AnimationSpeed::default(),
             chain_editor_h: 0.0,
             chain_details: true,
             chain_grid: true,
@@ -757,6 +844,22 @@ impl Settings {
     }
 
     /// Seed the 3 starter presets into `custom_presets` once so users can edit, rename, or delete them.
+    /// Numbers that are none (a damaged file) get their standard value; one of them would make
+    /// the sound or the window disappear, and they would be saved again and again.
+    pub fn repaired(mut self) -> Self {
+        self.phones.repair();
+        let standard = Settings::default();
+        let (Ok(mut v), Ok(d)) = (serde_json::to_value(&self), serde_json::to_value(&standard)) else { return self };
+        if !fill_gaps(&mut v, &d) {
+            return self;
+        }
+        match serde_json::from_value::<Settings>(v) {
+            // The script is not written with the rest.
+            Ok(s) => Settings { reader_text: self.reader_text, ..s },
+            Err(_) => standard,
+        }
+    }
+
     pub fn ensure_presets_seeded(&mut self) {
         if self.presets_seeded {
             return;
@@ -961,6 +1064,9 @@ impl Settings {
 
 /// Default folder for recordings: Music\Voice Recordings (Windows) or ~/Voice Recordings.
 pub fn default_rec_dir() -> std::path::PathBuf {
+    if crate::hands::off() {
+        return std::env::temp_dir().join("atomic-voice-monkey");
+    }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
@@ -980,6 +1086,44 @@ fn one_f32() -> f32 {
 mod tests {
 
     #[test]
+    fn settings_cut_off_by_a_power_cut_come_back() {
+        let dir = std::env::temp_dir().join(format!("av-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("app.ron");
+        let read = || std::fs::read_to_string(&f).unwrap_or_default();
+        keep_copy(&f); // a new PC: nothing there
+        assert!(!f.exists());
+        let good = "{\n    \"voice-settings\": \"(theme:Dark)\",\n}";
+        std::fs::write(&f, good).unwrap();
+        keep_copy(&f);
+        for bad in ["", "{\n    \"voice-set", "\0\0\0\0\0\0"] {
+            std::fs::write(&f, bad).unwrap();
+            keep_copy(&f);
+            assert_eq!(read(), good);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numbers_that_are_none_get_their_standard_value() {
+        let mut s = Settings { theme: Theme::Light, input_gain_db: f32::INFINITY, win_pos: Some([f32::NAN, 1.0]), reader_text: "book".into(), ..Settings::default() };
+        s.ensure_presets_seeded();
+        let presets = s.custom_presets.len();
+        s.custom_presets[0].comp_ratio = f32::NAN;
+        s.eq_gain_db[1] = f32::NEG_INFINITY;
+        let r = s.repaired();
+        assert!(r.theme == Theme::Light && r.win_pos.is_none() && r.reader_text == "book");
+        assert_eq!((r.input_gain_db, r.eq_gain_db[1]), (Settings::default().input_gain_db, Settings::default().eq_gain_db[1]));
+        assert_eq!(r.custom_presets.len(), presets - 1);
+        // Nothing else is touched, a choice left open least of all.
+        let mut fine = Settings::default();
+        fine.ensure_presets_seeded();
+        let before = serde_json::to_string(&fine).unwrap();
+        assert!(!fill_gaps(&mut serde_json::to_value(&fine).unwrap(), &serde_json::to_value(Settings::default()).unwrap()));
+        assert_eq!(serde_json::to_string(&fine.repaired()).unwrap(), before);
+    }
+
+    #[test]
     fn older_settings_keep_workspace_tabs_open() {
         use eframe::Storage as _;
         let mut st = MemStorage::default();
@@ -993,6 +1137,22 @@ mod tests {
         st.set_string("k", old);
         let back: Settings = eframe::get_value(&st, "k").unwrap();
         assert!(back.ws_audiobook && back.ws_booth && back.speech_model.is_empty());
+    }
+
+    #[test]
+    fn older_settings_have_animations_on() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let d = Settings { animations: false, animation_speed: AnimationSpeed::Slow, ..Settings::default() };
+        eframe::set_value(&mut st, "k", &d);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(!back.animations && back.animation_speed == AnimationSpeed::Slow);
+        let saved = st.get_string("k").unwrap();
+        let old = saved.replacen("animations:false,", "", 1).replacen("animation_speed:Slow,", "", 1);
+        assert!(!old.contains("animation"), "{old}");
+        st.set_string("k", old);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(back.animations && back.animation_speed == AnimationSpeed::Normal);
     }
 
     /// A file from before the new CHAIN page loads, and an older version can read ours.

@@ -60,6 +60,27 @@ Atomic Voice incorporates and links against the following open-source libraries 
 
 ---
 
+## Headphone Corrections (Bundled Data)
+
+- **OPRA**, the correction list on the HEADPHONES page (`assets/headphones/opra.txt.gz`)
+  - An open directory of headphones and corrections for them, kept by its community
+  - License: `CC BY-SA 4.0` — <https://creativecommons.org/licenses/by-sa/4.0/>
+  - Source: <https://github.com/opra-project/OPRA>
+  - Each correction keeps the credit of the person or project who made it. The app shows it under the correction you pick.
+  - Changes: names, credits and filter values were packed into one text file by `assets/headphones/make.py`; corrections with filters the app cannot play were left out. That packed file is available under the same license.
+
+---
+
+## 3D Headphone Sound (Bundled Data)
+
+- **SADIE II Database**, University of York: the measured ears behind 3D SOUND (`apo/assets/ears.i16`)
+  - Cal Armstrong, Lewis Thresh, Damian Murphy and Gavin Kearney, "A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database", Applied Sciences, 2018
+  - License: `Apache-2.0` (its full text is in this repository)
+  - Source: <https://www.york.ac.uk/sadie-project/database.html>
+  - Changes: seven directions of two heads were taken, shortened to 256 samples at 48 kHz, levelled for headphones and stored as 16-bit numbers.
+
+---
+
 ## Optional Speech Models (Downloaded In-App, Not Bundled)
 
 These models are not included in the installer. When you press Download on the Workspaces page, the app fetches them directly from the official sherpa-onnx release on GitHub and checks a pinned SHA-256 before use.

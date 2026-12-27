@@ -449,6 +449,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-voice-apo"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+ "winreg",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5036,6 +5045,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "atomic-voice-apo",
  "clap",
  "cpal",
  "crossbeam-channel",
@@ -5058,6 +5068,7 @@ dependencies = [
  "tract-onnx",
  "wasapi",
  "windows",
+ "windows-core",
  "winreg",
 ]
 

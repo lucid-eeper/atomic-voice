@@ -76,7 +76,7 @@ impl Chain {
         }
         for x in f.iter_mut() {
             let v = self.stages[cut..].iter().fold(*x, |v, &k| self.tone.process_stage(k, v));
-            *x = if has_limiter { v } else { self.tone.process_output_only(v) };
+            *x = self.tone.finish(v, has_limiter);
         }
         if f.iter().any(|x| !x.is_finite()) {
             f.fill(0.0);

@@ -33,6 +33,8 @@ if (-not $SkipBuild) {
     Write-Host "[1/5] Building release binary..." -ForegroundColor Yellow
     cargo build --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    cargo build --release --locked --manifest-path apo\Cargo.toml --lib --bins
+    if ($LASTEXITCODE -ne 0) { throw "building the mic plugin failed" }
     try {
         Copy-Item -Force (Join-Path $Root "target\release\AtomicVoice.exe") (Join-Path $Root "AtomicVoice.exe") -ErrorAction Stop
         Write-Host "Copied AtomicVoice.exe -> COPIED_OK" -ForegroundColor Green

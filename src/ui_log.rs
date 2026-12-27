@@ -116,6 +116,7 @@ impl VoiceApp {
                 if s.ws_audiobook { v.push("AUDIOBOOK") }
                 if s.ws_booth { v.push("BOOTH") }
                 if s.ws_edit { v.push("EDIT") }
+                if s.ws_headphones { v.push("HEADPHONES") }
                 v.join(", ")
             }),
             ("preset", if s.preset.is_empty() { "none".into() } else if builtin_preset { s.preset.clone() } else { "a custom preset".into() }),
@@ -298,13 +299,13 @@ impl VoiceApp {
             match &self.state {
                 EngineState::Starting { .. } => {
                     let s = &self.s;
-                    let mic = if s.input_mode == InputMode::Asio { format!("ASIO driver {}", s.asio_device) } else { format!("{} (channel {})", s.input_device, s.input_channel) };
+                    let mic = if self.cable_free() { "with the plugin".into() } else if s.input_mode == InputMode::Asio { format!("ASIO driver {}", s.asio_device) } else { format!("{} (channel {})", s.input_device, s.input_channel) };
                     applog::event(
                         "audio",
                         format!(
                             "Starting audio: {:?} input, mic {mic}, virtual mic {}, monitor {}, noise removal {}",
                             s.input_mode,
-                            s.output_device,
+                            if self.cable_free() { "none, cable-free" } else { &s.output_device },
                             if s.monitor_on { self.active_monitor() } else { "off".into() },
                             NsMode::from_u32(s.ns_mode).label()
                         ),
@@ -528,6 +529,9 @@ fn explain_os_error(e: &str) -> String {
 
 /// Opens a file with its default app (a .log file opens in Notepad unless changed).
 fn open_file_default(p: &std::path::Path) {
+    if crate::hands::off() {
+        return;
+    }
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(p).spawn();
     #[cfg(not(windows))]

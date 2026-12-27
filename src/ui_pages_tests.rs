@@ -257,7 +257,7 @@ fn pages_draw_at_every_size_without_a_book_or_takes() {
 }
 
 /// Two seconds of a quiet tone, opened in the editor.
-fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
+pub(super) fn open_test_sound(r: &mut Rig, name: &str) -> PathBuf {
     let dir = super::play::app_data_dir().unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
@@ -376,6 +376,40 @@ fn setup_guide_goes_forward_back_and_can_be_skipped() {
     press(&mut r, "NEXT");
     press(&mut r, "FINISH");
     assert_eq!(r.app.setup_step, None);
+}
+
+#[test]
+fn cable_free_setup_asks_first_and_then_says_how_it_went() {
+    use super::micsetup::MicSetup;
+    use crate::mic_setup::{Job, Outcome};
+    let job = Job::Install { mic: "Mic".into() };
+    let mut r = rig(AppPage::Chain);
+    // No mic chosen yet: SET UP does nothing.
+    r.app.inputs = vec!["CABLE Output".into(), "Mic".into()];
+    r.app.mic_setup = Some(MicSetup::Ask(Job::Install { mic: String::new() }));
+    r.rest();
+    press(&mut r, "SET UP");
+    assert!(matches!(r.app.mic_setup, Some(MicSetup::Ask(_))), "nothing starts without a mic");
+    r.app.mic_setup = Some(MicSetup::Ask(job.clone()));
+    r.rest();
+    press(&mut r, "NOT NOW");
+    assert!(r.app.mic_setup.is_none(), "nothing starts without a yes");
+
+    // Only a clean end switches the app over, and a finished setup shows up by itself.
+    for (end, on) in [(Outcome::Undone, false), (Outcome::Refused, false), (Outcome::Done, true)] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.app.mic_setup = Some(MicSetup::Working { job: job.clone(), end: rx, was_live: false });
+        r.rest();
+        assert!(matches!(r.app.mic_setup, Some(MicSetup::Working { .. })));
+        tx.send(end).unwrap();
+        r.rest();
+        assert!(matches!(r.app.mic_setup, Some(MicSetup::Ended(..))));
+        assert_eq!(r.app.s.mic_plugin, on);
+        press(&mut r, "OK");
+        assert!(r.app.mic_setup.is_none());
+    }
+    r.app.mic_plugin_after(&Job::Remove, &Outcome::Done);
+    assert!(!r.app.s.mic_plugin);
 }
 
 /// With audio off and nothing going on, no page may ask to be drawn again by itself.
@@ -647,36 +681,46 @@ fn clean_up_shortens_pauses_and_one_undo_reverts_it() {
     assert_eq!(r.app.ed.tl, whole);
 }
 
+/// The + lists closed pages only, so each tool has its own way in.
 #[test]
-fn every_tool_opens_from_the_plus_menu() {
-    use settings_ui::GoTool;
-    let mut r = rig(AppPage::Chain);
-    // No file and no take: those only go to the right page. (The book is the sample.)
-    for t in GoTool::ALL {
-        r.app.go_to_tool(t);
+fn every_tool_opens_from_its_own_page() {
+    let row = |r: &Rig, name: &str| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("menu_row", name))));
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(MIN_WINDOW[0], MIN_WINDOW[1])] {
+        let mut r = rig(AppPage::Chain);
+        r.size = size;
         r.rest();
-        assert!(r.app.page == t.page(), "{t:?}");
-        let book = matches!(t, GoTool::WordNotes | GoTool::SaveBook);
-        assert_eq!(r.app.tool.is_some(), book || t == GoTool::VoiceCheck, "{t:?}");
-        r.app.tool = None;
+        press(&mut r, "preset");
+        let at = row(&r, "VOICE CHECK").expect("in the preset menu").center();
+        r.click(at);
+        assert!(r.app.tool.is_some());
+        r.key(NONE, Key::Escape);
+
+        r.app.page = AppPage::Audiobook;
+        open_test_book(&mut r);
+        for id in ["words", "save_book"] {
+            press(&mut r, id);
+            assert!(r.app.tool.is_some(), "{id}");
+            r.key(NONE, Key::Escape);
+        }
+        fake_takes(&mut r, 1);
+        assert!(tool(&r, "script_check").right() <= size.x, "beside a take");
+
+        let f = open_test_sound(&mut r, "ways.wav");
+        r.app.page = AppPage::Edit;
+        r.rest();
+        for id in ["tidy", "chain"] {
+            press(&mut r, id);
+            assert!(r.app.tool.is_some(), "{id}");
+            r.app.tool = None;
+            r.rest();
+        }
+        let _ = std::fs::remove_file(f);
+
+        r.app.page = AppPage::Workspaces;
+        r.rest();
+        press(&mut r, "AUDIO");
+        assert!(r.app.settings_section == SettingsSection::Audio);
+        #[cfg(windows)]
+        let _ = tool(&r, "app_add");
     }
-    open_test_book(&mut r);
-    let f = open_test_sound(&mut r, "plus.wav");
-    for t in [GoTool::CleanUp, GoTool::UseChain, GoTool::WordNotes, GoTool::SaveBook] {
-        // From another tool on another page.
-        r.app.go_to_tool(GoTool::VoiceCheck);
-        r.rest();
-        r.app.go_to_tool(t);
-        r.rest();
-        assert!(r.app.page == t.page() && r.app.tool.is_some(), "{t:?}");
-    }
-    r.app.tool = None;
-    r.rest();
-    // All pages open: the + is still there and opens the list.
-    assert_eq!(r.app.open_tabs().len(), 4);
-    let plus = r.app.add_anchor.center();
-    r.click(plus);
-    r.rest();
-    assert!(r.app.add_menu_open);
-    let _ = std::fs::remove_file(f);
 }
