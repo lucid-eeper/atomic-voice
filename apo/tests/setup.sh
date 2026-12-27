@@ -110,6 +110,7 @@ says "a usable microphone fits" '$S fits "$B" >/dev/null'
 says "an unknown one does not, with a reason" '$S fits "{00000000-0000-0000-0000-0000000000ff}" | grep -q "FAILED: ."'
 reg add "$K\\$A\\Properties" /v "{a45c254e-df1c-4efd-8020-67d146a850e0},24" /t REG_SZ /d ROOT /f
 says "a virtual cable is refused" '$S fits "$A" | grep -q "virtual device"'
+reg delete "$K\\$A\\Properties" /v "{a45c254e-df1c-4efd-8020-67d146a850e0},24" /f
 says "nothing installed: not intact" '! $S intact >/dev/null'
 $S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
 says "installed: intact" '$S intact >/dev/null'
@@ -120,5 +121,12 @@ $S install "$B" "$D/atomic_voice_apo.dll" --registry-only >/dev/null
 reg delete "$K\\$B\\FxProperties" /v "$FX,15" /f
 says "a new driver wiped the list: the app is told" '$S intact | grep -q "was changed"'
 $S remove --registry-only >/dev/null
+
+# The app came with a newer plugin than the one that is installed.
+cp "$D/atomic_voice_apo.dll" "$D/older.dll" && printf x >> "$D/older.dll"
+$S install "$B" "$D/older.dll" --registry-only >/dev/null
+says "an older plugin is installed: the app is told" '$S intact | grep -q "older version"'
+$S remove --registry-only >/dev/null
+rm -f "$D/older.dll"
 [ $fails -eq 0 ] && echo "all passed"
 exit $fails
