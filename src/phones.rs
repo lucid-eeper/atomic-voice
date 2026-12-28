@@ -148,6 +148,8 @@ pub const EQ_PRESETS: [(&str, [f32; EQ]); 4] = [
 
 /// OPRA's collection, CC BY-SA 4.0. Packed by `assets/headphones/make.py`.
 static DATA: &[u8] = include_bytes!("../assets/headphones/opra.txt.gz");
+/// Models it doesn't have yet, in the same form. How they are made: `assets/headphones/more.py`.
+static MORE: &str = include_str!("../assets/headphones/more.txt");
 
 /// Parts of `Models::text`.
 type Part = std::ops::Range<u32>;
@@ -202,6 +204,7 @@ impl Models {
         let mut text = String::new();
         // Our own file, checked by a test.
         let _ = flate2::read::GzDecoder::new(DATA).read_to_string(&mut text);
+        text.extend(MORE.lines().flat_map(|l| [l, "\n"]));
         let mut models: Vec<Model> = vec![];
         let mut at = 0u32;
         for line in text.split_inclusive('\n') {
@@ -213,7 +216,9 @@ impl Models {
             }
             at = end;
         }
-        let plain = models.iter().map(|m| simple(&text[m.name.start as usize..m.name.end as usize])).collect();
+        let name = |m: &Model| &text[m.name.start as usize..m.name.end as usize];
+        models.sort_by_cached_key(|m| (!name(m).starts_with(char::is_alphabetic), name(m).to_lowercase()));
+        let plain = models.iter().map(|m| findable(name(m))).collect();
         Models { text, plain, models }
     }
 
@@ -241,14 +246,27 @@ impl Models {
         (0..self.count()).find(|i| self.name(*i) == name)
     }
 
-    /// The models that hold every word of `text`, those that start with it first.
+    /// The models that hold every word of `text`: first those that start with it, then those that
+    /// have it in one piece.
     pub fn find(&self, text: &str) -> Vec<usize> {
         let words: Vec<String> = text.split_whitespace().map(simple).filter(|w| !w.is_empty()).collect();
         let whole = simple(text);
         let mut found: Vec<usize> = (0..self.count()).filter(|i| words.iter().all(|w| self.plain[*i].contains(w.as_str()))).collect();
-        found.sort_by_key(|i| !self.plain[*i].starts_with(&whole));
+        found.sort_by_key(|i| (!self.plain[*i].starts_with(&whole), !self.plain[*i].contains(&whole)));
         found
     }
+}
+
+/// A name as it is looked up. "Cadenza II" is also found as "cadenza 2".
+fn findable(name: &str) -> String {
+    let number = |w| match w {
+        "II" => "2",
+        "III" => "3",
+        "IV" => "4",
+        w => w,
+    };
+    let (a, b) = (simple(name), name.split(' ').map(|w| simple(number(w))).collect::<String>());
+    if a == b { a } else { format!("{a} {b}") }
 }
 
 /// Letters and digits only, small: "DT-990 Pro" and "dt990pro" are the same to whoever types.
@@ -509,6 +527,20 @@ mod tests {
         assert_eq!(m.find("").len(), m.count());
         assert!(m.find("no such headphone").is_empty());
         assert_eq!(m.at("Razer BlackShark V2").map(|i| m.name(i)), Some("Razer BlackShark V2"));
+    }
+
+    #[test]
+    fn a_model_that_opra_lacks_is_there_too() {
+        let m = Models::load();
+        for typed in ["cadenza 2", "Kiwi Ear Cadenza 2", "cadenza ii", "kiwi ears cadenza II"] {
+            assert_eq!(m.name(m.find(typed)[0]), "Kiwi Ears Cadenza II", "{typed}");
+        }
+        let c = &m.corrections(m.at("Kiwi Ears Cadenza II").unwrap())[0];
+        assert_eq!((c.bands().len(), c.credit().as_str()), (10, "Median of 27 measurements shared on squig.link, made with AutoEq"));
+        // Once OPRA has one of them, ours goes.
+        for name in MORE.lines().filter_map(|l| l.strip_prefix("P\t")) {
+            assert_eq!((0..m.count()).filter(|i| m.name(*i) == name).count(), 1, "{name}");
+        }
     }
 
     #[test]

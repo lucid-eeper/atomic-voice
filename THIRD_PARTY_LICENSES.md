@@ -68,6 +68,8 @@ Atomic Voice incorporates and links against the following open-source libraries 
   - Source: <https://github.com/opra-project/OPRA>
   - Each correction keeps the credit of the person or project who made it. The app shows it under the correction you pick.
   - Changes: names, credits and filter values were packed into one text file by `assets/headphones/make.py`; corrections with filters the app cannot play were left out. That packed file is available under the same license.
+- **Models that OPRA lacks** (`assets/headphones/more.txt`), made by us with `assets/headphones/more.py` and [AutoEq](https://github.com/jaakkopasanen/AutoEq) (`MIT`; the program is not part of the app)
+  - Kiwi Ears Cadenza II: from the median of 27 measurements that reviewers share on <https://squig.link>, as gathered in <https://github.com/nonu1201/Iems>. The app holds only the ten filter settings, not the measurements.
 
 ---
 
