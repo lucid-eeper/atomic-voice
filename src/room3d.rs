@@ -616,31 +616,39 @@ mod pc {
     /// they were right already.
     pub fn offer(id: &str, around: bool) -> Result<Option<u16>> {
         let _ = wasapi::initialize_mta();
-        let id = HSTRING::from(format!("{{0.0.0.00000000}}.{id}"));
-        let id = PCWSTR(id.as_ptr());
+        let e = |x: wasapi::WasapiError| anyhow!("{x}");
+        let en = wasapi::DeviceEnumerator::new().map_err(e)?;
+        // As an app asks. The other way below answers with the format that is stored, not with this.
+        let offered = || -> Result<u16> {
+            let d = device(&en, Direction::Render, |d, _| d.ends_with(id))?;
+            Ok(d.get_iaudioclient().map_err(e)?.get_mixformat().map_err(e)?.get_nchannels())
+        };
+        if (offered()? > 2) == around {
+            return Ok(None);
+        }
+        let to = HSTRING::from(format!("{{0.0.0.00000000}}.{id}"));
+        let to = PCWSTR(to.as_ptr());
         // SAFETY: plain COM calls; `taken` frees what Windows hands out, and `mix` outlives its call.
         unsafe {
             let policy: IPolicyConfig = CoCreateInstance(&POLICY, None, CLSCTX_ALL)?;
-            let offered = || -> Result<u16> {
-                let mut f = std::ptr::null_mut();
-                policy.GetMixFormat(id, &mut f).ok()?;
-                let f = taken(f)?;
-                Ok(u16::from_le_bytes([f[2], f[3]]))
-            };
-            if (offered()? > 2) == around {
-                return Ok(None);
-            }
             let mut f = std::ptr::null_mut();
-            policy.GetDeviceFormat(id, 0, &mut f).ok()?;
+            policy.GetDeviceFormat(to, 0, &mut f).ok()?;
             let device = taken(f)?;
             let rate = u32::from_le_bytes([device[4], device[5], device[6], device[7]]);
             if u16::from_le_bytes([device[2], device[3]]) != 2 {
                 bail!("the device itself is not in stereo");
             }
             let mix = whole(2, 0x3, rate, 32, 0x00000003_0000_0010_8000_00aa00389b71);
-            policy.SetDeviceFormat(id, device.as_ptr().cast(), &raw const mix as *const _).ok()?;
-            Ok(Some(offered()?))
+            policy.SetDeviceFormat(to, device.as_ptr().cast(), &raw const mix as *const _).ok()?;
         }
+        // The device is away for a moment.
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if offered().is_ok_and(|n| (n > 2) == around) {
+                break;
+            }
+        }
+        Ok(Some(offered()?))
     }
 
     /// Puts back a format that a crash left changed.

@@ -917,7 +917,7 @@ impl VoiceApp {
             para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 75 ms late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
         } else {
-            para(ui, "Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
+            para(ui, "Switch 3D on before you start the game: some games go silent when it changes. Then set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Turn Dolby Atmos off for these headphones in Windows. While it is on, Dolby takes the game's sound and 3D does nothing.", 13.0, pal.dim());
             para(ui, "While 3D is on, OBS and other recorders may not get the sound of these headphones. In OBS, add the game with Application Audio Capture instead.", 13.0, pal.dim());
         }
