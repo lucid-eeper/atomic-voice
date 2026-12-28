@@ -72,7 +72,7 @@ pub(super) struct PhonesPage {
     pub(super) band: usize,
     pub(super) find: String,
     /// The list, while the page is open.
-    models: Option<Models>,
+    pub(super) models: Option<Models>,
     loading: Option<Rx<Models>>,
     /// Models that fit `find`, and what they were found for.
     found: Option<(String, Vec<usize>)>,
@@ -899,9 +899,10 @@ impl VoiceApp {
             para(ui, "1. In Windows, let the game play on CABLE Input.", 13.0, pal.ink);
             para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 75 ms late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
+            para(ui, "Use only one surround effect. In Windows, set Spatial sound to Off for CABLE Input and for your headphones, and turn off surround in your headset's own app too.", 13.0, pal.dim());
         } else {
             para(ui, "Switch 3D on before you start the game: some games go silent when it changes. Then set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
-            para(ui, "Turn Dolby Atmos off for these headphones in Windows. While it is on, Dolby takes the game's sound and 3D does nothing.", 13.0, pal.dim());
+            para(ui, "Use only one surround effect. In Windows, set Spatial sound to Off for these headphones: Dolby Atmos, DTS and Windows Sonic can take the game's sound, and then 3D does nothing. Turn off surround in your headset's own app too.", 13.0, pal.dim());
             para(ui, "While 3D is on, OBS and other recorders may not get the sound of these headphones. In OBS, add the game with Application Audio Capture instead.", 13.0, pal.dim());
         }
         let r = row(ui, 36.0);
@@ -1052,11 +1053,12 @@ impl VoiceApp {
             self.s.phones.correct(p.and_then(|(m, k)| Some((models.name(m), list.get(k)?))));
         }
         debug_assert!(self.s.phones.bands.len() <= CORRECTION);
+        // Right under the list, away from the credit of the chosen one, which may not be OPRA's.
+        self.opra_ui(ui, pal);
         bar_slider(ui, pal, "phones_strength", "STRENGTH", &mut self.s.phones.strength, 0.0..=1.0, 1.0, |v| format!("{:.0}%", v * 100.0));
         if !self.s.phones.by.is_empty() {
             para(ui, &self.s.phones.by, 13.0, pal.ink);
         }
-        self.opra_ui(ui, pal);
     }
 
     /// Who the list is from: its licence asks for the logo, a line about it and a link.

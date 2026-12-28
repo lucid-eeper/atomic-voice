@@ -119,6 +119,28 @@ fn a_correction_without_a_model_asks_for_one() {
 }
 
 #[test]
+fn opra_is_credited_for_the_list_and_not_for_our_own_correction() {
+    let models = crate::phones::Models::load();
+    for (name, credit) in [("Kiwi Ears Cadenza II", "shared on squig.link"), ("Razer BlackShark V2", "")] {
+        let mut r = rig(Some("{b}"));
+        r.size = egui::vec2(1440.0, 1400.0);
+        r.app.ph.models = Some(crate::phones::Models::load());
+        let m = models.at(name).unwrap();
+        r.app.s.phones.correct(Some((name, &models.corrections(m)[0])));
+        r.app.ph.step = Step::Correction;
+        r.rest();
+        let by = r.app.s.phones.by.clone();
+        assert!(!by.is_empty() && by.contains(credit), "{by}");
+        let words = r.words();
+        let at = |what: &str| words.iter().position(|w| w.contains(what)).unwrap_or_else(|| panic!("{name}: no {what:?}"));
+        // The list is on the page with both, so its credit is too, beside it.
+        assert!(at("An open directory") < at("opra-project/OPRA") && at("opra-project/OPRA") < at("STRENGTH"));
+        assert!(at("STRENGTH") < at(&by), "the chosen one's own credit stands apart");
+        assert!(!words[at(&by)..].iter().any(|w| w.contains("opra-project") || w.contains("open directory")));
+    }
+}
+
+#[test]
 fn a_preset_sets_the_bands() {
     let mut r = rig(Some("{b}"));
     let b = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "phones_preset", 2usize)))).unwrap();
