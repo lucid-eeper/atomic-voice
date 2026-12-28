@@ -72,7 +72,7 @@ pub(super) struct PhonesPage {
     pub(super) band: usize,
     pub(super) find: String,
     /// The list, while the page is open.
-    models: Option<Models>,
+    pub(super) models: Option<Models>,
     loading: Option<Rx<Models>>,
     /// Models that fit `find`, and what they were found for.
     found: Option<(String, Vec<usize>)>,
@@ -1053,11 +1053,12 @@ impl VoiceApp {
             self.s.phones.correct(p.and_then(|(m, k)| Some((models.name(m), list.get(k)?))));
         }
         debug_assert!(self.s.phones.bands.len() <= CORRECTION);
+        // Right under the list, away from the credit of the chosen one, which may not be OPRA's.
+        self.opra_ui(ui, pal);
         bar_slider(ui, pal, "phones_strength", "STRENGTH", &mut self.s.phones.strength, 0.0..=1.0, 1.0, |v| format!("{:.0}%", v * 100.0));
         if !self.s.phones.by.is_empty() {
             para(ui, &self.s.phones.by, 13.0, pal.ink);
         }
-        self.opra_ui(ui, pal);
     }
 
     /// Who the list is from: its licence asks for the logo, a line about it and a link.
