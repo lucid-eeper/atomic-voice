@@ -192,6 +192,33 @@ pub fn look(device: &str) {
     println!("{name}: {way}");
 }
 
+/// With the 3D effect on a device: has Windows offer apps 7.1 there, or the usual stereo again. The
+/// effect says which, but only when the device's format is set anew. Sound stops for a moment.
+#[cfg_attr(test, allow(unused_variables))]
+pub fn offer(device: &str, around: bool) {
+    #[cfg(all(windows, not(test)))]
+    {
+        let id = device.to_string();
+        std::thread::spawn(move || {
+            // The effect reads its settings, which the app writes at about the same time.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            match pc::offer(&id, around) {
+                Ok(None) => {}
+                Ok(Some(n)) => crate::applog::event("audio", format!("3D sound: apps are offered {n} channels now")),
+                Err(e) => crate::applog::event("error", format!("3D sound: Windows could not be asked to offer other channels: {e:#}")),
+            }
+        });
+    }
+}
+
+/// The same as `offer`, for the check on a real PC: at once, and says how it went.
+#[cfg(all(windows, not(test), feature = "look-test"))]
+pub fn offer_now(device: &str, around: bool) {
+    let t = std::time::Instant::now();
+    let r = pc::offer(device, around);
+    println!("{r:?} after {} ms", t.elapsed().as_millis());
+}
+
 /// Once at start, when 3D is off: a crash may have left the cable in 7.1.
 pub fn tidy(keep: PathBuf) {
     if cfg!(test) || !keep.exists() {
@@ -482,11 +509,15 @@ mod pc {
     }
 
     fn wide(bits: u16, kind: u128) -> WAVEFORMATEXTENSIBLE {
-        let frame = CHANNELS as u16 * bits / 8;
+        whole(CHANNELS as u16, MASK, 48_000, bits, kind)
+    }
+
+    fn whole(channels: u16, mask: u32, rate: u32, bits: u16, kind: u128) -> WAVEFORMATEXTENSIBLE {
+        let frame = channels * bits / 8;
         WAVEFORMATEXTENSIBLE {
-            Format: WAVEFORMATEX { wFormatTag: 0xFFFE, nChannels: CHANNELS as u16, nSamplesPerSec: 48_000, nAvgBytesPerSec: 48_000 * frame as u32, nBlockAlign: frame, wBitsPerSample: bits, cbSize: 22 },
+            Format: WAVEFORMATEX { wFormatTag: 0xFFFE, nChannels: channels, nSamplesPerSec: rate, nAvgBytesPerSec: rate * frame as u32, nBlockAlign: frame, wBitsPerSample: bits, cbSize: 22 },
             Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: bits },
-            dwChannelMask: MASK,
+            dwChannelMask: mask,
             SubFormat: GUID::from_u128(kind),
         }
     }
@@ -579,6 +610,45 @@ mod pc {
             bail!("another copy of Atomic Voice sends your voice through VB-CABLE");
         }
         Ok(())
+    }
+
+    /// Sets the format the device has once more. The number of channels offered then, or `None` if
+    /// they were right already.
+    pub fn offer(id: &str, around: bool) -> Result<Option<u16>> {
+        let _ = wasapi::initialize_mta();
+        let e = |x: wasapi::WasapiError| anyhow!("{x}");
+        let en = wasapi::DeviceEnumerator::new().map_err(e)?;
+        // As an app asks. The other way below answers with the format that is stored, not with this.
+        let offered = || -> Result<u16> {
+            let d = device(&en, Direction::Render, |d, _| d.ends_with(id))?;
+            Ok(d.get_iaudioclient().map_err(e)?.get_mixformat().map_err(e)?.get_nchannels())
+        };
+        if (offered()? > 2) == around {
+            return Ok(None);
+        }
+        let to = HSTRING::from(format!("{{0.0.0.00000000}}.{id}"));
+        let to = PCWSTR(to.as_ptr());
+        // SAFETY: plain COM calls; `taken` frees what Windows hands out, and `mix` outlives its call.
+        unsafe {
+            let policy: IPolicyConfig = CoCreateInstance(&POLICY, None, CLSCTX_ALL)?;
+            let mut f = std::ptr::null_mut();
+            policy.GetDeviceFormat(to, 0, &mut f).ok()?;
+            let device = taken(f)?;
+            let rate = u32::from_le_bytes([device[4], device[5], device[6], device[7]]);
+            if u16::from_le_bytes([device[2], device[3]]) != 2 {
+                bail!("the device itself is not in stereo");
+            }
+            let mix = whole(2, 0x3, rate, 32, 0x00000003_0000_0010_8000_00aa00389b71);
+            policy.SetDeviceFormat(to, device.as_ptr().cast(), &raw const mix as *const _).ok()?;
+        }
+        // The device is away for a moment.
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if offered().is_ok_and(|n| (n > 2) == around) {
+                break;
+            }
+        }
+        Ok(Some(offered()?))
     }
 
     /// Puts back a format that a crash left changed.

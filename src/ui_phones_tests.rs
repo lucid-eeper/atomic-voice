@@ -275,6 +275,11 @@ fn a_device_with_a_place_for_it_needs_no_cable() {
     r.rest();
     assert!(r.app.room.is_none());
     assert!(sent().is_some_and(|s| s.room_on && s.head == 0), "the plugin does it");
+    // Recorders need stereo back as soon as 3D is off.
+    assert_eq!(r.app.room_offered, Some(("{b}".into(), true)));
+    r.app.s.phones.room_on = false;
+    r.rest();
+    assert_eq!(r.app.room_offered, Some(("{b}".into(), false)));
 }
 
 #[test]

@@ -330,6 +330,25 @@ mod win {
         forget().unwrap();
     }
 
+    /// How many channels the 3D effect wants, asked as Windows does.
+    fn preferred(factory: &IClassFactory) -> u32 {
+        const IID: GUID = GUID::from_u128(0x51CBD3C4_F1F3_4D2F_A0E1_7E9C4DD0FEB3);
+        type Ask = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> windows::core::HRESULT;
+        // SAFETY: the interface has the three functions of IUnknown and then this one.
+        unsafe {
+            let mut this = std::ptr::null_mut();
+            let apo: windows::core::IUnknown = factory.CreateInstance(None::<&windows::core::IUnknown>).unwrap();
+            apo.query(&IID, &mut this).ok().unwrap();
+            let ask: Ask = std::mem::transmute(*(*(this as *const *const *const c_void)).add(3));
+            let (given, mut out) = (media(RATE, 2, 32), std::ptr::null_mut());
+            ask(this, given.as_raw(), &mut out).ok().unwrap();
+            drop(windows::core::IUnknown::from_raw(this));
+            let mut f = UNCOMPRESSEDAUDIOFORMAT::default();
+            IAudioMediaType::from_raw(out).GetUncompressedAudioFormat(&mut f).unwrap();
+            f.dwSamplesPerFrame
+        }
+    }
+
     /// The 3D effect: any channels in, two out, and the same sound as the engine it is made from.
     fn around(factory: &IClassFactory) {
         let _ = forget();
@@ -346,6 +365,14 @@ mod win {
         assert_eq!(asked(&p.apo, Some(&media(RATE, 2, 32)), &media(RATE, 6, 32)).0, 0, "with stereo behind it");
         assert_eq!(asked(&p.apo, None, &media(RATE, 4, 32)), (1, Some((RATE as f32, 2, 32))));
         ok("3D: takes 7.1 and 5.1, and says so");
+
+        // Windows offers apps what this names, and recorders can't use more than stereo.
+        for (on, room_on, channels) in [(true, true, 8), (true, false, 2), (false, true, 2)] {
+            keep::write(&Sound { on, room_on, ..Sound::default() }).unwrap();
+            assert_eq!(preferred(factory), channels, "effects {on}, 3D {room_on}");
+        }
+        keep::write(&sound).unwrap();
+        ok("3D: asks for 7.1 only while it is on");
 
         fn lock(p: &Plugin, from: u32, to: u32) -> Result<()> {
             let side = |n| APO_CONNECTION_DESCRIPTOR { u32MaxFrameCount: N as u32, pFormat: ManuallyDrop::new(Some(media(RATE, n, 32))), ..Default::default() };

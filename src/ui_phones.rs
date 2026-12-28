@@ -817,6 +817,13 @@ impl VoiceApp {
             crate::room3d::tidy(k.clone());
         }
         let s = &self.s.phones;
+        let offer = (self.room_way() == Way::Effect && self.ph.eyes.as_ref().is_some_and(|e| { let n = e.seen(); n.room && !n.broken })).then(|| (s.device.clone(), s.on && s.room_on));
+        if offer != self.room_offered {
+            if let Some((device, around)) = &offer {
+                crate::room3d::offer(device, *around);
+            }
+            self.room_offered = offer;
+        }
         let mut want = s.room();
         want.on &= !self.ph.plain;
         // The button that stops them is gone with another device.
@@ -910,8 +917,9 @@ impl VoiceApp {
             para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 75 ms late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
         } else {
-            para(ui, "Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
-            para(ui, "Turn Dolby Atmos and other 3D sound off for these headphones, or both will change the sound.", 13.0, pal.dim());
+            para(ui, "Switch 3D on before you start the game: some games go silent when it changes. Then set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
+            para(ui, "Turn Dolby Atmos off for these headphones in Windows. While it is on, Dolby takes the game's sound and 3D does nothing.", 13.0, pal.dim());
+            para(ui, "While 3D is on, OBS and other recorders may not get the sound of these headphones. In OBS, add the game with Application Audio Capture instead.", 13.0, pal.dim());
         }
         let r = row(ui, 36.0);
         if btn(ui, pal, "phones_windows", r, None, "OPEN WINDOWS SOUND SETTINGS", 13.0, Look::Outline, true).clicked() && !crate::hands::off() {
