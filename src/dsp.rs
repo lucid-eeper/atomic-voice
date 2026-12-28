@@ -696,6 +696,7 @@ impl Compressor {
 // ---------------------------------------------------------------------------
 
 pub struct Limiter {
+    on: bool,
     gain: f32,
     ceiling: f32,
     out_gain: Smoother,
@@ -708,6 +709,7 @@ pub struct Limiter {
 impl Limiter {
     pub fn new(sr: f32) -> Self {
         Limiter {
+            on: true,
             gain: 1.0,
             ceiling: db_to_lin(-1.0),
             out_gain: Smoother::new(8.0, sr, 1.0),
@@ -719,6 +721,7 @@ impl Limiter {
     }
 
     pub fn update(&mut self, p: &Params) {
+        self.on = p.limiter_on.load(Ordering::Relaxed);
         self.ceiling = db_to_lin(p.limiter_ceiling_db.get().min(0.0));
         self.out_gain.set_target(db_to_lin(p.output_gain_db.get()));
         let mute_target = if self.apply_mute && p.muted.load(Ordering::Relaxed) {
@@ -733,8 +736,9 @@ impl Limiter {
     pub fn process(&mut self, x: f32) -> f32 {
         let x = x * self.out_gain.next() * self.mute_gain.next();
         let a = x.abs();
-        // Instant attack so nothing ever passes the ceiling, smooth release.
-        let needed = if a * self.gain > self.ceiling {
+        // Instant attack so nothing ever passes the ceiling, smooth release. Switched off, the
+        // gain glides back to none, so there is no jump in the voice.
+        let needed = if self.on && a * self.gain > self.ceiling {
             self.ceiling / a
         } else {
             1.0
@@ -745,7 +749,8 @@ impl Limiter {
             1.0 + self.rel * (self.gain - 1.0)
         };
         self.last_gr_db = lin_to_db(self.gain);
-        (x * self.gain).clamp(-self.ceiling, self.ceiling)
+        let y = x * self.gain;
+        if self.on { y.clamp(-self.ceiling, self.ceiling) } else { y }
     }
 
     /// Output gain and soft mute when the Limiter stage is omitted.
@@ -756,8 +761,9 @@ impl Limiter {
     }
 }
 
-/// The very end of the chain: turns the voice down when it is louder than full scale (no
-/// limiter box, or a boost after it). The sound card would cut the tops off, which crackles.
+/// The very end of the chain, always on: turns the voice down when it is louder than full
+/// scale (no limiter box, one switched off, or a boost after it). The sound card would cut the
+/// tops off, which crackles.
 struct TopGuard {
     gain: f32,
     rel: f32,
@@ -1053,7 +1059,8 @@ impl ToneChain {
         y = self.eq.process(y);
         y = self.deesser.process(y);
         y = self.comp.process(y);
-        self.limiter.process(y)
+        y = self.limiter.process(y);
+        self.top.process(y)
     }
 }
 
@@ -1560,6 +1567,53 @@ mod tests {
             }
         }
         assert!(lin_to_db(peak_lo / 0.5).abs() < 0.2, "200 Hz signal was altered: {peak_lo}");
+    }
+
+    #[test]
+    fn a_limiter_switched_off_lets_peaks_through_up_to_full_scale() {
+        let p = Params::default();
+        let mut t = ToneChain::new(48_000.0, true);
+        let mut peak = |t: &mut ToneChain, on: bool, level: f32| {
+            p.limiter_on.store(on, Ordering::Relaxed);
+            t.update(&p);
+            let mut top = 0f32;
+            for i in 0..96_000 {
+                let x = (i as f32 * 200.0 / 48_000.0 * std::f32::consts::TAU).sin() * level;
+                let v = t.process_stage(StageKind::Limiter, x);
+                let y = t.finish(v, true);
+                // The first second is for the gain to settle.
+                if i >= 48_000 {
+                    top = top.max(y.abs());
+                }
+            }
+            top
+        };
+        assert!(peak(&mut t, true, 0.97) <= db_to_lin(-1.0) + 1e-6);
+        assert!((peak(&mut t, false, 0.97) - 0.97).abs() < 1e-3, "off: left alone");
+        let loud = peak(&mut t, false, 3.0);
+        assert!(loud > 0.98 && loud <= 1.0, "off and too loud: {loud}");
+        assert!(peak(&mut t, true, 3.0) <= db_to_lin(-1.0) + 1e-6, "on again");
+    }
+
+    #[test]
+    fn switching_the_limiter_off_does_not_jump_and_keeps_the_output_volume() {
+        let p = Params::default();
+        let mut l = Limiter::new(48_000.0);
+        l.update(&p);
+        let held = (0..4_800).map(|_| l.process(1.5)).last().unwrap();
+        p.limiter_on.store(false, Ordering::Relaxed);
+        l.update(&p);
+        let mut last = held;
+        for _ in 0..48_000 {
+            let y = l.process(1.5);
+            assert!((y - last).abs() < 0.001, "{last} -> {y}");
+            last = y;
+        }
+        assert!((last - 1.5).abs() < 0.01, "{last}");
+        p.output_gain_db.set(-6.0);
+        l.update(&p);
+        let y = (0..48_000).map(|_| l.process(0.5)).last().unwrap();
+        assert!((y - 0.5 * db_to_lin(-6.0)).abs() < 0.001, "{y}");
     }
 
     #[test]

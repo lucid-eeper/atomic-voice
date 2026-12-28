@@ -727,6 +727,22 @@ fn pins_can_be_grabbed_at_every_zoom() {
 }
 
 #[test]
+fn the_limiter_has_a_switch_in_both_views() {
+    let mut r = Rig::new(ChainView::Boxes);
+    let at = r.rect(Limiter).right_top() + egui::vec2(-26.0, 14.0) * r.app.graph_zoom;
+    r.click(at);
+    assert!(!r.app.s.limiter_on && r.app.stage_reading(Limiter) == "Off");
+    r.click(at);
+    assert!(r.app.s.limiter_on);
+
+    let mut r = Rig::new(ChainView::Voice);
+    let i = r.chain().iter().position(|k| *k == Limiter).unwrap();
+    let (lane, _) = r.ctx.data(|d| d.get_temp::<(Rect, Rect)>(egui::Id::unique(("column", i)))).unwrap();
+    r.click(lane.left_bottom() + egui::vec2(28.0, -24.0));
+    assert!(!r.app.s.limiter_on);
+}
+
+#[test]
 fn the_canvas_buttons_do_what_they_say() {
     // Named by where they are, from the right: DETAILS, arrow, TIDY UP, GRID, + % -.
     let mut r = Rig::new(ChainView::Boxes);

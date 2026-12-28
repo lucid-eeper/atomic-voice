@@ -373,6 +373,7 @@ pub struct Params {
     pub comp_release_ms: AtomicF32,
     pub comp_makeup_db: AtomicF32,
 
+    pub limiter_on: AtomicBool,
     pub limiter_ceiling_db: AtomicF32,
     pub output_gain_db: AtomicF32,
 
@@ -465,6 +466,7 @@ impl Default for Params {
             comp_attack_ms: AtomicF32::new(5.0),
             comp_release_ms: AtomicF32::new(120.0),
             comp_makeup_db: AtomicF32::new(6.0),
+            limiter_on: AtomicBool::new(true),
             limiter_ceiling_db: AtomicF32::new(-1.0),
             output_gain_db: AtomicF32::new(0.0),
             monitor_on: AtomicBool::new(false),

@@ -169,6 +169,7 @@ pub struct CustomPreset {
     pub comp_attack_ms: f32,
     pub comp_release_ms: f32,
     pub comp_makeup_db: f32,
+    pub limiter_on: bool,
     pub limiter_ceiling_db: f32,
     pub output_gain_db: f32,
     pub eq_bands: Vec<EqBandCfg>,
@@ -200,6 +201,7 @@ impl Default for CustomPreset {
             comp_attack_ms: 5.0,
             comp_release_ms: 120.0,
             comp_makeup_db: 6.0,
+            limiter_on: true,
             limiter_ceiling_db: -1.0,
             output_gain_db: 0.0,
             eq_bands: Vec::new(),
@@ -362,6 +364,7 @@ pub struct Settings {
     pub comp_attack_ms: f32,
     pub comp_release_ms: f32,
     pub comp_makeup_db: f32,
+    pub limiter_on: bool,
     pub limiter_ceiling_db: f32,
     pub output_gain_db: f32,
     pub monitor_on: bool,
@@ -596,6 +599,7 @@ impl Settings {
             comp_attack_ms: p.comp_attack_ms.get(),
             comp_release_ms: p.comp_release_ms.get(),
             comp_makeup_db: p.comp_makeup_db.get(),
+            limiter_on: r(&p.limiter_on),
             limiter_ceiling_db: p.limiter_ceiling_db.get(),
             output_gain_db: p.output_gain_db.get(),
             monitor_on: r(&p.monitor_on),
@@ -774,6 +778,7 @@ impl Settings {
         p.comp_attack_ms.set(self.comp_attack_ms);
         p.comp_release_ms.set(self.comp_release_ms);
         p.comp_makeup_db.set(self.comp_makeup_db);
+        w(&p.limiter_on, self.limiter_on);
         p.limiter_ceiling_db.set(self.limiter_ceiling_db);
         p.output_gain_db.set(self.output_gain_db);
         w(&p.monitor_on, self.monitor_on);
@@ -905,6 +910,7 @@ impl Settings {
                         comp_attack_ms: fresh.comp_attack_ms,
                         comp_release_ms: fresh.comp_release_ms,
                         comp_makeup_db: fresh.comp_makeup_db,
+                        limiter_on: fresh.limiter_on,
                         limiter_ceiling_db: fresh.limiter_ceiling_db,
                         output_gain_db: fresh.output_gain_db,
                         eq_bands: fresh.eq_bands,
@@ -967,6 +973,7 @@ impl Settings {
             comp_attack_ms: self.comp_attack_ms,
             comp_release_ms: self.comp_release_ms,
             comp_makeup_db: self.comp_makeup_db,
+            limiter_on: self.limiter_on,
             limiter_ceiling_db: self.limiter_ceiling_db,
             output_gain_db: self.output_gain_db,
             eq_bands: self.eq_bands.clone(),
@@ -1020,6 +1027,7 @@ impl Settings {
         self.comp_attack_ms = cp.comp_attack_ms;
         self.comp_release_ms = cp.comp_release_ms;
         self.comp_makeup_db = cp.comp_makeup_db;
+        self.limiter_on = cp.limiter_on;
         self.limiter_ceiling_db = cp.limiter_ceiling_db;
         self.output_gain_db = cp.output_gain_db;
         if let Some(fx) = cp.fx2 {
@@ -1323,6 +1331,22 @@ mod tests {
             self.0.remove(key);
         }
         fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn the_limiter_stays_on_for_settings_and_presets_saved_before_its_switch() {
+        use eframe::Storage as _;
+        let mut st = MemStorage::default();
+        let mut s = Settings::default();
+        s.limiter_on = false;
+        s.save_custom_preset("MINE");
+        eframe::set_value(&mut st, "k", &s);
+        let back: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(!back.limiter_on && !back.custom_presets.iter().find(|p| p.name == "MINE").unwrap().limiter_on, "the choice is saved");
+        st.set_string("k", st.get_string("k").unwrap().replace("limiter_on:false,", ""));
+        let old: Settings = eframe::get_value(&st, "k").unwrap();
+        assert!(old.limiter_on && old.custom_presets.iter().all(|p| p.limiter_on));
+        assert!(s.load_custom_preset("MINE") && !s.limiter_on);
     }
 
     #[test]
