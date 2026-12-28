@@ -155,26 +155,6 @@ pub fn trial(device: &str, keep: PathBuf, seconds: u64) {
     }
 }
 
-/// 3D inside the plugin, for devices whose driver brings a list of effects: this one word turns it
-/// on. Off, the page says that such a device has no 3D yet, and the plugin is always told that 3D
-/// is off. The way through VB-CABLE doesn't ask here. Nothing in the plugin depends on this: it
-/// stays the same file, so an installed one needs no repair.
-const IN_PLUGIN: bool = false;
-
-pub fn in_plugin() -> bool {
-    #[cfg(test)]
-    if let Some(on) = PRETEND.get() {
-        return on;
-    }
-    IN_PLUGIN
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Lets a test try the page both ways.
-    pub static PRETEND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
 /// What the 3D page goes by for a device: changes nothing and opens no stream.
 #[cfg(feature = "look-test")]
 pub fn look(device: &str) {

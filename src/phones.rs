@@ -113,7 +113,7 @@ impl Phones {
             bass_hz: self.bass_hz.clamp(BASS_HZ.0, BASS_HZ.1),
             levelling_on: self.levelling_on,
             levelling: self.levelling * 100.0,
-            room_on: self.room_on && crate::room3d::in_plugin(),
+            room_on: self.room_on,
             head: self.head as u32,
             room_stereo: self.room_stereo,
         };
@@ -369,17 +369,6 @@ pub fn send(sound: &Sound) -> bool {
     {
         let _ = sound;
         false
-    }
-}
-
-/// For a version without 3D in the plugin: takes it out of what a trial version left with the plugin, which
-/// plays by that also while the page is closed.
-pub fn end_room() {
-    #[cfg(all(windows, not(test)))]
-    if let (false, Ok(sound)) = (crate::test_build::throw_away(), atomic_voice_apo::keep::read()) {
-        if sound.room_on {
-            let _ = atomic_voice_apo::keep::write(&Sound { room_on: false, ..sound });
-        }
     }
 }
 
