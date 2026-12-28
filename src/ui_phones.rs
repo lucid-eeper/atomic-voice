@@ -57,13 +57,14 @@ struct Curves {
     bass: Vec<f32>,
     all: Vec<f32>,
     headroom: f32,
+    loudness: f32,
 }
 
 impl Curves {
     fn new(of: Sound) -> Curves {
         // As if switched on: a box shows its curve also while it is off.
         let sum = |bands: &[Band]| -> Vec<f32> { curve_freqs().map(|f| bands.iter().map(|b| b.db_at(f, RATE)).sum()).collect() };
-        Curves { correction: sum(&of.correction), eq: sum(&of.eq), bass: sum(&[of.bass_band()]), all: sum(&of.filters()), headroom: of.headroom(RATE), of }
+        Curves { correction: sum(&of.correction), eq: sum(&of.eq), bass: sum(&[of.bass_band()]), all: sum(&of.filters()), headroom: of.headroom(RATE), loudness: phones::loudness(&of, RATE), of }
     }
 }
 
@@ -269,7 +270,9 @@ impl VoiceApp {
     /// Gives the plugin what has changed.
     fn send_phones(&mut self) {
         let mut sound = self.s.phones.sound();
-        sound.on &= !self.ph.plain;
+        if self.ph.plain {
+            sound = self.s.phones.without(self.ph.curves.as_ref().map_or(0.0, |c| c.loudness));
+        }
         if self.ph.sent != Some(sound) && self.phones_on().0 && phones::send(&sound) {
             self.ph.sent = Some(sound);
         }
@@ -351,7 +354,8 @@ impl VoiceApp {
             let label = "HEAR WITHOUT EFFECTS";
             let look = if self.ph.plain { Look::Main } else { Look::Outline };
             let b = place(x, btn_w(ui, label, 13.0, false));
-            if btn(ui, pal, "phones_plain", b, None, label, 13.0, look, on).on_hover_text("Plays the plain sound until you click again, to compare").clicked() {
+            let tip = if self.s.phones.levelling_on { "Plays the plain sound until you click again, to compare" } else { "Plays the plain sound until you click again, about as loud as with the effects, so you can compare" };
+            if btn(ui, pal, "phones_plain", b, None, label, 13.0, look, on).on_hover_text(tip).clicked() {
                 self.ph.plain = !self.ph.plain;
             }
             x = b.left() - 20.0;
