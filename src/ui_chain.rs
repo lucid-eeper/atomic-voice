@@ -308,14 +308,15 @@ impl VoiceApp {
             BlueprintKind::Comp => self.s.comp_on,
             BlueprintKind::VoiceFx => self.s.fx_on,
             BlueprintKind::AiVoice => self.s.ai_on,
-            BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Limiter | BlueprintKind::Studio => true,
+            BlueprintKind::Limiter => self.s.limiter_on,
+            BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio => true,
             k => self.native_fx_on(k),
         }
     }
 
-    /// The mic, the output and the limiter are always on.
+    /// The mic and the output are always on.
     pub(super) fn has_switch(kind: BlueprintKind) -> bool {
-        !matches!(kind, BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Limiter | BlueprintKind::Studio)
+        !matches!(kind, BlueprintKind::Input | BlueprintKind::Output | BlueprintKind::Studio)
     }
 
     pub(super) fn is_recording(&self) -> bool {
@@ -340,6 +341,7 @@ impl VoiceApp {
             BlueprintKind::Eq => self.s.eq_on = !self.s.eq_on,
             BlueprintKind::DeEss => self.s.deesser_on = !self.s.deesser_on,
             BlueprintKind::Comp => self.s.comp_on = !self.s.comp_on,
+            BlueprintKind::Limiter => self.s.limiter_on = !self.s.limiter_on,
             BlueprintKind::VoiceFx => self.s.fx_on = !self.s.fx_on,
             BlueprintKind::AiVoice => self.s.ai_on = !self.s.ai_on,
             k => self.toggle_native_fx(k),

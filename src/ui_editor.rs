@@ -941,9 +941,14 @@ impl VoiceApp {
                 knob(ui, &mut two, pal, "MAKE-UP", &mut s.comp_makeup_db, 0.0..=24.0, 6.0, on, db1);
             }
             BlueprintKind::Limiter => {
-                knob(ui, &mut one, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, true, db1);
+                knob(ui, &mut one, pal, "CEILING", &mut self.s.limiter_ceiling_db, -12.0..=0.0, -1.0, on, db1);
                 knob(ui, &mut one, pal, "OUTPUT VOLUME", &mut self.s.output_gain_db, -12.0..=12.0, 0.0, true, db1);
-                note(ui, "Output volume comes first, so turning it up never goes over the ceiling.", pal.dim());
+                let what = if on {
+                    "Output volume comes first, so turning it up never goes over the ceiling."
+                } else {
+                    "Off: loud peaks can reach 0 dB, but never go over it. Output volume still works."
+                };
+                note(ui, what, pal.dim());
             }
             BlueprintKind::Leveler => {
                 let f = &mut self.s.fx2;

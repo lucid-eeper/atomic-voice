@@ -10,6 +10,7 @@
 - Use your mic without a virtual cable: Atomic Voice can put a small plugin on your mic, so Discord, OBS and games keep using that mic and hear your finished voice. Set it up from the list of what your apps hear, or from the setup guide.
 - The mic plugin and the headphone effects are new and do not work with every device. If one doesn't work with yours, everything is put back. Setting up, moving, repairing or removing one needs a Windows permission, and all sound on the PC stops for a few seconds. Uninstalling Atomic Voice also takes both off, after one more permission.
 - CHAIN, Boxes: hold the right mouse button and drag to move around, from anywhere, also from on top of a box. A right-click without moving opens the menu as before.
+- CHAIN: the LIMITER has an on/off switch like the other effects. It is on until you switch it off. With it off, your loudest peaks can reach 0 dB, and the app still keeps them from going over.
 - Small animations: tabs, buttons, menus and effects glide to their places. Settings > Appearance > Animations switches them off or changes their speed.
 - The + beside the page tabs lists only the pages that are not open yet, and the volume bar always shows its value.
 - Unplugging or changing a sound device while the app is in the tray no longer leaves you silent until you open the window. A device that another app holds is tried again until it is free.

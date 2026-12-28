@@ -133,7 +133,7 @@ impl VoiceApp {
             ("EQ", on_off(s.eq_on)),
             ("de-esser", on_off(s.deesser_on)),
             ("compressor", if s.comp_on { format!("on, threshold {}, ratio {:.1}", db(s.comp_threshold_db), s.comp_ratio) } else { "off".into() }),
-            ("limiter ceiling", db(s.limiter_ceiling_db)),
+            ("limiter", if s.limiter_on { format!("on, ceiling {}", db(s.limiter_ceiling_db)) } else { "off".into() }),
             ("output gain", db(s.output_gain_db)),
             ("monitor", if s.monitor_on { format!("on, {}, {}", db(s.monitor_gain_db), if s.monitor_processed { "processed" } else { "dry" }) } else { "off".into() }),
             ("voice effects", if s.fx_on { crate::params::VoicePreset::from_u32(s.fx_preset).label().to_string() } else { "off".into() }),
