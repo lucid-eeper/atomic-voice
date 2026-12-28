@@ -273,6 +273,12 @@ fn shots() {
                 }
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-on"), None, 1);
+                // The advice lies below the edge.
+                s.r.size.y = 1400.0;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-on-whole"), None, 1);
+                s.r.size.y = size.y;
+                s.r.settle();
                 let was = std::mem::replace(&mut s.r.app.s.output_device, "CABLE Input (VB-Audio Virtual Cable)".into());
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-refused"), None, 1);
@@ -288,6 +294,12 @@ fn shots() {
                 eyes(Some("{b}"), &mut s);
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-plugin-on"), None, 1);
+                // The advice lies below the edge.
+                s.r.size.y = 1400.0;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-plugin-on-whole"), None, 1);
+                s.r.size.y = size.y;
+                s.r.settle();
                 s.r.app.s.phones.room_on = false;
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-plugin-off"), None, 1);
