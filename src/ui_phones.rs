@@ -42,8 +42,6 @@ pub(super) enum Way {
     NeedsEffect,
     /// The driver gives plugins only stereo, so games play into VB-CABLE.
     Cable,
-    /// Only the effect could do it here, and this version leaves that out.
-    NotYet,
 }
 
 const HEAD_H: f32 = 56.0;
@@ -496,9 +494,8 @@ impl VoiceApp {
 
     fn phones_box_ui(&mut self, ui: &mut egui::Ui, pal: Palette, r: Rect, step: Step, name: &str) {
         let all = self.s.phones.on && !self.ph.plain;
-        let not_yet = step == Step::Room && self.room_way() == Way::NotYet;
-        let switch = self.step_on(step).map(|on| *on).filter(|_| !not_yet);
-        let lit = !not_yet && switch.is_none_or(|on| on && all);
+        let switch = self.step_on(step).map(|on| *on);
+        let lit = switch.is_none_or(|on| on && all);
         let picked = self.ph.step == step;
         let resp = ui.interact(r, ui.scope_id().with(("phones_box", name)), egui::Sense::click());
         #[cfg(test)]
@@ -544,8 +541,7 @@ impl VoiceApp {
         let s = &self.s.phones;
         let text = match step {
             Step::Room => match self.room_way() {
-                Way::NotYet => "Not yet".to_string(),
-                _ if switch == Some(false) => "Off".into(),
+                _ if switch == Some(false) => "Off".to_string(),
                 Way::Effect => "On".into(),
                 Way::NeedsEffect => "Not ready".into(),
                 Way::Cable => match self.room.as_ref().map(Route::state) {
@@ -557,7 +553,7 @@ impl VoiceApp {
                 .into(),
             },
             _ if switch == Some(false) => "Off".into(),
-            Step::Apps => if s.room_on && self.room_way() != Way::NotYet { "Up to 7.1" } else { "Stereo" }.into(),
+            Step::Apps => if s.room_on { "Up to 7.1" } else { "Stereo" }.into(),
             // Without the maker's name, which would push the model out.
             Step::Correction => s.model.split_once(' ').map_or(s.model.as_str(), |m| m.1).into(),
             Step::Eq => format!("{EQ} bands"),
@@ -782,12 +778,9 @@ impl VoiceApp {
 
     /// How the 3D reaches the device on the page.
     fn room_way(&self) -> Way {
-        let Some(e) = &self.ph.eyes else { return if self.s.phones.room_cable { Way::Cable } else if crate::room3d::in_plugin() { Way::Effect } else { Way::NotYet } };
+        let Some(e) = &self.ph.eyes else { return if self.s.phones.room_cable { Way::Cable } else { Way::Effect } };
         let (seen, id) = (e.seen(), &self.s.phones.device);
-        let effect = seen.on.as_ref() == Some(id) && seen.room;
-        if (effect || seen.lists.contains(id)) && !crate::room3d::in_plugin() {
-            Way::NotYet
-        } else if effect {
+        if seen.on.as_ref() == Some(id) && seen.room {
             Way::Effect
         } else if seen.lists.contains(id) {
             Way::NeedsEffect
@@ -810,18 +803,21 @@ impl VoiceApp {
             self.s.phones.room_cable = self.room_way() == Way::Cable;
         }
         let keep = play::app_data_dir().map(|d| d.join("cable-format.bin"));
-        if !self.room_tidied && !crate::room3d::in_plugin() {
-            phones::end_room();
-        }
         if let (false, false, Some(k)) = (std::mem::replace(&mut self.room_tidied, true), self.s.phones.room_on, &keep) {
             crate::room3d::tidy(k.clone());
         }
         let s = &self.s.phones;
+        let offer = (self.room_way() == Way::Effect && self.ph.eyes.as_ref().is_some_and(|e| { let n = e.seen(); n.room && !n.broken })).then(|| (s.device.clone(), s.on && s.room_on));
+        if offer != self.room_offered {
+            if let Some((device, around)) = &offer {
+                crate::room3d::offer(device, *around);
+            }
+            self.room_offered = offer;
+        }
         let mut want = s.room();
         want.on &= !self.ph.plain;
-        // The button that stops them is gone with another device.
-        let stays = |w: &Route| w.device == s.device && self.room_way() != Way::NotYet;
-        if self.ph.walk.as_ref().is_some_and(|w| !stays(w)) {
+        // They stay with the device they were started on.
+        if self.ph.walk.as_ref().is_some_and(|w| w.device != s.device) {
             self.ph.walk = None;
         }
         if let Some(w) = &mut self.ph.walk {
@@ -862,17 +858,11 @@ impl VoiceApp {
     fn phones_room_ui(&mut self, ui: &mut egui::Ui, pal: Palette) {
         para(ui, "Games and films in 5.1 or 7.1 sound as if they are around you, also from behind.", 13.0, pal.dim());
         let way = self.room_way();
-        if way == Way::NotYet {
-            para(ui, "3D sound isn't available on this device yet. Its driver brings effects of its own, and 3D isn't ready for those.", 13.0, pal.ink);
-            para(ui, "If you have other headphones, pick them at the top left. The other effects on this page work here.", 13.0, pal.dim());
-            return;
-        }
         let cable = way == Way::Cable;
         if self.s.phones.room_on {
             let (text, bad) = match way {
                 Way::Effect => ("3D is on.".to_string(), false),
                 Way::NeedsEffect if self.phones_on().1 => ("The effects on this device are from before 3D. Press REPAIR at the top right.".into(), true),
-                Way::NotYet => unreachable!("said above"),
                 Way::NeedsEffect => ("First turn the effects on at the top right. 3D comes with them.".into(), true),
                 Way::Cable if self.cable_is_taken() => ("VB-CABLE carries your voice to other apps now, and they would hear your game too. Use your mic without a cable first.".into(), true),
                 Way::Cable => match self.room.as_ref().map(Route::state) {
@@ -910,8 +900,9 @@ impl VoiceApp {
             para(ui, "2. Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
             para(ui, "Your headphones only take 3D through VB-CABLE. That makes the sound about 75 ms late: fine for films, but you may notice it in fast games.", 13.0, pal.dim());
         } else {
-            para(ui, "Set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
-            para(ui, "Turn Dolby Atmos and other 3D sound off for these headphones, or both will change the sound.", 13.0, pal.dim());
+            para(ui, "Switch 3D on before you start the game: some games go silent when it changes. Then set the game to 7.1 or surround in its sound menu.", 13.0, pal.ink);
+            para(ui, "Turn Dolby Atmos off for these headphones in Windows. While it is on, Dolby takes the game's sound and 3D does nothing.", 13.0, pal.dim());
+            para(ui, "While 3D is on, OBS and other recorders may not get the sound of these headphones. In OBS, add the game with Application Audio Capture instead.", 13.0, pal.dim());
         }
         let r = row(ui, 36.0);
         if btn(ui, pal, "phones_windows", r, None, "OPEN WINDOWS SOUND SETTINGS", 13.0, Look::Outline, true).clicked() && !crate::hands::off() {
@@ -931,7 +922,7 @@ impl VoiceApp {
         let at = |a: f32, k: f32| c + egui::vec2(a.to_radians().sin() * rx * k, -a.to_radians().cos() * ry * k);
         let ring: Vec<Pos2> = (0..=180).map(|i| at(i as f32 * 2.0, 1.0)).collect();
         p.extend(egui::Shape::dashed_line(&ring, Stroke::new(2.0, pal.border), 4.0, 6.0));
-        let lit = self.ph.walk.is_some() || (self.s.phones.room_on && self.s.phones.on && !self.ph.plain && self.room_way() != Way::NotYet);
+        let lit = self.ph.walk.is_some() || (self.s.phones.room_on && self.s.phones.on && !self.ph.plain);
         for (i, name) in ["Front L", "Front R", "Centre", "", "Back L", "Back R", "Side L", "Side R"].into_iter().enumerate() {
             let Some(a) = ANGLES[i] else { continue };
             let b = snap_rect(Rect::from_center_size(at(a, 1.0), egui::vec2(74.0, 30.0)));

@@ -261,7 +261,7 @@ fn shots() {
                         s.shot(&format!("{th}{tag}-headphones-{name}"), None, 1);
                     }
                 }
-                // 3D: off, on, refused while the voice uses the cable, and on a device that has none yet.
+                // 3D: off, on, refused while the voice uses the cable, and in the plugin: before the effects are on, on, off.
                 s.r.app.ph.step = Step::Room;
                 s.r.app.s.phones.room_on = false;
                 s.r.settle();
@@ -273,14 +273,37 @@ fn shots() {
                 }
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-on"), None, 1);
+                // The advice lies below the edge.
+                s.r.size.y = 1400.0;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-on-whole"), None, 1);
+                s.r.size.y = size.y;
+                s.r.settle();
                 let was = std::mem::replace(&mut s.r.app.s.output_device, "CABLE Input (VB-Audio Virtual Cable)".into());
                 s.r.settle();
                 s.shot(&format!("{th}{tag}-headphones-3d-refused"), None, 1);
                 s.r.app.s.output_device = was;
-                s.r.app.ph.eyes.as_ref().unwrap().seen().lists = vec!["{b}".into()];
+                let eyes = |on: Option<&str>, s: &mut Studio| {
+                    let mut seen = s.r.app.ph.eyes.as_ref().unwrap().seen();
+                    (seen.lists, seen.room) = (vec!["{b}".into()], on.is_some());
+                    std::mem::replace(&mut seen.on, on.map(str::to_string))
+                };
+                let was = eyes(None, &mut s);
                 s.r.settle();
-                s.shot(&format!("{th}{tag}-headphones-3d-not-yet"), None, 1);
+                s.shot(&format!("{th}{tag}-headphones-3d-plugin-first"), None, 1);
+                eyes(Some("{b}"), &mut s);
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-plugin-on"), None, 1);
+                // The advice lies below the edge.
+                s.r.size.y = 1400.0;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-plugin-on-whole"), None, 1);
+                s.r.size.y = size.y;
+                s.r.settle();
                 s.r.app.s.phones.room_on = false;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-headphones-3d-plugin-off"), None, 1);
+                eyes(was.as_deref(), &mut s);
                 let at = s.rect("tool", "phones_device").center();
                 s.r.click(at);
                 s.r.settle();

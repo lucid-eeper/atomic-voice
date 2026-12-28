@@ -291,6 +291,8 @@ pub struct VoiceApp {
     room_tidied: bool,
     /// The app is closing.
     room_over: bool,
+    /// What Windows was last asked to offer apps: on which device, and whether 7.1.
+    room_offered: Option<(String, bool)>,
     /// The mute the plugin was last told while the audio is off.
     mute_told: Option<bool>,
     asio_drivers: Vec<String>,
@@ -642,6 +644,7 @@ impl VoiceApp {
             room_fault: None,
             room_tidied: false,
             room_over: false,
+            room_offered: None,
             mic_setup_there: false,
             mic_setup_broken: Arc::default(),
             mic_setup: None,

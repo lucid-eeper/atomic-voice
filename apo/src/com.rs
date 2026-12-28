@@ -560,7 +560,13 @@ unsafe fn prefer(channels: u32, given: *mut c_void, out: *mut *mut c_void) -> HR
 
 unsafe extern "system" fn preferred_input(_this: *mut c_void, given: *mut c_void, out: *mut *mut c_void) -> HRESULT {
     note!("asked what it would rather get");
-    catch_unwind(AssertUnwindSafe(|| prefer(8, given, out))).unwrap_or(E_FAIL)
+    // Windows offers this to every app, and refuses to let recorders have the PC's sound in it. So
+    // only while 3D is on; the app has Windows ask again when that changes.
+    catch_unwind(AssertUnwindSafe(|| {
+        let around = crate::keep::read().is_ok_and(|s| s.room().on);
+        prefer(if around { 8 } else { 2 }, given, out)
+    }))
+    .unwrap_or(E_FAIL)
 }
 
 unsafe extern "system" fn preferred_output(_this: *mut c_void, given: *mut c_void, out: *mut *mut c_void) -> HRESULT {
