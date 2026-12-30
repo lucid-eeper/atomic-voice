@@ -774,6 +774,32 @@ fn the_noise_page_needs_no_scrolling_at_the_usual_size() {
     }
 }
 
+/// The heading in the Voice view and the box in the Boxes view name the chosen noise remover
+/// in full, so nobody takes one for another.
+#[test]
+fn the_chosen_noise_remover_is_named_uncut() {
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        for (w, h) in [(1440.0, 900.0), (1240.0, 800.0)] {
+            let mut r = Rig::new(view);
+            r.app.setup_step = None;
+            r.app.rv.demo = Some(real::Demo::new());
+            r.app.s.nv_profile_consent = Some(false);
+            r.size = egui::vec2(w, h);
+            let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+            r.app.select_box(id);
+            let mut seen = std::collections::HashSet::new();
+            for mode in [NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+                r.app.s.ns_mode = mode as u32;
+                r.settle();
+                let (said, size) = r.ctx.data(|d| d.get_temp::<(String, f32)>(egui::Id::unique(("reading", id)))).unwrap();
+                println!("{view:?} {w}x{h}: {said} at {size:.2}");
+                assert_eq!(said, format!("{}, {:.0} ms", mode.short(), mode.nominal_delay_ms()), "{view:?} {w}x{h}");
+                assert!(seen.insert(mode.short()), "two have the same name: {said}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_list_of_noise_removers_picks_and_ranks() {
     use crate::denoisers::RankBy;

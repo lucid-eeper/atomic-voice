@@ -95,13 +95,13 @@ impl NsMode {
             NsMode::NvidiaDereverb => "NVIDIA Echo Removal",
         }
     }
-    /// The name where there is no room for the whole one. It stands next to the delay, which
-    /// tells the two DeepFilterNet3 models apart.
+    /// The name where there is no room for the whole one. No two are the same.
     pub fn short(self) -> &'static str {
         match self {
             NsMode::Off => "Off",
             NsMode::Light => "RNNoise",
-            NsMode::Fast | NsMode::Best => "DeepFilterNet3",
+            NsMode::Fast => "DFN3 Low Latency",
+            NsMode::Best => "DeepFilterNet3",
             NsMode::NvidiaRtx => "NVIDIA",
             NsMode::NvidiaRtxDereverb => "NVIDIA + echo",
             NsMode::NvidiaDereverb => "NVIDIA echo",

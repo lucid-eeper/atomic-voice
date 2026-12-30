@@ -412,6 +412,19 @@ fn shots() {
                     s.r.size = egui::vec2(w, h);
                     s.r.settle();
                     s.shot(&format!("{th}-{vn}-{tag}"), None, 1);
+                    if tag == "edge" {
+                        // The longest short name, where there is the least room for it.
+                        s.r.app.s.ns_mode = NsMode::Fast as u32;
+                        s.r.settle();
+                        if view == ChainView::Boxes {
+                            s.mouse(Pos2::new(330.0, 330.0));
+                            s.r.time += 1.0;
+                            s.steps(20);
+                        }
+                        s.shot(&format!("{th}-{vn}-edge-low-latency"), None, 1);
+                        s.mouse(Pos2::new(5.0, 5.0));
+                        s.r.app.s.ns_mode = NsMode::Best as u32;
+                    }
                 }
             }
         }

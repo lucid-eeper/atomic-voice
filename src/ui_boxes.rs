@@ -473,7 +473,12 @@ impl VoiceApp {
                     self.s.muted = !self.s.muted;
                 }
             }
-            let _ = resp.on_hover_text(what);
+            // The box itself may only have room for the short name.
+            let _ = if n.kind == BlueprintKind::Denoise && self.noise_mode() != NsMode::Off {
+                resp.on_hover_text(format!("{what}\n{}", self.noise_mode().label()))
+            } else {
+                resp.on_hover_text(what)
+            };
             if sw {
                 let at = Pos2::new(rect.right() - 46.0 * z, head.center().y - 10.0 * z);
                 if canvas_rect.contains(at) && switch_with(ui, p, pal, ("box", n.id), at, z, self.stage_on(n.kind)) {
@@ -676,8 +681,13 @@ impl VoiceApp {
         };
         let row_y = rect.top() + (HEAD_H + 21.0) * z;
         let (l, r) = (rect.left() + if has_in { 34.0 } else { 10.0 } * z, rect.right() - if has_out { 40.0 } else { 10.0 } * z);
-        let fs = fit_font_size(measure_mono_text_w(ui, &reading, 13.0) * z, r - l, 13.0 * z, 9.5 * z);
+        let fs = fit_font_size(measure_mono_text_w(ui, &reading, 13.0) * z, r - l, 13.0 * z, 9.0 * z);
         p.text(Pos2::new((l + r) * 0.5, row_y), egui::Align2::CENTER_CENTER, cut_text(p, &reading, fs, r - l + 1.0), mono(fs), if on { pal.ink } else { pal.faint() });
+        #[cfg(test)]
+        {
+            let shown = cut_text(p, &reading, fs, r - l + 1.0);
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("reading", n.id)), (shown, fs)));
+        }
         if z >= 0.5 {
             let f = mono(10.0 * z);
             if has_in {

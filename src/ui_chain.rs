@@ -786,11 +786,16 @@ impl VoiceApp {
             let reading = if self.s.bypass && kind.as_stage().is_some() { "Skipped".to_string() } else { self.stage_reading(kind) };
             // In a narrow column the delay says more than half a name.
             let reading = match reading.rsplit_once(", ") {
-                Some((_, ms)) if kind == BlueprintKind::Denoise && measure_mono_text_w(ui, &reading, 9.5) > room => ms.to_string(),
+                Some((_, ms)) if kind == BlueprintKind::Denoise && measure_mono_text_w(ui, &reading, 8.5) > room => ms.to_string(),
                 _ => reading,
             };
-            let fs = fit_font_size(measure_mono_text_w(ui, &reading, set_fs), room, set_fs, 9.5);
+            let fs = fit_font_size(measure_mono_text_w(ui, &reading, set_fs), room, set_fs, 8.5);
             let set = p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, fs, room + 2.0), mono(fs), c2);
+            #[cfg(test)]
+            {
+                let shown = cut_text(&p, &reading, fs, room + 2.0);
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("reading", id)), (shown, fs)));
+            }
             #[cfg(test)]
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("column", i)), (lane, said.union(set))));
             let _ = (said, set);
