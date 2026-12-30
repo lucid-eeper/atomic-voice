@@ -94,6 +94,11 @@ fn installed(name: &str, recordings: &str) -> (PathBuf, Installed) {
     }
     let i = Installed {
         app: base.join("down"),
+        tool: base.join("down"),
+        fresh: false,
+        forget_driver: || (),
+        autostart: "Software\\Atomic Voice no such key".into(),
+        links: vec![],
         settings: base.join("set"),
         downloads: base.join("down"),
         recordings: base.join(recordings),
@@ -174,6 +179,76 @@ fn links_are_not_followed_out_of_our_folders() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// Every way an installation can be broken, with nothing from its folder started: the files in it
+/// are no programs at all.
+#[test]
+fn a_fresh_copy_removes_a_broken_installation() {
+    use winreg::enums::HKEY_CURRENT_USER;
+    let user = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    let shipped = ["AtomicVoice.exe", "mic-setup.exe", "LICENSE", "LICENSE-APACHE", "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_CRATES.html", "unins000.exe", "unins000.dat"];
+    for (case, missing, entry) in [("whole", &[][..], true), ("no-exe", &["AtomicVoice.exe"], true), ("no-setup", &["mic-setup.exe"], true), ("no-unins", &["unins000.exe", "unins000.dat"], true), ("no-entry", &[], false), ("old", &["mic-setup.exe"], true)] {
+        let (base, pc) = installed(&format!("fresh-{case}"), "rec");
+        let root = format!("Software\\av-uninstall-test-{case}-{}", std::process::id());
+        let (menu, desktop) = (base.join("menu"), base.join("desktop"));
+        std::fs::create_dir_all(menu.join("Atomic Voice")).unwrap();
+        std::fs::create_dir_all(&desktop).unwrap();
+        for f in shipped.iter().filter(|f| !missing.contains(f)) {
+            std::fs::write(base.join("down").join(f), "changed").unwrap();
+        }
+        std::fs::write(base.join("down/unins-notes.txt"), "mine").unwrap();
+        let app = base.join("down").to_string_lossy().replace('/', "\\");
+        shortcut(&menu.join("Atomic Voice/Atomic Voice.lnk"), &format!("{app}\\AtomicVoice.exe"));
+        shortcut(&desktop.join("Atomic Voice.lnk"), &format!("{app}\\AtomicVoice.exe"));
+        shortcut(&desktop.join("Other.lnk"), "C:\\Windows\\notepad.exe");
+        let (run, _) = user.create_subkey(format!("{root}\\Run")).unwrap();
+        run.set_value("Voice", &format!("\"{app}\\AtomicVoice.exe\" --tray")).unwrap();
+        run.set_value("Other", &"other.exe").unwrap();
+        if entry {
+            user.create_subkey(format!("{root}\\Entry")).unwrap().0.set_value("InstallLocation", &format!("{app}\\")).unwrap();
+        }
+        let pc = Installed { app: app.into(), fresh: true, entry: format!("{root}\\Entry"), autostart: format!("{root}\\Run"), links: vec![menu.clone(), desktop.clone()], ..pc };
+        assert_eq!(pc.remove_app(), Ok(()), "{case}");
+        assert!(!pc.listed() && shipped.iter().all(|f| !base.join("down").join(f).exists()), "{case}");
+        assert!(!menu.join("Atomic Voice").exists() && !desktop.join("Atomic Voice.lnk").exists(), "{case}");
+        assert!(run.get_value::<String, _>("Voice").is_err() && run.get_value::<String, _>("Other").is_ok());
+        for stays in ["down/mine.txt", "down/unins-notes.txt", "down/modules/x/model", "set/data/app.ron", "rec/take.wav", "desktop/Other.lnk"] {
+            assert!(base.join(stays).exists(), "{case}: {stays}");
+        }
+        user.delete_subkey_all(&root).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+fn shortcut(at: &Path, to: &str) {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        l.SetPath(&HSTRING::from(to)).unwrap();
+        l.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(at.to_string_lossy().replace('/', "\\")), true).unwrap();
+    }
+}
+
+/// The entry leads to a folder that is not ours, or to another copy.
+#[test]
+fn a_folder_that_is_not_ours_stays_as_it_is() {
+    let (base, pc) = installed("foreign", "rec");
+    std::fs::write(base.join("down/LICENSE"), "theirs").unwrap();
+    let pc = Installed { fresh: true, ..pc };
+    assert_eq!(pc.remove_app(), Ok(()));
+    assert!(base.join("down/LICENSE").exists() && base.join("down/mine.txt").exists());
+    // The app is in use: everything stays.
+    std::fs::write(base.join("down/AtomicVoice.exe"), "x").unwrap();
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(base.join("down/AtomicVoice.exe")).unwrap();
+    assert!(pc.remove_app().unwrap_err().starts_with("AtomicVoice.exe"));
+    assert!(base.join("down/LICENSE").exists());
+    drop(held);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 #[test]
 fn the_newest_uninstaller_with_its_list_is_used() {
     let (base, pc) = installed("engine", "rec");
@@ -190,7 +265,7 @@ fn the_newest_uninstaller_with_its_list_is_used() {
 #[ignore = "needs the stand-in"]
 fn inno_does_the_rest() {
     let app = PathBuf::from(std::env::var_os("AV_STAND_IN").unwrap());
-    let pc = Installed { app: app.clone(), entry: std::env::var("AV_ENTRY").unwrap(), settings: "none".into(), downloads: app.clone(), recordings: "none".into(), bin: |_| false };
+    let pc = Installed { tool: app.clone(), fresh: false, forget_driver: || (), autostart: "none".into(), links: vec![], app: app.clone(), entry: std::env::var("AV_ENTRY").unwrap(), settings: "none".into(), downloads: app.clone(), recordings: "none".into(), bin: |_| false };
     assert!(pc.listed() && pc.engine().is_some());
     assert_eq!(pc.remove_app(), Ok(()));
     assert!(!pc.listed() && !app.join("AtomicVoice.exe").exists());

@@ -5,6 +5,10 @@
 //! uninstaller (`unins000.exe`) do the rest without a window. That one still works alone, for
 //! `/VERYSILENT` and for winget.
 //!
+//! When the installed files are missing or changed, the installer brings a fresh copy of us and of
+//! the setup program and starts it (`--uninstall-from <folder> fresh`). Then nothing from the
+//! app's folder is started, and our files are removed here, one by one.
+//!
 //! Nothing here runs as administrator except the checked copy that `mic_setup` starts.
 
 mod gfx;
@@ -124,6 +128,12 @@ pub fn remove(pc: &dyn Pc, choices: Choices, now: &dyn Fn(Stage)) -> Result<Gone
 /// Where the installed app keeps its things.
 pub struct Installed {
     app: PathBuf,
+    /// Where the setup program is that takes the parts off. It is checked before it is started.
+    tool: PathBuf,
+    /// Brought by the installer: nothing from the app's folder may be started.
+    fresh: bool,
+    /// Removes the driver setting for NVIDIA cards, as Inno's uninstaller does.
+    forget_driver: fn(),
     /// `%APPDATA%\Atomic Voice`: settings, presets, notes.
     settings: PathBuf,
     /// `%LOCALAPPDATA%\Atomic Voice`: downloads and logs. The app itself is usually there too.
@@ -131,11 +141,18 @@ pub struct Installed {
     recordings: PathBuf,
     /// Inno's entry in the list of installed apps.
     entry: String,
+    /// "Start with Windows" is a value in this key.
+    autostart: String,
+    /// Where shortcuts are: the Start menu and the desktop.
+    links: Vec<PathBuf>,
     /// Puts a folder in the Recycle Bin. False if it is still there.
     bin: fn(&Path) -> bool,
 }
 
+/// Everything any version put in the app's folder. Inno's own files come on top.
+const FILES: [&str; 8] = ["mic-setup.exe", "atomic_voice_apo.dll", "voice.exe", "THIRD_PARTY_CRATES.html", "THIRD_PARTY_LICENSES.md", "ONNXRUNTIME_THIRD_PARTY_NOTICES.txt", "LICENSE", "LICENSE-APACHE"];
 const ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9A7A42-6D1C-4B9E-9B0D-3A1C7F5D2E10}_is1";
+const AUTOSTART: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// All we ever put in the downloads folder. Anything else there is not ours to delete.
 const DOWNLOADS: [&str; 3] = ["modules", "edit-cache", "logs"];
 
@@ -145,7 +162,7 @@ impl Installed {
         let settings = env("APPDATA")?.join("Atomic Voice");
         let saved = std::fs::read_to_string(settings.join("data").join("app.ron")).unwrap_or_default();
         let recordings = saved_text(&saved, "rec_dir").filter(|d| !d.is_empty()).map_or_else(crate::settings::default_rec_dir, PathBuf::from);
-        Some(Installed { app, settings, downloads: env("LOCALAPPDATA")?.join("Atomic Voice"), recordings, entry: ENTRY.into(), bin: recycle })
+        Some(Installed { tool: app.clone(), fresh: false, forget_driver: || drop(crate::nvprofile::remove()), app, settings, downloads: env("LOCALAPPDATA")?.join("Atomic Voice"), recordings, entry: ENTRY.into(), autostart: AUTOSTART.into(), links: link_folders(), bin: recycle })
     }
 
     /// Inno's uninstaller: the newest, if there are more.
@@ -156,6 +173,78 @@ impl Installed {
             name.starts_with("unins") && name.ends_with(".exe") && p.with_extension("dat").is_file()
         })
         .max()
+    }
+
+    /// Removes the app without its uninstaller: only files with our names, in a folder that is ours.
+    fn remove_by_hand(&self) -> Result<(), String> {
+        let exe = self.app.join("AtomicVoice.exe");
+        let inno: Vec<PathBuf> = std::fs::read_dir(&self.app)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                let number = name.strip_prefix("unins").and_then(|n| n.split_once('.'));
+                number.is_some_and(|(n, ext)| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) && ["exe", "dat", "msg"].contains(&ext))
+            })
+            .collect();
+        // Names such as LICENSE say nothing alone.
+        let ours = exe.is_file() || self.app.join("mic-setup.exe").is_file() || !inno.is_empty();
+        if ours {
+            // The app first: if it is in use, everything is still there.
+            let until = Instant::now() + Duration::from_secs(10);
+            while exe.exists() {
+                if let Err(e) = std::fs::remove_file(&exe) {
+                    if Instant::now() > until {
+                        return Err(format!("AtomicVoice.exe: {e}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            (self.forget_driver)();
+            for f in FILES.iter().map(|f| self.app.join(f)).chain(inno).filter(|f| f.is_file()) {
+                if let Err(e) = std::fs::remove_file(&f) {
+                    return Err(format!("{}: {e}", f.file_name().unwrap_or_default().to_string_lossy()));
+                }
+            }
+        }
+        self.remove_traces().map_err(|e| e.to_string())?;
+        // Only if nothing else is in it.
+        let _ = std::fs::remove_dir(&self.app);
+        Ok(())
+    }
+
+    /// Shortcuts and registry entries, if they lead to this folder.
+    fn remove_traces(&self) -> std::io::Result<()> {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+        let user = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let entry = user.open_subkey(&self.entry);
+        let text = |name: &str| entry.as_ref().ok().and_then(|k| k.get_value::<String, _>(name).ok()).unwrap_or_default();
+        let group = Some(text("Inno Setup: Icon Group")).filter(|g| !g.is_empty()).unwrap_or("Atomic Voice".into());
+        for dir in self.links.iter().flat_map(|d| [d.clone(), d.join(&group)]) {
+            for link in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+                let is_link = link.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+                if is_link && target_of(&link).is_some_and(|t| t.parent().is_some_and(|p| same(p, &self.app))) {
+                    let _ = std::fs::remove_file(link);
+                }
+            }
+        }
+        for d in &self.links {
+            let _ = std::fs::remove_dir(d.join(&group));
+        }
+        if let Ok(run) = user.open_subkey_with_flags(&self.autostart, KEY_READ | KEY_WRITE) {
+            let start: String = run.get_value("Voice").unwrap_or_default();
+            if start.to_lowercase().contains(&format!("{}\\", self.app.display()).to_lowercase()) {
+                run.delete_value("Voice")?;
+            }
+        }
+        let place = text("InstallLocation");
+        if entry.is_ok() && (place.is_empty() || same(Path::new(&place), &self.app)) {
+            drop(entry);
+            user.delete_subkey_all(&self.entry)?;
+        }
+        Ok(())
     }
 
     fn listed(&self) -> bool {
@@ -172,6 +261,41 @@ fn apart(folder: &Path, recordings: &Path) -> bool {
     };
     let (folder, recordings) = (low(folder), low(recordings));
     !recordings.starts_with(&folder) && !folder.starts_with(&recordings)
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    let low = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    low(a) == low(b)
+}
+
+fn link_folders() -> Vec<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let at = |id| unsafe {
+        // SAFETY: the text is ours to free, and is copied before.
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    };
+    [at(&FOLDERID_Programs), at(&FOLDERID_Desktop)].into_iter().flatten().collect()
+}
+
+/// The program that a shortcut starts.
+fn target_of(link: &Path) -> Option<PathBuf> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+    let mut to = [0u16; 1024];
+    // SAFETY: plain calls on an object that lives until the end.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        l.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link), STGM_READ).ok()?;
+        l.GetPath(&mut to, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+    }
+    let end = to.iter().position(|c| *c == 0)?;
+    (end > 0).then(|| PathBuf::from(String::from_utf16_lossy(&to[..end])))
 }
 
 fn is_link(p: &Path) -> bool {
@@ -255,11 +379,11 @@ impl Pc for Installed {
     }
 
     fn take_parts_off(&self) -> Result<Outcome, String> {
-        crate::mic_setup::take_all_off(&self.app)
+        crate::mic_setup::take_all_off(&self.tool)
     }
 
     fn remove_app(&self) -> Result<(), String> {
-        let engine = self.engine().ok_or("unins000.exe is missing in the app's folder")?;
+        let Some(engine) = self.engine().filter(|_| !self.fresh) else { return self.remove_by_hand() };
         let log = std::env::temp_dir().join("AtomicVoice-uninstall.log");
         // By now the parts are off, or the user chose to leave them.
         let status = std::process::Command::new(&engine)
@@ -420,7 +544,11 @@ pub fn run(args: &[std::ffi::OsString]) -> Option<i32> {
     match args.first()?.to_str()? {
         "--uninstall" => Some(if start_copy().is_ok() { 0 } else { 1 }),
         "--uninstall-from" => {
-            let pc = Installed::at(PathBuf::from(args.get(1)?))?;
+            let mut pc = Installed::at(PathBuf::from(args.get(1)?))?;
+            if args.get(2).is_some_and(|a| a == "fresh") {
+                pc.tool = std::env::current_exe().ok()?.parent()?.to_path_buf();
+                pc.fresh = true;
+            }
             let saved = std::fs::read_to_string(pc.settings.join("data").join("app.ron")).unwrap_or_default();
             let dark = saved_dark(&saved).unwrap_or_else(windows_is_dark);
             let code = window::run(pc, dark);

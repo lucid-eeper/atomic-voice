@@ -853,7 +853,7 @@ impl Ui {
 }
 
 const CHECK_TEXT: &str = "Also delete my settings, presets and downloads";
-const LINK_TEXT: &str = "Download Atomic Voice again";
+const LINK_TEXT: &str = "voice.lucideeper.com";
 
 /// From colour `a` (0) to `b` (1).
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -869,7 +869,7 @@ fn stopped_text(t: &Trouble) -> (&'static str, String) {
     match t {
         Trouble::AppOpen => ("Atomic Voice is still open", "It does not close while it is recording. Stop the recording, then quit Atomic Voice from its icon beside the clock and try again. Nothing was removed.".into()),
         Trouble::Refused(p) => ("Nothing was removed", format!("Windows did not get a Yes, so the {} stayed on and the app is still here. Try again and choose Yes, or uninstall the app and leave {} on your PC.", p.words(), it(p))),
-        Trouble::BadSetup(p) => ("A file is missing or was changed", format!("The program that takes the {} off is not the one that came with the app, so it was not started, and nothing was removed. Download and install Atomic Voice again, then uninstall it.", p.words())),
+        Trouble::BadSetup(p) => ("A file is missing or was changed", format!("The program that takes the {} off is not the one that came with the app, so it was not started, and nothing was removed. Get the installer from our website, run it and choose Uninstall. It brings its own copy.", p.words())),
         Trouble::Stuck(p) => ("A part would not come off", format!("Windows could not take the {} off completely. The app is still here, so you can try again. If it happens again, restart the PC first.", p.words())),
         Trouble::App(_) => ("The app could not be removed", "Something may still be using its files. Restart the PC, then uninstall Atomic Voice again. Your settings and recordings are still here.".into()),
     }

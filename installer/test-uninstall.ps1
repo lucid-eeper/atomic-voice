@@ -13,10 +13,12 @@ function Check($what, $ok) { if ($ok) { "ok   $what" } else { "FAIL $what"; $scr
 $bad = 0
 try {
     # The stand-in: exit code 0, or 1 while the file "broken" is there.
-    $src = 'fn main() { use std::io::Write; let a: Vec<String> = std::env::args().skip(1).collect(); writeln!(std::fs::OpenOptions::new().create(true).append(true).open(r"LOG").unwrap(), "{}", a.join(" ")).unwrap(); std::process::exit(std::path::Path::new(r"WORK\broken").exists() as i32) }'
+    $src = 'fn main() { use std::io::Write; if std::env::current_exe().unwrap().parent().unwrap().join("mic-setup.exe").exists() { write!(std::fs::OpenOptions::new().create(true).append(true).open(r"LOG").unwrap(), "fresh: ").unwrap(); } let a: Vec<String> = std::env::args().skip(1).collect(); writeln!(std::fs::OpenOptions::new().create(true).append(true).open(r"LOG").unwrap(), "{}", a.join(" ")).unwrap(); std::process::exit(std::path::Path::new(r"WORK\broken").exists() as i32) }'
     [IO.File]::WriteAllText("$work\s.rs", $src.Replace('LOG', $log).Replace('WORK', $work))
     rustc -o "$work\AtomicVoice.exe" "$work\s.rs"
     if ($LASTEXITCODE) { throw 'rustc failed' }
+
+    Set-Content "$work\mic-setup.exe" 'x'
 
     # The real script without everything that reaches outside its folder.
     $iss = [IO.File]::ReadAllText("$here\AtomicVoice.iss") -replace "`r`n", "`n"
@@ -24,7 +26,8 @@ try {
     $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
     if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
     # "on" finds a key that every Windows has in place of the plugins' notes.
-    foreach ($v in @{ n = 'off'; k = 'SOFTWARE\No Such Key' }, @{ n = 'on'; k = 'SOFTWARE\Microsoft' }) {
+    # "answer" is a setup whose question is answered with Uninstall.
+    foreach ($v in @{ n = 'off'; k = 'SOFTWARE\No Such Key' }, @{ n = 'on'; k = 'SOFTWARE\Microsoft' }, @{ n = 'answer'; k = 'SOFTWARE\No Such Key' }) {
         $text = @"
 [Setup]
 AppId={$id
@@ -39,8 +42,11 @@ OutputBaseFilename=setup-$($v.n)
 DisableProgramGroupPage=yes
 [Files]
 Source: "$work\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "$work\mic-setup.exe"; Flags: dontcopy
 
 "@ + $code.Replace('SOFTWARE\Atomic Voice\Mic', $v.k).Replace('SOFTWARE\Atomic Voice\Headphones', $v.k)
+        $text = $text.Replace('{#MyAppVersion}', '2.0.0')
+        if ($v.n -eq 'answer') { $text = $text -replace 'case TaskDialogMsgBox\(.*\) of', 'case IDNO of' }
         [IO.File]::WriteAllText("$work\$($v.n).iss", $text)
         & $iscc /Q "$work\$($v.n).iss"
         if ($LASTEXITCODE) { throw 'ISCC failed' }
@@ -73,6 +79,18 @@ Source: "$work\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
     Install on
     Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
     Check 'silent with plugins on: asks once for both' ((Gone) -and (Started) -eq '--take-off all')
+
+    # A broken installation: the program and Inno's uninstaller are not programs any more.
+    Install off
+    foreach ($f in 'AtomicVoice.exe', 'unins000.exe') { Set-Content "$app\$f" 'broken' }
+    foreach ($how in @('off', "/VERYSILENT /SUPPRESSMSGBOXES /OPENUNINSTALLER /DIR=`"$app`""), @('answer', '/SUPPRESSMSGBOXES')) {
+        if (Test-Path $log) { Remove-Item $log }
+        Start-Process "$work\setup-$($how[0]).exe" $how[1] -Wait
+        Check "broken, $($how[0]): the setup opens its own copy and installs nothing" ((Started) -eq "fresh: --uninstall-from $app fresh" -and (Get-Content "$app\AtomicVoice.exe") -eq 'broken')
+    }
+    # An update or repair over it, silently, as the app and winget do.
+    Install off
+    Check 'silent over a broken one: repaired, no question' ((Get-Item "$app\AtomicVoice.exe").Length -gt 1000 -and (Get-Item "$app\unins000.exe").Length -gt 1000 -and (Started) -eq '')
 
     Install on
     $env:AV_STAND_IN = $app; $env:AV_ENTRY = $entry

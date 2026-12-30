@@ -83,6 +83,79 @@ Filename: "{app}\AtomicVoice.exe"; Parameters: "--remove-nv-profile"; Flags: run
 const
   Entry = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
 
+function Installed(const Name: String): String;
+var
+  Key: String;
+begin
+  Key := Entry;
+  StringChangeEx(Key, '{{', '{', True);
+  if not RegQueryStringValue(HKCU, Key, Name, Result) then
+    Result := '';
+end;
+
+function HasParam(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then
+      Result := True;
+end;
+
+{ The uninstaller window, from the copies inside this setup: nothing from the installed folder is
+  started, so it works when files there are missing or were changed. }
+procedure OpenUninstaller(const Dir: String);
+var
+  Code: Integer;
+begin
+  ExtractTemporaryFile('mic-setup.exe');
+  ExtractTemporaryFile('AtomicVoice.exe');
+  Exec(ExpandConstant('{tmp}\AtomicVoice.exe'), '--uninstall-from "' + RemoveBackslash(Dir) + '" fresh', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
+end;
+
+{ Started by hand while Atomic Voice is installed: repair, update or uninstall? The app's updater,
+  winget and the web installer start this silently and never see the question.
+  The web installer opens the uninstaller with /OPENUNINSTALLER /DIR="folder". }
+function InitializeSetup(): Boolean;
+var
+  Dir, Version, What: String;
+  Old, New: Int64;
+  Labels: TArrayOfString;
+begin
+  Result := True;
+  Dir := Installed('InstallLocation');
+  if HasParam('/OPENUNINSTALLER') then begin
+    Dir := ExpandConstant('{param:DIR|' + Dir + '}');
+    if Dir <> '' then
+      OpenUninstaller(Dir);
+    Result := False;
+    Exit;
+  end;
+  if WizardSilent or (Dir = '') then
+    Exit;
+  { The registry can be behind, so the program itself comes first. }
+  if not GetVersionNumbersString(AddBackslash(Dir) + 'AtomicVoice.exe', Version) then
+    Version := Installed('DisplayVersion');
+  What := 'Repair' + #13#10 + 'Puts all files of the app back.';
+  if StrToVersion(Version, Old) and StrToVersion('{#MyAppVersion}', New) then begin
+    if ComparePackedVersion(New, Old) > 0 then
+      What := 'Update to v{#MyAppVersion}' + #13#10 + 'Also puts all files of the app back.'
+    else if ComparePackedVersion(New, Old) < 0 then
+      What := 'Go back to v{#MyAppVersion}' + #13#10 + 'Your version is newer than this installer.';
+  end;
+  SetArrayLength(Labels, 2);
+  Labels[0] := What;
+  Labels[1] := 'Uninstall' + #13#10 + 'Also works when files are missing or were changed.';
+  case TaskDialogMsgBox('Atomic Voice is installed', 'Your settings, presets, downloads and recordings stay, unless you choose otherwise while uninstalling.', mbInformation, MB_YESNOCANCEL, Labels, 0) of
+    IDNO: begin
+      OpenUninstaller(Dir);
+      Result := False;
+    end;
+    IDCANCEL: Result := False;
+  end;
+end;
+
 { Installed apps and the Start menu open the app's own uninstaller window (src/uninstall). It runs
   the uninstaller made here without a window. QuietUninstallString stays as it is, for winget. }
 procedure CurStepChanged(Step: TSetupStep);
@@ -106,17 +179,6 @@ begin
     not (Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) and (Code = 0));
 end;
 
-{ The window has taken the parts off already, or was told to leave them. }
-function LeaveParts(): Boolean;
-var
-  I: Integer;
-begin
-  Result := False;
-  for I := 1 to ParamCount do
-    if CompareText(ParamStr(I), '/LEAVEPARTS') = 0 then
-      Result := True;
-end;
-
 function PartsAreOn(): Boolean;
 begin
   Result := RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Mic') or RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Headphones');
@@ -129,7 +191,8 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;
 begin
-  if (Step = usUninstall) and PartsAreOn() and not LeaveParts() then begin
+  { /LEAVEPARTS: the window has taken them off already, or was told to leave them. }
+  if (Step = usUninstall) and PartsAreOn() and not HasParam('/LEAVEPARTS') then begin
     Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off all', '', SW_HIDE, ewWaitUntilTerminated, Code);
     if PartsAreOn() then
       SuppressibleMsgBox('A part of Atomic Voice is still on your mic or headphones. Your mic sounds plain, and headphones keep the effects as you last set them.' + #13#10#13#10 +

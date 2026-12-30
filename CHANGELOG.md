@@ -16,6 +16,7 @@
 - CABLE / NO CABLE, a switch in the bottom bar and in Settings > Audio: it shows how your voice gets to your apps, through a virtual cable or on your mic itself, and changes between them with one click. After a change it names the microphone to choose in Discord, OBS and games. While the sound changes over the switch waits, so extra clicks can't get in the way.
 - The mic plugin and the headphone effects are new and do not work with every device. If one doesn't work with yours, everything is put back. Setting up, moving, repairing or removing one needs a Windows permission, and all sound on the PC stops for a few seconds. Uninstalling Atomic Voice also takes both off, with one Windows permission for the two.
 - Uninstalling now has a window of its own, in the look of the app. It lists what goes, says before Windows asks for permission and why, and can also delete your settings, presets and downloads if you tick that. Your settings then go to the Recycle Bin. Recordings are never deleted.
+- Run the installer again while Atomic Voice is installed, and it asks: repair, or uninstall. Both also work when files of the app are missing or were changed.
 - When Windows asks for permission for the mic plugin or the headphone effects, it now names Atomic Voice.
 - HEADPHONES: if the headphones you picked are not connected, the page says so.
 - The bottom bar stays still: STOP AUDIO, the line beside it and the CABLE / NO CABLE boxes keep their places whatever the line says.
