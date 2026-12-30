@@ -743,6 +743,37 @@ fn no_text_touches_a_line_in_the_smallest_window() {
 }
 
 /// The list of noise removers: a click on a row picks it, a click on a heading ranks the rows.
+/// The list, the sliders and the notes are all in view at the usual window size, and in the
+/// smallest one the list has its own column in.
+#[test]
+fn the_noise_page_needs_no_scrolling_at_the_usual_size() {
+    use crate::denoisers::RankBy;
+    let mut r = Rig::new(ChainView::Voice);
+    r.app.setup_step = None;
+    r.app.rv.demo = Some(real::Demo::new());
+    r.app.s.nv_profile_consent = Some(false);
+    let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+    r.app.select_box(id);
+    let fit = |r: &Rig, k: &str| r.ctx.data(|d| d.get_temp::<(Rect, Rect)>(egui::Id::unique(k))).unwrap();
+    for (no_nvidia, w, h) in [(false, 1440.0, 900.0), (true, 1440.0, 900.0), (false, 1240.0, 800.0)] {
+        r.size = egui::vec2(w, h);
+        r.app.ch.no_nvidia = no_nvidia;
+        for mode in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+            for by in [RankBy::Voice, RankBy::Delay, RankBy::Load] {
+                r.app.s.ns_mode = mode as u32;
+                r.app.ch.rank_by = by;
+                for _ in 0..4 {
+                    r.step(egui::Modifiers::NONE, vec![]);
+                }
+                let ((list, list_used), (rack, rack_used)) = (fit(&r, "list_fit"), fit(&r, "rack_fit"));
+                assert!(list_used.height() <= list.height() + 0.5, "{mode:?}: list {list_used:?} in {list:?}");
+                assert!(rack_used.height() <= rack.height() + 0.5, "{mode:?}: settings {rack_used:?} in {rack:?}");
+                assert!(list.right() < rack.left() && list.y_range() == rack.y_range() && list.width() == rack.width());
+            }
+        }
+    }
+}
+
 #[test]
 fn the_list_of_noise_removers_picks_and_ranks() {
     use crate::denoisers::RankBy;

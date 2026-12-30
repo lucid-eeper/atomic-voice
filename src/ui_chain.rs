@@ -59,6 +59,8 @@ pub(super) struct ChainUi {
     pub side: bool,
     /// What the list of noise removers is ranked by.
     pub rank_by: crate::denoisers::RankBy,
+    /// The list of noise removers stands in a column of its own, beside the settings.
+    pub list_apart: bool,
     /// For pictures of a PC without NVIDIA's library.
     #[cfg(test)]
     pub no_nvidia: bool,
@@ -90,6 +92,7 @@ impl Default for ChainUi {
             tidy_folded: false,
             side: false,
             rank_by: crate::denoisers::RankBy::Voice,
+            list_apart: false,
             #[cfg(test)]
             no_nvidia: false,
         }

@@ -407,7 +407,8 @@ fn shots() {
                 s.steps(20);
                 s.shot(&format!("{th}-{vn}-no-nvidia"), None, 1);
                 s.r.app.ch.no_nvidia = false;
-                for (tag, w, h) in [("medium", 1100.0, 700.0), ("small", 880.0, 540.0)] {
+                // `edge` is about the narrowest with the list in a column of its own.
+                for (tag, w, h) in [("edge", 1240.0, 800.0), ("medium", 1100.0, 700.0), ("small", 880.0, 540.0)] {
                     s.r.size = egui::vec2(w, h);
                     s.r.settle();
                     s.shot(&format!("{th}-{vn}-{tag}"), None, 1);
