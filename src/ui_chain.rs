@@ -948,6 +948,10 @@ impl VoiceApp {
             self.open_voice_check();
             done = true;
         }
+        if menu_row(ui, pal, "AUTO EQ", "Read a few lines and get the EQ that suits your voice and mic", false) {
+            self.open_auto_eq();
+            done = true;
+        }
         menu_rule(ui, pal);
         let gap = |ui: &mut egui::Ui| ui.add_space(6.0);
         let row = |ui: &mut egui::Ui| {

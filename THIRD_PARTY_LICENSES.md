@@ -11,6 +11,11 @@ Atomic Voice incorporates and links against the following open-source libraries 
   - License: `MIT OR Apache-2.0`
   - Source: <https://github.com/Rikorose/DeepFilterNet>. A trimmed copy with faster GRU layers is in `vendor/deep_filter`.
 
+- **VCTK Corpus 0.92** (AUTO EQ: `assets/autoeq/voices.f32` holds only averages measured in these recordings, not the recordings)
+  - Copyright (c) Junichi Yamagishi, Christophe Veaux, Kirsten MacDonald, University of Edinburgh, The Centre for Speech Technology Research (CSTR)
+  - License: `CC BY 4.0` — <https://creativecommons.org/licenses/by/4.0/>
+  - Source: <https://doi.org/10.7488/ds/2645>
+
 - **nnnoiseless** (Rust port of RNNoise)
   - Copyright (c) Joe Neeman (Rust port) / Jean-Marc Valin & Xiph.Org Foundation (RNNoise)
   - License: `BSD-3-Clause` / `MIT OR Apache-2.0`

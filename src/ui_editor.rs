@@ -18,7 +18,7 @@ const COMP_UNDER_PEAK: f32 = 4.0;
 const STEP_ROWS: i64 = 4;
 const STEP_X: f32 = 3.0;
 
-fn freq_x(hz: f32, w: f32) -> f32 {
+pub(super) fn freq_x(hz: f32, w: f32) -> f32 {
     (hz / 20.0).ln() / 1000f32.ln() * w
 }
 
@@ -36,7 +36,7 @@ fn hz_text(hz: f32) -> String {
     }
 }
 
-fn pct(v: f32) -> String {
+pub(super) fn pct(v: f32) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
@@ -58,7 +58,7 @@ fn ms(v: f32) -> String {
 }
 
 /// Fills between a line and `base`.
-fn area(p: &egui::Painter, pts: &[Pos2], base: f32, col: Color32) {
+pub(super) fn area(p: &egui::Painter, pts: &[Pos2], base: f32, col: Color32) {
     let mut m = egui::Mesh::default();
     for (i, q) in pts.iter().enumerate() {
         m.colored_vertex(*q, col);
@@ -72,7 +72,7 @@ fn area(p: &egui::Painter, pts: &[Pos2], base: f32, col: Color32) {
     p.add(m);
 }
 
-fn line(p: &egui::Painter, pts: Vec<Pos2>, w: f32, col: Color32) {
+pub(super) fn line(p: &egui::Painter, pts: Vec<Pos2>, w: f32, col: Color32) {
     if pts.len() > 1 {
         p.add(egui::Shape::line(pts, Stroke::new(w, col)));
     }
@@ -1118,6 +1118,12 @@ impl VoiceApp {
         let side = self.ch.side;
         let mut rk = Rack { two: !side, half: None };
         ui.spacing_mut().item_spacing.y = 10.0;
+
+        let r = rk.full(ui, 36.0);
+        if btn(ui, pal, "eq_auto", r, Some(Ic::Mic), "AUTO EQ", 13.0, Look::Main, true).on_hover_text("Read a few lines out loud, and get the EQ that suits your voice and mic").clicked() {
+            self.open_auto_eq();
+            return;
+        }
 
         let r = rk.full(ui, 28.0);
         let p = ui.painter().clone();

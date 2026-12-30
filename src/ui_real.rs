@@ -511,6 +511,23 @@ impl Demo {
         (voice, room)
     }
 
+    /// Quiet for `quiet` seconds, then `secs` of made-up speech with an s now and then.
+    #[cfg(test)]
+    pub fn reading(quiet: f32, secs: f32) -> Vec<f32> {
+        let mut d = Demo::new();
+        let n = (quiet * 48_000.0) as usize;
+        let mut last = 0.0;
+        (0..n + (secs * 48_000.0) as usize)
+            .map(|i| {
+                let (v, r) = d.speak();
+                let white = d.random() - 0.5;
+                let s = (white - last) * 0.05;
+                last = white;
+                r * 0.02 + if i < n { 0.0 } else if i % 57_600 < 7_200 { s } else { v }
+            })
+            .collect()
+    }
+
     /// Generates `dt` seconds of signal into `stats`, through the chain as it is set up now.
     pub fn tick(&mut self, dt: f32, params: &Params) {
         use crate::engine::*;

@@ -327,6 +327,37 @@ fn shots() {
                 }
             }
         }
+        if wants("autoeq") {
+            // `AV_WAV=<speech at 48 kHz>` instead of the made-up voice.
+            let mut x = Vec::new();
+            match std::env::var_os("AV_WAV") {
+                Some(f) => crate::record::read_blocks(f.as_ref(), &mut |b| { x.extend_from_slice(b); Ok(()) }).unwrap(),
+                None => x = real::Demo::reading(3.0, 34.0),
+            }
+            let f = std::env::temp_dir().join(format!("av_autoeq_shot_{}.wav", std::process::id()));
+            tools::save_wav(&f, &x).unwrap();
+            for (tag, size) in [("", egui::vec2(1440.0, 900.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                s.r.app.selected_node_id = s.r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-autoeq-button"), None, 1);
+                s.r.app.open_auto_eq();
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-autoeq-intro"), None, 1);
+                for (secs, name) in [(2, "quiet"), (7, "line-1"), (16, "later")] {
+                    let _mic = s.r.app.pretend_reading(&x[..secs * 48_000]);
+                    s.steps(40);
+                    s.shot(&format!("{th}{tag}-autoeq-{name}"), None, 1);
+                }
+                s.r.app.auto_eq_from(f.clone());
+                super::pages_tests::auto_eq_until(&mut s.r, "result");
+                s.shot(&format!("{th}{tag}-autoeq-result"), None, 1);
+                let at = s.rect("tool", "ae_use").center();
+                s.r.click(at);
+                s.shot(&format!("{th}{tag}-autoeq-used"), None, 1);
+            }
+            std::fs::remove_file(&f).unwrap();
+        }
         if wants("moves") {
             let size = egui::vec2(1440.0, 900.0);
             let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
