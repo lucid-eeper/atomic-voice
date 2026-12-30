@@ -16,7 +16,7 @@
   <main class="card">
     <div class="tag"><a class="link" href="/">ATOMIC VOICE</a> // PRIVACY POLICY</div>
     <h1>PRIVACY POLICY</h1>
-    <p>Last updated: 26 December 2026</p>
+    <p>Last updated: 31 December 2026</p>
     <p>
       Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC.
       There is no account and no sign-in, and the app collects no analytics.
@@ -29,8 +29,10 @@
       <li><strong>Audio:</strong> microphone capture, noise suppression, EQ, dynamics, monitoring and recording all run on your PC. Atomic Voice never uploads your audio.</li>
       <li><strong>Speech recognition:</strong> the script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.</li>
       <li><strong>Voice check:</strong> while you read the test lines, your voice is kept in memory only. When it is done, two short sound files (before and after) are saved in your Windows temporary folder so you can listen to them. They are deleted when you close the voice check, use its settings or quit the app; after a crash, the next start deletes them. What stays is the preset with your settings, not your voice.</li>
+      <li><strong>Auto EQ:</strong> The same as the voice check: your reading is kept in memory, and up to three short sound files are saved in your Windows temp folder so you can compare before and after. They are deleted when you close it, use the EQ or quit the app. What stays is the EQ, not your voice.</li>
       <li><strong>Script check:</strong> a take you recorded is compared with your script by an offline speech model on your PC. The list of findings is kept in memory only, and the take itself is not changed. Nothing is uploaded.</li>
       <li><strong>Clean up in EDIT:</strong> long pauses, breaths and mouth clicks are found and changed on your PC. Your original file is not changed.</li>
+      <li><strong>Headphone corrections:</strong> The list of headphone models comes with the app. Searching it and picking your model happens on your PC, and nothing is looked up online.</li>
       <li><strong>Talking while muted:</strong> while your mic is muted, the app only checks whether someone is speaking, so it can warn you. Nothing is recorded, kept or sent.</li>
       <li><strong>Presets for apps (only if you set one):</strong> once a second, the app checks which program is in front. It reads only that program's file name, not its window title or what is in it, and does not keep, log or send it. The apps you choose are saved in your settings.</li>
       <li><strong>Your files:</strong> scripts, books, PDFs, OCR results, recordings, edit sessions, settings and presets stay on your PC.</li>
@@ -43,9 +45,11 @@
     <h2>CHANGES THE APP CAN MAKE TO YOUR PC</h2>
     <p>Besides its own files, Atomic Voice only changes these, and only in the cases listed:</p>
     <ul class="features-list">
-      <li><strong>NVIDIA driver setting (only if you allow it):</strong> the first time you use an RTX noise mode, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Prefer maximum performance" for <code>AtomicVoice.exe</code>, to stop RTX dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and removed when you turn it off or uninstall, or at the next start after you switch to a non-RTX mode.</li>
+      <li><strong>NVIDIA driver setting (only if you allow it):</strong> the first time you use an NVIDIA noise remover, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Power management mode: Prefer maximum performance" for <code>AtomicVoice.exe</code>, to stop dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and it is removed when you turn it off or uninstall, or at the next start after you switch to another noise remover.</li>
       <li><strong>FlexASIO settings:</strong> if you use the FlexASIO driver and change its settings in Atomic Voice, the app writes <code>%USERPROFILE%\FlexASIO.toml</code>. A file it did not write is first kept once as <code>FlexASIO.toml.bak</code>.</li>
       <li><strong>Start with Windows:</strong> when this is on (Settings → General), the app adds a value named <code>Voice</code> under <code>HKEY_CURRENT_USER\…\CurrentVersion\Run</code>. Turning it off, or uninstalling, removes it.</li>
+      <li><strong>Microphone plugin (only if you set it up):</strong> to use your mic without a virtual cable, the app can add an audio effect to the one microphone you pick. After Windows asks for administrator permission, it copies its plugin to a folder named <code>Atomic Voice Mic</code> in Program Files, registers it with Windows, and adds it to that microphone's effects. If the microphone also offers its raw sound, that is switched off, so that apps get your finished voice. What was there before is written down first and put back when you remove the plugin in the app or uninstall. The plugin hands your voice to Atomic Voice and back in this PC's memory. It records nothing, keeps nothing and sends nothing.</li>
+      <li><strong>Headphone effects (only if you turn them on):</strong> the HEADPHONES page can add an audio effect to the one playback device you pick. After Windows asks for administrator permission, the app copies its plugin to a folder named <code>Atomic Voice Headphones</code> in Program Files, registers it with Windows, and adds it to that device's list of effects. What was in the list before is written down first and put back when you turn the effects off in the app or uninstall. Your settings for it are kept under <code>HKEY_LOCAL_MACHINE\SOFTWARE\Atomic Voice\Headphone Sound</code>, where the plugin reads them. The plugin changes the sound as it plays. It records nothing, keeps nothing and sends nothing.</li>
     </ul>
   </section>
 

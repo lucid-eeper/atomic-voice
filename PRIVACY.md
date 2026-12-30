@@ -1,6 +1,6 @@
 # Privacy Policy — Atomic Voice
 
-_Last updated: 26 December 2026_
+_Last updated: 31 December 2026_
 
 Atomic Voice is a free, open-source Windows app. It processes your microphone on your own PC. There is no account and no sign-in, and the app collects no analytics.
 
@@ -25,6 +25,7 @@ Besides its own files, Atomic Voice only changes these, and only in the cases li
 - **FlexASIO settings:** if you use the FlexASIO driver and change its settings in Atomic Voice, the app writes `%USERPROFILE%\FlexASIO.toml` (the file FlexASIO reads). A file it did not write is first kept once as `FlexASIO.toml.bak`.
 - **Start with Windows:** when this is on (Settings → General), the app adds a value named `Voice` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Turning it off, or uninstalling, removes it.
 
+- **Microphone plugin (only if you set it up):** to use your mic without a virtual cable, the app can add an audio effect to the one microphone you pick. After Windows asks for administrator permission, it copies its plugin to a folder named `Atomic Voice Mic` in Program Files, registers it with Windows, and adds it to that microphone's effects. If the microphone also offers its raw sound, that is switched off, so that apps get your finished voice. What was there before is written down first and put back when you remove the plugin in the app or uninstall. The plugin hands your voice to Atomic Voice and back in this PC's memory. It records nothing, keeps nothing and sends nothing.
 - **Headphone effects (only if you turn them on):** the HEADPHONES page can add an audio effect to the one playback device you pick. After Windows asks for administrator permission, the app copies its plugin to a folder named `Atomic Voice Headphones` in Program Files, registers it with Windows, and adds it to that device's list of effects. What was in the list before is written down first and put back when you turn the effects off in the app or uninstall. Your settings for it are kept under `HKEY_LOCAL_MACHINE\SOFTWARE\Atomic Voice\Headphone Sound`, where the plugin reads them. The plugin changes the sound as it plays. It records nothing, keeps nothing and sends nothing.
 
 ## Troubleshooting log (stays on your PC)

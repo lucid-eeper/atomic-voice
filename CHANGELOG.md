@@ -1,6 +1,6 @@
 # Atomic Voice — Changelog
 
-## Next version (draft) — Headphone Sound & Your Mic Without a Cable
+## v0.4.0 — Headphone Sound & Your Mic Without a Cable
 - New HEADPHONES page: change how everything your PC plays sounds on your headphones, such as games, music, films and calls. It has an equaliser with five bands you drag in a picture, extra bass, and levelling that lifts quiet sounds and holds loud ones back. The effects stay on while Atomic Voice is closed. HEAR WITHOUT EFFECTS plays the plain sound, to compare.
 - HEADPHONES: 3D SOUND, new. Games and films in 5.1 or 7.1 sound as if they are around you, also from behind. It is off until you turn it on, and there are footsteps that walk around you to try it out.
 - 3D SOUND finds its own way to your headphones. Where the driver has effects of its own, as with many headphone jacks, it plays right on the device with almost no delay, once the effects are on. In Windows, set Spatial sound (Dolby Atmos, DTS, Windows Sonic) to Off for those headphones, switch 3D on before you start the game, and record the game with Application Audio Capture in OBS while 3D is on. On other headphones it works through VB-CABLE: let the game play on CABLE Input, and Atomic Voice plays it on your headphones. That adds about 75 ms, which is fine for films, but you may notice it in fast games.
