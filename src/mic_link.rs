@@ -122,9 +122,13 @@ pub(crate) fn plugin_mic(_last: Option<String>) -> Option<String> {
     None
 }
 
-/// Muting while the audio is off: the plugin keeps the mic closed or plain on its own.
+/// Without a running engine that uses it, the plugin keeps the mic closed or plain on its own.
 #[cfg(windows)]
 pub(crate) fn mute_while_off(muted: bool) {
+    // Tests run on PCs with a real plugin on a real mic.
+    if cfg!(test) {
+        return;
+    }
     if let Ok(m) = atomic_voice_apo::shared::Shared::open() {
         AppEnd::default().leave(m.block(), muted);
     }

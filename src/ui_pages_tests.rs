@@ -498,6 +498,71 @@ fn the_way_stays_as_it_is_while_a_take_is_waiting() {
     assert!(!r.app.cable_free());
 }
 
+/// What the window does before each frame, also while it is hidden.
+fn tick(r: &mut Rig) {
+    let ctx = r.ctx.clone();
+    r.app.background_tick(&ctx, &mut r.frame);
+    r.rest();
+}
+
+/// A start that waits for its devices, and what ends it.
+fn begin_slow_start(r: &mut Rig) -> impl FnOnce() {
+    let (stats, info, rec, stop) = crate::engine::pretend::start(r.app.params.clone());
+    let (tx, rx) = bounded(1);
+    (r.app.state, r.app.last_start) = (EngineState::Starting { rx, stop, devices: r.app.device_choice() }, std::time::Instant::now());
+    move || tx.send(Ok((stats, info, rec))).unwrap()
+}
+
+#[test]
+fn the_switch_waits_until_the_sound_is_back() {
+    crate::hands::keep_off();
+    let mut r = both_ways(AppPage::Chain);
+    let done = begin_slow_start(&mut r);
+    let at = segment(&r, "way", 1);
+    for _ in 0..5 {
+        r.click(at);
+    }
+    assert!(!r.app.cable_free() && r.app.menu.is_none() && matches!(r.app.state, EngineState::Starting { .. }), "clicks during a start do nothing");
+    done();
+    tick(&mut r);
+    assert!(matches!(r.app.state, EngineState::Running { .. }) && !r.app.changing_over());
+    r.click(at);
+    assert!(r.app.cable_free());
+    // A driver that never answers must not hold the switch for ever.
+    let _done = begin_slow_start(&mut r);
+    r.app.last_start = std::time::Instant::now() - Duration::from_secs(11);
+    assert!(!r.app.changing_over());
+}
+
+#[test]
+fn a_device_chosen_during_a_start_is_used_after_it() {
+    crate::hands::keep_off();
+    let mut r = both_ways(AppPage::Chain);
+    let done = begin_slow_start(&mut r);
+    // The lists and the keyboard can still choose.
+    r.app.s.mic_plugin = true;
+    done();
+    tick(&mut r);
+    let EngineState::Running { devices, .. } = &r.app.state else { panic!("not running") };
+    assert!(*devices == r.app.device_choice() && devices.2.is_empty(), "the sound goes the way the switch shows");
+}
+
+#[test]
+fn the_mic_itself_opens_again_after_going_back_to_the_cable() {
+    crate::hands::keep_off();
+    let mut r = both_ways(AppPage::Chain);
+    let old = std::time::Instant::now() - Duration::from_secs(2);
+    (r.app.s.mic_plugin, r.app.s.muted, r.app.last_start) = (true, true, old);
+    tick(&mut r);
+    assert_eq!(r.app.mute_told, Some(true));
+    r.app.s.mic_plugin = false;
+    tick(&mut r);
+    assert_eq!(r.app.mute_told, None, "a muted mic is not opened by the switch");
+    r.app.s.muted = false;
+    tick(&mut r);
+    assert_eq!(r.app.mute_told, Some(false), "and not kept closed after the mute");
+}
+
 #[test]
 fn the_bottom_bar_keeps_its_parts_apart_with_the_switch() {
     for w in [880.0, 899.0, 960.0, 1080.0, 1180.0, 1280.0, 1440.0, 2560.0] {
