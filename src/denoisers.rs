@@ -31,8 +31,8 @@ pub const DENOISERS: [Denoiser; 6] = [
     Denoiser { mode: NsMode::Light, voice: Some(1.88), load: Some(0.01), nvidia: false, about: "Runs on your processor and uses very little of it. Good for steady hiss." },
     Denoiser { mode: NsMode::Fast, voice: Some(2.67), load: Some(0.26), nvidia: false, about: "Runs on your processor. Strong, with a short delay." },
     Denoiser { mode: NsMode::Best, voice: Some(2.58), load: Some(0.11), nvidia: false, about: "Runs on your processor. Better than Low Latency when someone else is talking, with a longer delay." },
-    Denoiser { mode: NsMode::NvidiaRtx, voice: None, load: Some(0.04), nvidia: true, about: "Runs on your NVIDIA RTX graphics card." },
-    Denoiser { mode: NsMode::NvidiaRtxDereverb, voice: None, load: Some(0.03), nvidia: true, about: "Runs on your NVIDIA RTX graphics card. Also takes out room echo." },
+    Denoiser { mode: NsMode::NvidiaRtx, voice: Some(2.27), load: Some(0.04), nvidia: true, about: "Runs on your NVIDIA RTX graphics card." },
+    Denoiser { mode: NsMode::NvidiaRtxDereverb, voice: Some(2.32), load: Some(0.03), nvidia: true, about: "Runs on your NVIDIA RTX graphics card. Also takes out room echo." },
     Denoiser { mode: NsMode::NvidiaDereverb, voice: None, load: Some(0.03), nvidia: true, about: "Runs on your NVIDIA RTX graphics card. Takes out room echo only, not noise." },
 ];
 
