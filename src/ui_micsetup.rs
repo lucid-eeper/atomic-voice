@@ -48,7 +48,109 @@ fn ending(job: &Job, end: &Outcome) -> (&'static str, String) {
     }
 }
 
+/// The two ways to the other apps, on the switch.
+const WAYS: [(bool, &str); 2] = [(false, "Cable"), (true, "No cable")];
+const WAY_H: f32 = 36.0;
+
+/// How wide the switch is.
+pub(super) fn way_w(ui: &egui::Ui) -> f32 {
+    WAYS.iter().map(|(_, l)| (measure_mono_text_w(ui, l, 12.5) + 18.0).round() - 2.0).sum::<f32>() + 2.0
+}
+
 impl VoiceApp {
+    /// This PC has, or can have, both ways: through a virtual cable and through the mic itself.
+    pub(super) fn way_there(&self) -> bool {
+        self.plugin_mic.is_some() || self.mic_setup_there && !mic_setup::real_mics(&self.inputs).is_empty()
+    }
+
+    /// The mic to pick in the other apps, as Windows names it. `None` without a known cable.
+    pub(super) fn mic_for_apps(&self) -> Option<String> {
+        if self.cable_free() {
+            return self.plugin_mic.clone();
+        }
+        let sent = self.s.output_device.to_lowercase();
+        let out = self.inputs.iter().find(|i| i.to_lowercase().contains(devices::CABLE_OUT_HINT));
+        sent.contains(devices::CABLE_IN_HINT).then(|| out.map_or("CABLE Output (VB-Audio Virtual Cable)".into(), Clone::clone))
+    }
+
+    /// CABLE or NO CABLE, with the one in use lit. A click changes over and says which mic the
+    /// other apps need now.
+    pub(super) fn way_switch_ui(&mut self, ui: &mut egui::Ui, pal: Palette, at: Pos2) {
+        // Changing over restarts the audio, which would end a take.
+        let free = self.rec_now().is_none() && !self.tk.want;
+        let (pick, r) = segments(ui, pal, "way", at, way_w(ui) + 1.0, WAY_H, self.cable_free(), &WAYS, free);
+        let tip = match (free, self.mic_for_apps()) {
+            (false, _) => "Stop recording first to change this.".to_string(),
+            (_, Some(mic)) => format!("How your voice gets to your apps. Now they need this mic:\n{mic}"),
+            _ => "How your voice gets to your apps: through a virtual cable, or on your mic itself.".into(),
+        };
+        let _ = ui.interact(r, ui.scope_id().with("way_tip"), egui::Sense::hover()).on_hover_text(tip);
+        if let Some(no_cable) = pick {
+            self.change_way(no_cable, r);
+        }
+    }
+
+    pub(super) fn change_way(&mut self, no_cable: bool, anchor: Rect) {
+        self.menu = None;
+        match (no_cable, self.plugin_mic.clone()) {
+            (true, Some(mic)) => {
+                self.s.mic_plugin = true;
+                self.s.input_device = mic;
+            }
+            (true, None) => {
+                // It has to be set up first, and that asks before it does anything.
+                self.mic_setup = Some(MicSetup::Ask(self.mic_setup_job()));
+                return;
+            }
+            (false, _) => {
+                if self.s.output_device.is_empty() {
+                    self.s.output_device = devices::guess(&self.outputs, devices::CABLE_IN_HINT).unwrap_or_default();
+                }
+                if self.s.output_device.is_empty() {
+                    // The guide says where to get a cable.
+                    self.setup_step = Some(2);
+                    return;
+                }
+                self.s.mic_plugin = false;
+            }
+        }
+        self.open_menu(Menu::Way, anchor);
+    }
+
+    /// What to do in the other apps after changing over. True closes it.
+    pub(super) fn way_card_ui(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
+        let mut done = false;
+        egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let free = self.cable_free();
+            para(ui, if free { "Now without a cable" } else { "Now through the cable" }, 14.0, pal.ink);
+            para(ui, "In Discord, OBS and games, choose this microphone:", 13.0, pal.dim());
+            let mic = self.mic_for_apps().unwrap_or_else(|| format!("The recording side of {}", self.s.output_device));
+            para(ui, &mic, 13.0, pal.accent);
+            let on = matches!(self.state, EngineState::Running { .. } | EngineState::Starting { .. }) || self.rv.demo.is_some();
+            let note = match (on, free) {
+                (true, true) => "",
+                (true, false) => "An app that stays on your real mic hears it without effects.",
+                (false, true) => "Audio is off, so they hear your plain mic until you go live.",
+                (false, false) => "Audio is off, so they hear silence until you go live.",
+            };
+            if !note.is_empty() {
+                para(ui, note, 13.0, pal.dim());
+            }
+            if free && self.mic_setup_broken.load(Ordering::Relaxed) {
+                para(ui, "The plugin on your mic needs a repair, for example because the app is newer.", 13.0, pal.amber);
+                if ink_button_w(ui, pal, "REPAIR", false, self.rec_now().is_none(), 0.0, 32.0) {
+                    self.mic_setup = self.plugin_mic.clone().map(|mic| MicSetup::Ask(Job::Repair { mic }));
+                    done = true;
+                }
+            }
+            if ink_button_w(ui, pal, "OK", true, true, 80.0, 32.0) {
+                done = true;
+            }
+        });
+        done
+    }
+
     /// The rows about the plugin in the list of what the apps hear.
     pub(super) fn mic_setup_rows(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
         // It restarts Windows' sound, so never offer it during a recording.
