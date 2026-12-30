@@ -46,14 +46,16 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 Type: files; Name: "{app}\voice.exe"
+; Inside mic-setup.exe since v0.4.0.
+Type: files; Name: "{app}\atomic_voice_apo.dll"
 
 [Files]
 Source: "..\target\release\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; AI Voice (ai_voice, voices) is not in public builds. An existing ai_voice or voices folder
 ; from an older version is left alone: no [InstallDelete] entry touches it.
-; Cable-free mode: the plugin for a mic, and the program that puts it on or takes it off when asked.
-Source: "..\apo\target\release\atomic_voice_apo.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\apo\target\release\mic-setup.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Cable-free mode and headphone effects: the program that puts the plugin on or takes it off when
+; asked. The plugin is inside it. Build with build-plugin.ps1: the app starts only this very file.
+Source: "..\mic-setup\target\release\mic-setup.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -79,17 +81,18 @@ Filename: "{app}\AtomicVoice.exe"; Parameters: "--remove-nv-profile"; Flags: run
 
 [Code]
 { The mic plugin lies outside this folder, so taking it off needs one Windows prompt.
+  The app does it: it never starts a changed mic-setup.exe as administrator.
   Without it the mic keeps working as a plain mic, so a "No" does not stop the uninstall. }
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;
 begin
   if (Step = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Mic') then
-    if not ShellExec('runas', ExpandConstant('{app}\mic-setup.exe'), 'remove', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    if not Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off mic', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       SuppressibleMsgBox('The Atomic Voice plugin is still on your microphone. It does no harm: apps hear your plain mic.' + #13#10#13#10 +
         'To take it off, install Atomic Voice again and choose "Remove the plugin" where you pick what your apps hear.', mbInformation, MB_OK, IDOK);
   if (Step = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Headphones') then
-    if not ShellExec('runas', ExpandConstant('{app}\mic-setup.exe'), 'headphones remove', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    if not Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off headphones', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       SuppressibleMsgBox('The Atomic Voice headphone effects are still on your headphones, with your last settings.' + #13#10#13#10 +
         'To take them off, install Atomic Voice again and choose "Remove the effects" on the Headphones page.', mbInformation, MB_OK, IDOK);
 end;

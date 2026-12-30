@@ -1,5 +1,6 @@
 #!/bin/sh
 # Tests install and remove of mic-setup on made-up microphones in a throw-away Wine registry.
+# Needs mic-setup built with the feature `trial` and AV_PLUGIN, and the DLL beside it.
 # Usage: tests/setup.sh <release folder, with examples/deny.exe> <wine command...>
 set -u
 D=$1; shift

@@ -6,7 +6,7 @@
 param([switch]$Release)
 
 Set-Location -LiteralPath $PSScriptRoot
-$steps = @(@{ Name = 'cargo test'; Args = @('test') }, @{ Name = 'cargo test (mic plugin)'; Args = @('test', '--locked', '--manifest-path', 'apo\Cargo.toml') })
+$steps = @(@{ Name = 'cargo test'; Args = @('test') }, @{ Name = 'cargo test (mic plugin)'; Args = @('test', '--locked', '--manifest-path', 'apo\Cargo.toml') }, @{ Name = 'cargo test (plugin setup)'; Args = @('test', '--locked', '--manifest-path', 'mic-setup\Cargo.toml') })
 if ($Release) { $steps += @{ Name = 'cargo deny check'; Args = @('deny', 'check') } }
 
 foreach ($step in $steps) {

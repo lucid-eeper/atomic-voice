@@ -15,6 +15,11 @@ fn main() -> eframe::Result {
             let _ = voice::nvprofile::remove();
             return Ok(());
         }
+        // `--take-off mic` or `--take-off headphones`: run by the uninstaller.
+        let mut words = std::env::args().skip(1);
+        if words.next().as_deref() == Some("--take-off") {
+            std::process::exit(if voice::mic_setup::take_off(words.next().as_deref() == Some("headphones")) { 0 } else { 1 });
+        }
         let notify_existing = !std::env::args().any(|a| a == "--minimized");
         match voice::tray::acquire_single_instance(notify_existing) {
             Some(g) => g,

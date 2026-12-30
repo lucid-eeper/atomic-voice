@@ -1,6 +1,7 @@
 #!/bin/sh
 # As setup.sh, for the headphone effect: install and remove on made-up playback devices in a
 # throw-away Wine registry. Never run it on a real PC.
+# Needs mic-setup built with the feature `trial` and AV_PLUGIN, and the DLL beside it.
 # Usage: tests/setup-headphones.sh <release folder> <wine command...>
 set -u
 D=$1; shift

@@ -20,10 +20,6 @@ trace = []
 name = "atomic_voice_apo"
 crate-type = ["cdylib", "rlib"]
 
-[[bin]]
-name = "mic-setup"
-path = "src/bin/mic-setup.rs"
-
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 windows-core = "0.62"

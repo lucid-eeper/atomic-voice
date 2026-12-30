@@ -31,6 +31,17 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/atomic_voice.rc");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
+    // The app starts only this very mic-setup.exe as administrator (see src/mic_setup.rs).
+    // Without one, as in tests, the app offers no cable-free mic and no headphone effects.
+    println!("cargo:rerun-if-env-changed=AV_MIC_SETUP");
+    let setup = env::var("AV_MIC_SETUP").map_or(String::new(), |path| {
+        use sha2::{Digest, Sha256};
+        println!("cargo:rerun-if-changed={path}");
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("AV_MIC_SETUP {path}: {e}"));
+        Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect()
+    });
+    println!("cargo:rustc-env=MIC_SETUP_SHA256={setup}");
+
     if env::var("CARGO_CFG_WINDOWS").is_err() {
         return;
     }

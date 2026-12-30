@@ -29,9 +29,9 @@ jobs:
 
       - name: Build release binary
         run: |
+          .\build-plugin.ps1
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          cargo build --release --locked --manifest-path apo/Cargo.toml --lib --bins
 
       - name: Determine version
         id: ver

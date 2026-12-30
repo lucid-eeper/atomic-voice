@@ -1,17 +1,17 @@
 //! Puts the plugin on a microphone and takes it off again. Needs administrator rights.
 //!
 //!     mic-setup list                     microphones, and whether the plugin fits (no rights needed)
-//!     mic-setup install <id> <dll>       attach, restart Windows audio, check that the mic works
+//!     mic-setup install <id>             attach the plugin it carries, restart Windows audio, check that the mic works
 //!     mic-setup check                    may this program register the plugin? (changes nothing)
 //!     mic-setup remove                   put everything back as it was
-//!     mic-setup trial <id> <dll> <log>   install, measure for a few seconds, remove, compare
+//!     mic-setup trial <id> <dll> <log>   (feature `trial` only) install, measure for a few seconds, remove, compare
 //!     mic-setup compare <id with a working effect> <id> <dll> <log>
 //!                                        a trial next to that effect; if Windows loads the plugin
 //!                                        there, a trial on the other microphone as well
 //!
 //! The same words behind `headphones` do it for the headphone effect on a playback device:
 //!
-//!     mic-setup headphones list | fits <id> | install <id> <dll> | intact | repair <id> <dll>
+//!     mic-setup headphones list | fits <id> | install <id> | intact | repair <id>
 //!                          | remove | trial <id> <dll> <log>
 //!
 //! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` (`Headphones` for the
@@ -28,6 +28,7 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    win::only_system_dlls();
     std::process::exit(match win::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
         Ok(()) => 0,
         Err(e) => {
@@ -39,6 +40,7 @@ fn main() {
 
 #[cfg(windows)]
 #[allow(non_snake_case)] // Windows' own names
+#[cfg_attr(not(feature = "trial"), allow(unused_imports))] // some are for trials only
 mod win {
     use atomic_voice_apo::block::mode;
     use atomic_voice_apo::link::AppEnd;
@@ -70,6 +72,40 @@ mod win {
     use winreg::{RegKey, RegValue};
 
     type Res<T> = Result<T, String>;
+
+    /// The plugin, put in by build.rs. Never read from a file: this program runs as administrator,
+    /// and everything of the user could have changed that file.
+    static PLUGIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.dll"));
+
+    fn plugin() -> Res<&'static [u8]> {
+        if PLUGIN.is_empty() { Err("this copy was built without the plugin".into()) } else { Ok(PLUGIN) }
+    }
+
+    #[cfg(feature = "trial")]
+    fn read(dll: &str) -> Res<Vec<u8>> {
+        std::fs::read(dll).map_err(|e| format!("{dll}: {e}"))
+    }
+
+    /// From here on Windows takes DLLs from System32 only, not from the folder of this program,
+    /// the current one or PATH.
+    pub fn only_system_dlls() {
+        use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        // SAFETY: only sets a flag of this process.
+        if let Err(e) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+            say(&format!("FAILED: {e}"));
+            std::process::exit(1);
+        }
+    }
+
+    /// From Windows itself: the user can change `SystemRoot`, also for a program that runs as
+    /// administrator.
+    fn system_folder() -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        let mut path = [0u16; 260];
+        // SAFETY: writes at most the 260 characters it is given.
+        let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut path)) } as usize;
+        (1..path.len()).contains(&n).then(|| std::ffi::OsString::from_wide(&path[..n]).into())
+    }
 
     /// What differs between the microphone plugin and the headphone effect.
     struct Side {
@@ -170,29 +206,35 @@ mod win {
         }
         match args[..] {
             ["list"] => list(),
-            ["install", id, dll] => install(id, Path::new(dll), true),
+            ["install", id] => install(id, plugin()?, true),
             // For the tests: the registry part alone.
-            ["install", id, dll, "--registry-only"] => install(id, Path::new(dll), false),
+            #[cfg(feature = "trial")]
+            ["install", id, dll, "--registry-only"] => install(id, &read(dll)?, false),
             ["check"] => may_register(),
             // These two change nothing and need no administrator.
             ["fits", id] => place(id).map(|_| ()),
             ["intact"] => intact(),
             // Windows or a driver undid part of it, or the app was updated: off and on again.
-            ["repair", id, dll] => remove(true).and_then(|()| install(id, Path::new(dll), true)),
+            ["repair", id] => {
+                let plugin = plugin()?;
+                remove(true).and_then(|()| install(id, plugin, true))
+            }
             ["remove"] => remove(true),
+            #[cfg(feature = "trial")]
             ["remove", "--registry-only"] => remove(false),
+            #[cfg(feature = "trial")]
             ["trial", id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
-                trial(id, Path::new(dll))
+                trial(id, &read(dll)?)
             }
             #[cfg(feature = "trace")]
             ["compare", working, id, dll, log] => {
                 let f = std::fs::File::create(log).map_err(|e| format!("{log}: {e}"))?;
                 *LOG.lock().unwrap() = Some(f);
-                compare(working, id, Path::new(dll))
+                compare(working, id, &read(dll)?)
             }
-            _ => Err("usage: mic-setup list | check | fits <id> | install <id> <dll> | intact | repair <id> <dll> | remove | trial <id> <dll> <log> | compare <id with an effect> <id> <dll> <log>".into()),
+            _ => Err("usage: mic-setup [headphones] list | check | fits <id> | install <id> | intact | repair <id> | remove".into()),
         }
     }
 
@@ -382,7 +424,7 @@ mod win {
         id.len() == 38 && id.starts_with('{') && id.ends_with('}') && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')
     }
 
-    fn install(id: &str, dll: &Path, live: bool) -> Res<()> {
+    fn install(id: &str, dll: &[u8], live: bool) -> Res<()> {
         if !is_id(id) {
             return Err(format!("{id} is not a device id"));
         }
@@ -430,13 +472,13 @@ mod win {
         Err(format!("{problem}. Everything is back as it was"))
     }
 
-    fn put(id: &str, dll: &Path, place: &Place, live: bool) -> Res<()> {
+    fn put(id: &str, dll: &[u8], place: &Place, live: bool) -> Res<()> {
         let (notes, _) = hklm().create_subkey_with_flags(side().notes, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY).map_err(|e| format!("{}: {e}", side().notes))?;
         notes.set_value("Microphone", &id).map_err(|e| e.to_string())?;
         let folder = program_folder()?;
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let target = folder.join("atomic_voice_apo.dll");
-        std::fs::copy(dll, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        std::fs::write(&target, dll).map_err(|e| format!("{}: {e}", target.display()))?;
         register(&target, &clsid(), side().title, 15)?;
         if side().phones {
             keep::create().map_err(|e| format!("{}: {e}", keep::PATH))?;
@@ -571,14 +613,15 @@ mod win {
                 return Err(format!("{sub} {value} was changed"));
             }
         }
-        let ours = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("atomic_voice_apo.dll");
-        up_to_date(&program_folder()?.join("atomic_voice_apo.dll"), &ours)
+        up_to_date(&program_folder()?.join("atomic_voice_apo.dll"), PLUGIN)
     }
 
-    /// Whether the plugin Windows loads is the one that came with this program. Without one beside
-    /// it there is nothing to compare with.
-    fn up_to_date(installed: &Path, ours: &Path) -> Res<()> {
-        let Ok(ours) = std::fs::read(ours) else { return Ok(()) };
+    /// Whether the plugin Windows loads is the one inside this program. Without one there is
+    /// nothing to compare with.
+    fn up_to_date(installed: &Path, ours: &[u8]) -> Res<()> {
+        if ours.is_empty() {
+            return Ok(());
+        }
         let installed = std::fs::read(installed).map_err(|e| format!("{}: {e}", installed.display()))?;
         if installed == ours { Ok(()) } else { Err("an older version of the plugin is installed".into()) }
     }
@@ -631,8 +674,8 @@ mod win {
     // --- Windows audio --------------------------------------------------------------------
 
     fn net(verb: &str, service: &str) -> bool {
-        let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\net.exe");
-        Command::new(exe).args([verb, service, "/y"][..if verb == "stop" { 3 } else { 2 }].iter()).output().is_ok_and(|o| o.status.success())
+        let Some(system) = system_folder() else { return false };
+        Command::new(system.join("net.exe")).args([verb, service, "/y"][..if verb == "stop" { 3 } else { 2 }].iter()).output().is_ok_and(|o| o.status.success())
     }
 
     fn restart_audio() -> Res<()> {
@@ -782,6 +825,7 @@ mod win {
         }
     }
 
+    #[cfg_attr(not(feature = "trial"), allow(dead_code))]
     struct Take {
         /// First channel, as an ordinary app gets it.
         sound: Vec<f32>,
@@ -839,6 +883,7 @@ mod win {
     // --- Trial ----------------------------------------------------------------------------
 
     /// Everything the registry says about the microphone, to compare before and after.
+    #[cfg(feature = "trial")]
     fn picture(id: &str) -> Vec<String> {
         let mut out = vec![];
         for sub in ["FxProperties", "Properties"] {
@@ -852,7 +897,8 @@ mod win {
         out
     }
 
-    fn trial(id: &str, dll: &Path) -> Res<()> {
+    #[cfg(feature = "trial")]
+    fn trial(id: &str, dll: &[u8]) -> Res<()> {
         let before = picture(id);
         #[cfg(feature = "trace")]
         let _offered = atomic_voice_apo::shared::probe::offer().into_iter().map(|r| r.map_err(|e| say(&format!("probe: {e}")))).collect::<Vec<_>>();
@@ -874,6 +920,7 @@ mod win {
 
     /// The app's way to the effect: settings go in without administrator rights being needed
     /// for the value, and come back the same.
+    #[cfg(feature = "trial")]
     fn settings_arrive(id: &str) -> Res<()> {
         let mut sound = Sound::default();
         sound.eq[0].gain = 3.0;
@@ -885,7 +932,7 @@ mod win {
     }
 
     #[cfg(feature = "trace")]
-    fn compare(working: &str, id: &str, dll: &Path) -> Res<()> {
+    fn compare(working: &str, id: &str, dll: &[u8]) -> Res<()> {
         say("--- next to an effect that works");
         let first = trial(working, dll);
         if !LOADED.load(Relaxed) {
@@ -983,6 +1030,7 @@ mod win {
         }
     }
 
+    #[cfg(feature = "trial")]
     fn measure(id: &str) -> Res<()> {
         #[cfg(feature = "trace")]
         let looking = look();
@@ -1043,6 +1091,7 @@ mod win {
     }
 
     /// Likeness of two pieces, from -1 (upside down) to 1. A quick look at a few samples first.
+    #[cfg(feature = "trial")]
     fn score(a: &[f32], b: &[f32]) -> f32 {
         let like = |step: usize| {
             let (mut ab, mut aa, mut bb) = (0f64, 1e-20f64, 1e-20f64);
@@ -1061,21 +1110,80 @@ mod win {
     mod tests {
         use super::*;
 
+        fn folder(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("av-setup-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
         #[test]
         fn an_older_plugin_is_noticed_but_only_with_one_to_compare() {
-            let dir = std::env::temp_dir().join(format!("av-up-to-date-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let (installed, ours) = (dir.join("installed.dll"), dir.join("ours.dll"));
+            let dir = folder("older");
+            let installed = dir.join("installed.dll");
             std::fs::write(&installed, b"plugin 1").unwrap();
-            assert_eq!(up_to_date(&installed, &ours), Ok(()), "none beside the program");
-            std::fs::write(&ours, b"plugin 1").unwrap();
-            assert_eq!(up_to_date(&installed, &ours), Ok(()));
+            assert_eq!(up_to_date(&installed, b""), Ok(()), "none inside the program");
+            assert_eq!(up_to_date(&installed, b"plugin 1"), Ok(()));
             // Same length, so only the content tells.
-            std::fs::write(&ours, b"plugin 2").unwrap();
-            assert_eq!(up_to_date(&installed, &ours), Err("an older version of the plugin is installed".into()));
+            assert_eq!(up_to_date(&installed, b"plugin 2"), Err("an older version of the plugin is installed".into()));
             std::fs::remove_file(&installed).unwrap();
-            assert!(up_to_date(&installed, &ours).is_err(), "gone from Program Files");
+            assert!(up_to_date(&installed, b"plugin 2").is_err(), "gone from Program Files");
             std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// Runs in a copy of this test program, with a DLL planted beside it.
+        #[test]
+        #[ignore = "started by the next test"]
+        fn planted_child() {
+            use windows::Win32::Foundation::FreeLibrary;
+            use windows::Win32::System::LibraryLoader::LoadLibraryW;
+            let planted = windows::core::w!("av-planted.dll");
+            // SAFETY: the planted file is a copy of a harmless DLL of Windows.
+            unsafe {
+                let before = LoadLibraryW(planted).expect("without the protection Windows takes the planted DLL");
+                FreeLibrary(before).unwrap();
+                only_system_dlls();
+                assert!(LoadLibraryW(planted).is_err(), "a planted DLL was loaded");
+                assert!(LoadLibraryW(windows::core::w!("version.dll")).is_ok(), "Windows' own still load");
+            }
+        }
+
+        #[test]
+        fn a_dll_planted_beside_the_program_is_not_loaded() {
+            let dir = folder("planted");
+            let exe = dir.join("stand-in.exe");
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+            std::fs::copy(system_folder().unwrap().join("version.dll"), dir.join("av-planted.dll")).unwrap();
+            let out = Command::new(&exe).args(["--ignored", "--exact", "win::tests::planted_child"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        #[ignore = "started by the next test"]
+        fn system_folder_child() {
+            assert!(std::env::var("SystemRoot").unwrap().contains("av-setup-"));
+            assert!(!system_folder().unwrap().display().to_string().contains("av-setup-"));
+        }
+
+        #[test]
+        fn a_changed_system_root_does_not_choose_the_program_that_is_run() {
+            let dir = folder("root");
+            let out = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "win::tests::system_folder_child"]).env("SystemRoot", &dir).output().unwrap();
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// Words that would make an administrator read or write a file of someone's choice.
+        #[test]
+        #[cfg(not(feature = "trial"))]
+        fn no_path_is_taken_from_the_command_line() {
+            let id = "{00000000-0000-0000-0000-000000000000}";
+            for words in [&["install", id, "x.dll"][..], &["repair", id, "x.dll"], &["install", id, "x.dll", "--registry-only"], &["trial", id, "x.dll", "log"]] {
+                let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+                assert!(run(&words).unwrap_err().starts_with("usage"), "{words:?}");
+            }
         }
     }
 }
