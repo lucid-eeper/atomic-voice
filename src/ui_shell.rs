@@ -4,6 +4,7 @@
 //! This is a child module of `ui`, so it uses the parent's private helpers directly.
 
 use super::moves::{self, labels_under, note, press, sized, text_size, Spring, NEAR};
+use super::micsetup::way_w;
 use super::*;
 use crate::stages::{db_text, meter_pos};
 
@@ -418,6 +419,8 @@ pub(super) enum Menu {
     HearOn,
     BoxTools,
     Book,
+    /// Which mic to pick in the other apps, after switching between the cable and the mic itself.
+    Way,
 }
 
 /// What the middle of the bottom bar is for.
@@ -691,13 +694,20 @@ impl VoiceApp {
         let bw = btn_w(ui, "STOP AUDIO", 14.0, false).max(114.0);
         let words = [(&status.head, 13.0), (&status.line, 12.0)].map(|(t, s)| measure_mono_text_w(ui, t, s)).into_iter().fold(0.0, f32::max);
         let left_min = mute.right() + 14.0;
-        let dev_min = if tiny { 150.0 } else if narrow { 190.0 } else { 240.0 };
         let centre = self.centre_of_page();
+        // The switch between the cable and the mic itself. Where there is little room, the mic's
+        // name gives way first, then the words, unless they tell of a problem.
+        let way_w = if centre == Centre::Audio && self.way_there() { way_w(ui) } else { 0.0 };
+        let full = bw + 12.0 + words.max(181.0) + 14.0 + way_w;
+        let fits = |dev: f32| full <= hear.left() - 20.0 - left_min - dev - 20.0;
+        let dev_min = if tiny { 150.0 } else if narrow || (way_w > 0.0 && !fits(240.0)) { 190.0 } else { 240.0 };
+        let calm = ["LIVE IN YOUR APPS", "AUDIO IS OFF", "STARTING"].contains(&status.head.as_str());
+        let (way_shown, words_shown) = (way_w > 0.0 && (fits(dev_min) || calm), way_w == 0.0 || fits(dev_min) || !calm);
         let sw = words.max(181.0).min((hear.left() - 20.0 - left_min - dev_min - 20.0 - bw - 12.0).max(60.0));
         let room = hear.left() - 20.0 - left_min - dev_min - 20.0;
         let labels = centre.labels(ui, room);
         let cw = match centre {
-            Centre::Audio => bw + 12.0 + sw,
+            Centre::Audio => bw + if words_shown { 12.0 + sw } else { 0.0 } + if way_shown { 14.0 + way_w } else { 0.0 },
             Centre::Edit => 174.0,
             _ => labels.width,
         };
@@ -751,6 +761,12 @@ impl VoiceApp {
             } else {
                 self.start();
             }
+        }
+        if way_shown {
+            self.way_switch_ui(ui, pal, Pos2::new(cx + cw - way_w, cy - 18.0));
+        }
+        if !words_shown {
+            return;
         }
         let tr = Rect::from_min_size(Pos2::new(r.right() + 12.0, cy - 19.0), egui::vec2(sw, 38.0));
         p.text(Pos2::new(tr.left(), cy - 8.0), egui::Align2::LEFT_CENTER, cut_text(&p, &status.head, 13.0, sw + 1.0), mono(13.0), if status.retry { status.col } else { pal.ink });
@@ -887,6 +903,7 @@ impl VoiceApp {
         let y = if up { anchor.top() - 6.0 - h.min(max_h) } else { anchor.bottom() + 6.0 };
         let x = anchor.left().min(screen.right() - w).max(screen.left());
         let mut done = false;
+        let mut whole = h;
         let (solid, off) = self.mv.menu.open(ctx, menu as u64, up);
         let area = egui::Area::new(egui::Id::unique(("menu", menu as u8)))
             .order(egui::Order::Foreground)
@@ -897,7 +914,9 @@ impl VoiceApp {
                 egui::Frame::new().fill(pal.surface).stroke(Stroke::new(2.0, pal.border)).inner_margin(Margin::same(4)).show(ui, |ui| {
                     ui.set_width(w - 12.0);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    egui::ScrollArea::vertical().max_height((max_h - 14.0).max(80.0)).show(ui, |ui| {
+                    let most = (max_h - 14.0).max(80.0);
+                    // egui offers no more height than last time, so a list that grew would stay cut off.
+                    let list = egui::ScrollArea::vertical().max_height(most).min_scrolled_height((h - 12.0).min(most)).show(ui, |ui| {
                         done = match menu {
                             Menu::Preset => self.preset_menu_ui(ui, pal),
                             Menu::AddEffect => self.add_effect_menu_ui(ui, pal),
@@ -906,13 +925,15 @@ impl VoiceApp {
                             Menu::SendTo => self.output_menu_ui(ui, pal, false),
                             Menu::Book => self.book_menu_ui(ui, pal),
                             Menu::HearOn => self.output_menu_ui(ui, pal, true),
+                            Menu::Way => self.way_card_ui(ui, pal),
                         };
                     });
+                    whole = list.content_size.y + 12.0;
                 });
             });
         self.mv.menu.keep(ctx, area.response.layer_id);
         let r = area.response.rect;
-        ctx.data_mut(|d| d.insert_temp(size_id, r.height()));
+        ctx.data_mut(|d| d.insert_temp(size_id, whole));
         let outside = !self.menu_fresh && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q) && !anchor.contains(q)));
         self.menu_fresh = false;
         if done || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

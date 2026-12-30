@@ -363,6 +363,31 @@ fn shots() {
             }
             std::fs::remove_file(&f).unwrap();
         }
+        if wants("way") {
+            for (tag, size) in [("", egui::vec2(1280.0, 800.0)), ("-start", egui::vec2(1080.0, 660.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                let a = &mut s.r.app;
+                a.inputs = vec!["Microphone (USB Audio)".into(), "CABLE Output (VB-Audio Virtual Cable)".into()];
+                a.outputs = vec!["Headphones (USB Audio)".into(), "CABLE Input (VB-Audio Virtual Cable)".into()];
+                (a.plugin_mic, a.s.mic_plugin) = (Some("Microphone (USB Audio)".into()), false);
+                (a.s.output_device, a.s.input_device) = ("CABLE Input (VB-Audio Virtual Cable)".into(), "Microphone (USB Audio)".into());
+                s.voice();
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-way-cable"), None, 1);
+                for (i, name) in [(1usize, "no-cable-card"), (0, "cable-card")] {
+                    s.r.app.menu = None;
+                    s.r.rest();
+                    let at = s.r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i)))).unwrap().center();
+                    s.r.click(at);
+                    s.r.settle();
+                    s.shot(&format!("{th}{tag}-way-{name}"), None, 1);
+                }
+                s.r.app.menu = None;
+                (s.r.app.page, s.r.app.settings_section) = (AppPage::Workspaces, SettingsSection::Audio);
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-way-settings"), None, 1);
+            }
+        }
         if wants("moves") {
             let size = egui::vec2(1440.0, 900.0);
             let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);

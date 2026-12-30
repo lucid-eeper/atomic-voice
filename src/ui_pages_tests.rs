@@ -412,6 +412,104 @@ fn cable_free_setup_asks_first_and_then_says_how_it_went() {
     assert!(!r.app.s.mic_plugin);
 }
 
+const CABLE: &str = "CABLE Input (VB-Audio Virtual Cable)";
+const CABLE_MIC: &str = "CABLE Output (VB-Audio Virtual Cable)";
+
+fn both_ways(page: AppPage) -> Rig {
+    let mut r = rig(page);
+    r.app.inputs = vec!["Mic (USB Audio)".into(), CABLE_MIC.into()];
+    r.app.outputs = vec!["Speakers".into(), CABLE.into()];
+    r.app.plugin_mic = Some("Mic (USB Audio)".into());
+    r.app.s.output_device = CABLE.into();
+    r.app.s.input_device = "Another mic".into();
+    r.app.s.mic_plugin = false;
+    r.rest();
+    r
+}
+
+#[test]
+fn cable_and_no_cable_change_over_and_name_the_mic_to_use() {
+    let mut r = both_ways(AppPage::Chain);
+    assert_eq!(r.app.mic_for_apps().as_deref(), Some(CABLE_MIC));
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(r.app.cable_free() && r.app.s.input_device == "Mic (USB Audio)");
+    assert_eq!(r.app.mic_for_apps().as_deref(), Some("Mic (USB Audio)"));
+    assert!(matches!(r.app.menu, Some((shell::Menu::Way, _))), "the card says which mic to use");
+    let ok = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "OK")))).unwrap();
+    r.click(ok.center());
+    assert!(r.app.menu.is_none());
+    let at = segment(&r, "way", 0);
+    r.click(at);
+    assert!(!r.app.cable_free() && r.app.s.output_device == CABLE);
+    // This card says more than the last one. All of it is there, down to the button.
+    let card = r.ctx.memory(|m| m.area_rect(egui::Id::unique(("menu", shell::Menu::Way as u8)))).unwrap();
+    let ok = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "OK")))).unwrap();
+    assert!(card.bottom() - ok.bottom() >= 14.0 && card.bottom() <= segment(&r, "way", 0).y - 18.0, "{card:?} {ok:?}");
+
+    // The same switch in Settings.
+    (r.app.menu, r.app.page, r.app.settings_section) = (None, AppPage::Workspaces, SettingsSection::Audio);
+    r.rest();
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(r.app.cable_free());
+}
+
+#[test]
+fn no_cable_asks_before_it_sets_anything_up() {
+    use super::micsetup::MicSetup;
+    use crate::mic_setup::Job;
+    let mut r = both_ways(AppPage::Chain);
+    r.app.plugin_mic = None;
+    r.rest();
+    r.app.mic_setup_there = false;
+    r.rest();
+    assert!(!r.app.way_there(), "without the setup program there is nothing to switch to");
+    r.app.mic_setup_there = true;
+    r.rest();
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(matches!(&r.app.mic_setup, Some(MicSetup::Ask(Job::Install { .. }))));
+    assert!(!r.app.s.mic_plugin && r.app.menu.is_none());
+}
+
+#[test]
+fn changing_back_without_a_cable_shows_where_to_get_one() {
+    let mut r = both_ways(AppPage::Chain);
+    (r.app.outputs, r.app.s.output_device, r.app.s.mic_plugin) = (vec!["Speakers".into()], String::new(), true);
+    r.rest();
+    let at = segment(&r, "way", 0);
+    r.click(at);
+    assert!(r.app.cable_free(), "the way that works stays");
+    assert_eq!(r.app.setup_step, Some(2));
+}
+
+#[test]
+fn the_way_stays_as_it_is_while_a_take_is_waiting() {
+    let mut r = both_ways(AppPage::Chain);
+    r.app.tk.want = true;
+    r.step(NONE, vec![]);
+    let at = segment(&r, "way", 1);
+    r.step(NONE, vec![Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        r.app.tk.want = true;
+        r.step(NONE, vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: NONE }]);
+    }
+    assert!(!r.app.cable_free());
+}
+
+#[test]
+fn the_bottom_bar_keeps_its_parts_apart_with_the_switch() {
+    for w in [880.0, 899.0, 960.0, 1080.0, 1180.0, 1280.0, 1440.0, 2560.0] {
+        let mut r = both_ways(AppPage::Chain);
+        r.size = egui::vec2(w, 700.0);
+        r.rest();
+        let (live, hear, mute) = (tool(&r, "live"), tool(&r, "hear"), tool(&r, "mute"));
+        let at = |i| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i as usize)))).unwrap();
+        assert!(mute.right() < live.left() && live.right() + 11.0 < at(0).left() && at(1).right() + 11.0 < hear.left(), "{w}: {live:?} {:?} {hear:?}", at(1));
+    }
+}
+
 /// With audio off and nothing going on, no page may ask to be drawn again by itself.
 #[test]
 fn idle_pages_do_not_redraw() {

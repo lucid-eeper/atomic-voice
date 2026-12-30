@@ -477,6 +477,16 @@ impl VoiceApp {
 
     fn audio_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
         settings_group(ui, pal, w, |ui, rw| {
+            if self.way_there() {
+                let how = match self.mic_for_apps() {
+                    Some(mic) => format!("Through a virtual cable, or on your mic itself. In Discord, OBS and games, choose \"{mic}\" now."),
+                    None => "Through a virtual cable, or on your mic itself.".into(),
+                };
+                settings_row(ui, pal, rw, "How your apps hear you", &how, |ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(super::micsetup::way_w(ui), 36.0), egui::Sense::hover());
+                    self.way_switch_ui(ui, pal, r.min);
+                });
+            }
             settings_row(ui, pal, rw, "Start audio when the app opens", "Goes live by itself every time Atomic Voice opens.", |ui| {
                 ink_switch(ui, pal, &mut self.s.start_on_launch);
             });
