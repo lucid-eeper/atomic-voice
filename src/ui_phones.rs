@@ -203,12 +203,12 @@ fn bar_slider(ui: &mut egui::Ui, pal: Palette, id: &str, label: &str, v: &mut f3
     slider(ui, pal, id, r, label, v, range, default, true, fmt);
 }
 
-/// NEW in a small frame, as BETA beside the app's name. `at`: the middle of its left edge.
-fn new_mark(p: &egui::Painter, pal: Palette, at: Pos2) -> Rect {
-    let t = p.layout_no_wrap("NEW".into(), mono(10.0), pal.accent);
+/// BETA in a small frame, for what is still being tried out, as beside the app's name. `at`: the middle of its left edge.
+pub(super) fn beta_mark(p: &egui::Painter, pal: Palette, at: Pos2) -> Rect {
+    let t = p.layout_no_wrap("BETA".into(), mono(10.0), pal.accent);
     let r = snap_rect(Rect::from_min_size(at - egui::vec2(0.0, 7.5), egui::vec2(t.size().x + 10.0, 15.0)));
     p.rect_stroke(r, 0.0, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
-    p.text(r.center(), egui::Align2::CENTER_CENTER, "NEW", mono(10.0), pal.accent);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, "BETA", mono(10.0), pal.accent);
     r
 }
 
@@ -395,7 +395,7 @@ impl VoiceApp {
         // A box of its own: this picks where the effects work, not where you hear your own voice.
         let name = if self.s.phones.device_name.is_empty() { "Pick your headphones" } else { &self.s.phones.device_name };
         let left = r.left() + EDGE + 42.0;
-        let name = cut_text(&p, name, 13.0, x - left - 40.0);
+        let name = cut_text(&p, name, 13.0, x - left - 100.0);
         let w = measure_mono_text_w(ui, &name, 13.0);
         let hit = Rect::from_min_max(Pos2::new(r.left() + EDGE, cy - 18.0), Pos2::new(left + w + 40.0, cy + 18.0));
         let resp = ui.interact(hit, ui.scope_id().with("phones_device"), egui::Sense::click()).on_hover_text("The headphones or speakers this page works on. Your monitor in the Chain stays as it is");
@@ -409,6 +409,11 @@ impl VoiceApp {
         icon(&p, Pos2::new(hit.left() + 22.0, cy), 20.0, Ic::Headphones, col);
         p.text(Pos2::new(left, cy), egui::Align2::LEFT_CENTER, name, mono(13.0), col);
         icon(&p, Pos2::new(hit.right() - 18.0, cy), 14.0, Ic::Down, col);
+        // The whole page is.
+        let b = beta_mark(&p, pal, Pos2::new(hit.right() + 12.0, cy));
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_beta")), b));
+        let _ = b;
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -488,7 +493,7 @@ impl VoiceApp {
             }
             self.phones_box_ui(ui, pal, r, step, name);
             if step == Step::Room {
-                let b = new_mark(&p, pal, Pos2::new(r.left(), r.top() - 11.0));
+                let b = beta_mark(&p, pal, Pos2::new(r.left(), r.top() - 11.0));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_new")), b));
                 let _ = b;
@@ -716,7 +721,7 @@ impl VoiceApp {
                 let top = ui.cursor().min;
                 para(ui, name, 16.0, pal.ink);
                 if self.ph.step == Step::Room {
-                    new_mark(ui.painter(), pal, Pos2::new(top.x + measure_mono_text_w(ui, name, 16.0) + 12.0, (top.y + ui.min_rect().bottom()) * 0.5));
+                    beta_mark(ui.painter(), pal, Pos2::new(top.x + measure_mono_text_w(ui, name, 16.0) + 12.0, (top.y + ui.min_rect().bottom()) * 0.5));
                 }
                 match self.ph.step {
                     Step::Apps => {

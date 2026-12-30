@@ -388,6 +388,20 @@ fn shots() {
                 s.shot(&format!("{th}{tag}-way-settings"), None, 1);
             }
         }
+        if wants("beta") {
+            use crate::mic_setup::Job;
+            for (tag, size) in [("", egui::vec2(1280.0, 800.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mic = "Microphone (USB Audio)".to_string();
+                let phones = |again| Job::Phones { id: "{b}".into(), name: "Headphones (USB Audio)".into(), again };
+                for (name, job) in [("mic", Job::Install { mic: mic.clone() }), ("mic-repair", Job::Repair { mic: mic.clone() }), ("phones", phones(false)), ("phones-move", phones(true))] {
+                    let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                    s.r.app.inputs = vec![mic.clone(), "Microphone Array (Laptop)".into()];
+                    s.r.app.mic_setup = Some(super::micsetup::MicSetup::Ask(job));
+                    s.steps(40); // it fades in
+                    s.shot(&format!("{th}{tag}-beta-{name}"), None, 1);
+                }
+            }
+        }
         if wants("moves") {
             let size = egui::vec2(1440.0, 900.0);
             let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);

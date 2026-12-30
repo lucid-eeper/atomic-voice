@@ -43,6 +43,10 @@ The script follows you as you read. Check a take for missed or changed words, re
 
 You only need this for live use. Recording works without it.
 
+**Without a cable (beta):** choose `No cable` in the bottom bar, and Atomic Voice puts a small plugin on your mic. Your apps keep using that mic and hear your finished voice. It has been tried on only a few mics, and some apps may skip it. While Atomic Voice is off, your apps hear your plain mic.
+
+With a virtual cable:
+
 1. Install [VB-CABLE](https://www.vb-cable.com) as administrator, then restart Windows. VB-CABLE is a donationware, all participations are welcome.
 2. In Windows Sound settings, set your mic and both `CABLE` devices to **48000 Hz** (Properties, then Advanced).
 3. In Discord or OBS, choose **CABLE Output** as your microphone. Turn off Discord's own noise suppression, echo cancellation and automatic gain.
@@ -56,6 +60,8 @@ Step-by-step guides: [Discord](https://voice.lucideeper.com/guides/discord-mic-n
 <summary><b>All effects and features</b></summary>
 
 - **Effects:** 12-band EQ, gate, compressor, de-esser, limiter, auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction.
+- **Auto EQ:** read six lines, and the app makes the EQ that takes your mic's own sound out of your voice. One click brings the old EQ back.
+- **Headphones (beta):** an equaliser, a correction for your headphone model, bass, levelling, and 3D sound for games and films in 5.1 or 7.1. Tried on only a few devices. On many headphones 3D works through VB-CABLE and adds about 75 ms. To record a game with 3D on, use Application Audio Capture in OBS.
 - **Booth:** 24-bit or 32-bit float takes, raw and finished side by side, with loudness.
 - **Audio connections:** WASAPI Shared, Low-Latency and Exclusive (including Exclusive VB-CABLE output) and native ASIO, plus adaptive clock-drift resampling.
 - **Noise models:** RNNoise, DeepFilterNet3, and NVIDIA's Audio Effects SDK for the NVIDIA ones.
