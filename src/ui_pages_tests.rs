@@ -533,6 +533,25 @@ fn auto_eq_from_the_first_line_to_the_last_button() {
     assert_eq!(format!("{:?}", r.app.s), format!("{before:?}"));
 }
 
+/// Closed while a sound is still being made: that one goes too, once it is done.
+#[test]
+fn auto_eq_closed_early_leaves_no_voice_behind() {
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    let f = std::env::temp_dir().join(format!("av_autoeq_early_{}.wav", std::process::id()));
+    tools::save_wav(&f, &real::Demo::reading(3.0, 34.0)).unwrap();
+    r.app.auto_eq_from(f.clone());
+    auto_eq_until(&mut r, "result");
+    std::fs::remove_file(&f).unwrap();
+    let files = r.app.auto_eq_result().1.to_vec();
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_style", 2usize)))).unwrap().center();
+    r.click(at);
+    assert_eq!(r.app.auto_eq_step(), "making");
+    r.app.tool = None;
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(files.iter().all(|f| !f.exists()), "the voice is not kept");
+}
+
 /// Nobody reads: it says so instead of making an EQ from nothing.
 #[test]
 fn auto_eq_of_silence_is_explained() {

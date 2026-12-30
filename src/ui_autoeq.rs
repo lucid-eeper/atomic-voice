@@ -111,7 +111,8 @@ pub(super) struct Made {
     amount: f32,
     points: Vec<EqBandCfg>,
     /// Before, and two places for after: one may be playing while the other is written.
-    files: Recordings,
+    /// The thread that writes holds them too, so what it writes last is deleted as well.
+    files: Arc<Recordings>,
     /// Which of the two holds the latest, and for what style and amount.
     slot: usize,
     ready: (Style, f32),
@@ -139,7 +140,7 @@ fn work_out(raw: &[f32], ear: &Ear, now: &Settings) -> Result<Box<Made>, String>
     let (style, amount) = (Style::Natural, 1.0);
     let points = autoeq::points(&found.wanted(style, amount));
     let dir = std::env::temp_dir();
-    let files = Recordings(["before", "after", "after2"].iter().map(|n| dir.join(format!("atomic-voice-check-{}-eq-{n}.wav", std::process::id()))).collect());
+    let files = Arc::new(Recordings(["before", "after", "after2"].iter().map(|n| dir.join(format!("atomic-voice-check-{}-eq-{n}.wav", std::process::id()))).collect()));
     let (after, level) = re.play(&points).map_err(|e| format!("{e:#}"))?;
     for (f, x) in files.0.iter().zip([&before, &after]) {
         save_wav(f, x).map_err(|e| format!("Could not save the recording to listen to: {e}"))?;
@@ -181,10 +182,12 @@ impl Made {
         }
         let want = (self.style, self.amount);
         if want != self.ready {
-            let (re, points, file) = (self.re.clone(), self.points.clone(), self.files.0[2 - self.slot].clone());
+            let (re, points, files, slot) = (self.re.clone(), self.points.clone(), self.files.clone(), 2 - self.slot);
             let (tx, rx) = bounded(1);
             std::thread::spawn(move || {
-                let _ = tx.send(re.play(&points).map_err(|e| format!("{e:#}")).and_then(|(x, level)| save_wav(&file, &x).map(|_| level)));
+                let made = re.play(&points).map_err(|e| format!("{e:#}")).and_then(|(x, level)| save_wav(&files.0[slot], &x).map(|_| level));
+                drop(files);
+                let _ = tx.send(made);
             });
             self.job = Some((rx, want));
         }
