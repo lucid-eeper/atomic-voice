@@ -85,6 +85,16 @@ impl Analyser {
         let db = |s: &[f64]| 10.0 * ((at(s, bin + reach) - at(s, bin - reach)).max(1e-13) as f32).log10();
         (db(&self.sum_b), db(&self.sum_a))
     }
+
+    /// Power of `before` between two frequencies.
+    pub fn power(&self, lo: f32, hi: f32, sr: f32) -> f32 {
+        let at = |hz: f32| {
+            let x = (hz * N as f32 / sr + 0.5).clamp(0.0, (N / 2) as f32);
+            let i = (x as usize).min(N / 2 - 1);
+            self.sum_b[i] + (self.sum_b[i + 1] - self.sum_b[i]) * (x - i as f32) as f64
+        };
+        (at(hi) - at(lo)).max(0.0) as f32
+    }
 }
 
 #[cfg(test)]

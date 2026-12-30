@@ -477,6 +477,16 @@ impl VoiceApp {
 
     fn audio_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
         settings_group(ui, pal, w, |ui, rw| {
+            if self.way_there() {
+                let how = match self.mic_for_apps() {
+                    Some(mic) => format!("Through a virtual cable, or on your mic itself. In Discord, OBS and games, choose \"{mic}\" now."),
+                    None => "Through a virtual cable, or on your mic itself.".into(),
+                };
+                settings_row(ui, pal, rw, "How your apps hear you", &how, |ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(super::micsetup::way_w(ui), 36.0), egui::Sense::hover());
+                    self.way_switch_ui(ui, pal, r.min);
+                });
+            }
             settings_row(ui, pal, rw, "Start audio when the app opens", "Goes live by itself every time Atomic Voice opens.", |ui| {
                 ink_switch(ui, pal, &mut self.s.start_on_launch);
             });
@@ -497,8 +507,8 @@ impl VoiceApp {
                     ui,
                     pal,
                     rw,
-                    "Full GPU speed for RTX noise removal",
-                    "Adds an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice uses an RTX noise mode, to stop dropouts. It is taken out when you switch modes, turn this off or uninstall. Works from the next start.",
+                    "Full GPU speed for NVIDIA noise removal",
+                    "Adds an NVIDIA driver setting that keeps your GPU at full speed while Atomic Voice uses an NVIDIA noise remover, to stop dropouts. It is taken out when you switch to another one, turn this off or uninstall. Works from the next start.",
                     |ui| {
                         ink_switch(ui, pal, &mut nv);
                     },
@@ -764,13 +774,13 @@ impl VoiceApp {
         }
     }
 
-    /// Asked once, the first time an RTX noise mode is in use: may we add the NVIDIA
+    /// Asked once, the first time an NVIDIA noise remover is in use: may we add the NVIDIA
     /// driver setting (nvprofile.rs)? The answer can be changed in Settings, AUDIO.
     pub(super) fn nv_profile_prompt_ui(&mut self, ctx: &egui::Context, pal: Palette) {
         let mut answer: Option<bool> = None;
         dialog(ctx, pal, "nv_profile_prompt", 580.0, |ui, _| {
             para(ui, "Keep your GPU at full speed?", 16.0, pal.ink);
-            para(ui, "Atomic Voice can add an NVIDIA driver setting that keeps your GPU at full speed while the app runs, to stop dropouts in the RTX noise modes. It is taken out when you switch modes or uninstall.", 13.0, pal.dim());
+            para(ui, "Atomic Voice can add an NVIDIA driver setting that keeps your GPU at full speed while the app runs, to stop dropouts with NVIDIA noise removal. It is taken out when you switch to another noise remover or uninstall.", 13.0, pal.dim());
             para(ui, "You can change this later in Settings, AUDIO.", 13.0, pal.dim());
             ui.add_space(8.0);
             ui.horizontal(|ui| {

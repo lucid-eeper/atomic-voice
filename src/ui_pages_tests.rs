@@ -412,6 +412,104 @@ fn cable_free_setup_asks_first_and_then_says_how_it_went() {
     assert!(!r.app.s.mic_plugin);
 }
 
+const CABLE: &str = "CABLE Input (VB-Audio Virtual Cable)";
+const CABLE_MIC: &str = "CABLE Output (VB-Audio Virtual Cable)";
+
+fn both_ways(page: AppPage) -> Rig {
+    let mut r = rig(page);
+    r.app.inputs = vec!["Mic (USB Audio)".into(), CABLE_MIC.into()];
+    r.app.outputs = vec!["Speakers".into(), CABLE.into()];
+    r.app.plugin_mic = Some("Mic (USB Audio)".into());
+    r.app.s.output_device = CABLE.into();
+    r.app.s.input_device = "Another mic".into();
+    r.app.s.mic_plugin = false;
+    r.rest();
+    r
+}
+
+#[test]
+fn cable_and_no_cable_change_over_and_name_the_mic_to_use() {
+    let mut r = both_ways(AppPage::Chain);
+    assert_eq!(r.app.mic_for_apps().as_deref(), Some(CABLE_MIC));
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(r.app.cable_free() && r.app.s.input_device == "Mic (USB Audio)");
+    assert_eq!(r.app.mic_for_apps().as_deref(), Some("Mic (USB Audio)"));
+    assert!(matches!(r.app.menu, Some((shell::Menu::Way, _))), "the card says which mic to use");
+    let ok = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "OK")))).unwrap();
+    r.click(ok.center());
+    assert!(r.app.menu.is_none());
+    let at = segment(&r, "way", 0);
+    r.click(at);
+    assert!(!r.app.cable_free() && r.app.s.output_device == CABLE);
+    // This card says more than the last one. All of it is there, down to the button.
+    let card = r.ctx.memory(|m| m.area_rect(egui::Id::unique(("menu", shell::Menu::Way as u8)))).unwrap();
+    let ok = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "OK")))).unwrap();
+    assert!(card.bottom() - ok.bottom() >= 14.0 && card.bottom() <= segment(&r, "way", 0).y - 18.0, "{card:?} {ok:?}");
+
+    // The same switch in Settings.
+    (r.app.menu, r.app.page, r.app.settings_section) = (None, AppPage::Workspaces, SettingsSection::Audio);
+    r.rest();
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(r.app.cable_free());
+}
+
+#[test]
+fn no_cable_asks_before_it_sets_anything_up() {
+    use super::micsetup::MicSetup;
+    use crate::mic_setup::Job;
+    let mut r = both_ways(AppPage::Chain);
+    r.app.plugin_mic = None;
+    r.rest();
+    r.app.mic_setup_there = false;
+    r.rest();
+    assert!(!r.app.way_there(), "without the setup program there is nothing to switch to");
+    r.app.mic_setup_there = true;
+    r.rest();
+    let at = segment(&r, "way", 1);
+    r.click(at);
+    assert!(matches!(&r.app.mic_setup, Some(MicSetup::Ask(Job::Install { .. }))));
+    assert!(!r.app.s.mic_plugin && r.app.menu.is_none());
+}
+
+#[test]
+fn changing_back_without_a_cable_shows_where_to_get_one() {
+    let mut r = both_ways(AppPage::Chain);
+    (r.app.outputs, r.app.s.output_device, r.app.s.mic_plugin) = (vec!["Speakers".into()], String::new(), true);
+    r.rest();
+    let at = segment(&r, "way", 0);
+    r.click(at);
+    assert!(r.app.cable_free(), "the way that works stays");
+    assert_eq!(r.app.setup_step, Some(2));
+}
+
+#[test]
+fn the_way_stays_as_it_is_while_a_take_is_waiting() {
+    let mut r = both_ways(AppPage::Chain);
+    r.app.tk.want = true;
+    r.step(NONE, vec![]);
+    let at = segment(&r, "way", 1);
+    r.step(NONE, vec![Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        r.app.tk.want = true;
+        r.step(NONE, vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: NONE }]);
+    }
+    assert!(!r.app.cable_free());
+}
+
+#[test]
+fn the_bottom_bar_keeps_its_parts_apart_with_the_switch() {
+    for w in [880.0, 899.0, 960.0, 1080.0, 1180.0, 1280.0, 1440.0, 2560.0] {
+        let mut r = both_ways(AppPage::Chain);
+        r.size = egui::vec2(w, 700.0);
+        r.rest();
+        let (live, hear, mute) = (tool(&r, "live"), tool(&r, "hear"), tool(&r, "mute"));
+        let at = |i| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i as usize)))).unwrap();
+        assert!(mute.right() < live.left() && live.right() + 11.0 < at(0).left() && at(1).right() + 11.0 < hear.left(), "{w}: {live:?} {:?} {hear:?}", at(1));
+    }
+}
+
 /// With audio off and nothing going on, no page may ask to be drawn again by itself.
 #[test]
 fn idle_pages_do_not_redraw() {
@@ -455,6 +553,147 @@ fn opening_another_page_closes_the_tool() {
     r.step(NONE, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: NONE }]);
     r.rest();
     assert!(r.app.tool.is_none());
+}
+
+fn space(r: &mut Rig) {
+    for pressed in [true, false] {
+        r.step(NONE, vec![Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: NONE }]);
+    }
+}
+
+/// Waits for the thread behind the automatic EQ.
+pub(super) fn auto_eq_until(r: &mut Rig, step: &str) {
+    for _ in 0..3000 {
+        r.step(NONE, vec![]);
+        if r.app.auto_eq_step() == step {
+            return r.rest();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} instead of {step}", r.app.auto_eq_step());
+}
+
+/// Read the lines, hear the result, change it, use it, and go back.
+#[test]
+fn auto_eq_from_the_first_line_to_the_last_button() {
+    // The sound is made, but not played on this PC.
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    r.app.s.eq_bands[1].gain_db = 4.5;
+    // No EQ in the chain: it is added when it is used, not before.
+    let eq = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+    r.app.delete_node_no_undo(eq, true);
+    r.rest();
+    let before = r.app.s.clone();
+    r.app.open_auto_eq();
+    r.rest();
+    assert_eq!(r.app.auto_eq_step(), "intro");
+    let x = real::Demo::reading(3.0, 60.0);
+    let mut mic = r.app.pretend_reading(&x[..48_000]);
+    r.step(NONE, vec![]);
+    assert!(r.words().iter().any(|w| w == "STAY QUIET"));
+    let mut said = 48_000;
+    let mut seen = Vec::new();
+    while r.app.auto_eq_step() == "listen" {
+        let to = (said + 4_800).min(x.len());
+        assert!(said < to, "it ends by itself: {:?}", r.words());
+        x[said..to].iter().for_each(|v| mic.push(*v).unwrap());
+        said = to;
+        let words = r.words();
+        seen.extend(crate::autoeq::LINES.iter().position(|l| words.iter().any(|w| w == l)));
+    }
+    assert!(seen.is_sorted() && seen.last() >= Some(&5), "one line after the other: {seen:?}");
+    auto_eq_until(&mut r, "result");
+    assert_eq!(format!("{:?}", r.app.s), format!("{before:?}"), "nothing changes until it is used");
+    let (points, files) = r.app.auto_eq_result();
+    let (first, files) = (points.to_vec(), files.to_vec());
+    assert!(!first.is_empty() && files[0].exists() && files[1].exists());
+    // Another style is another curve, made in the other file.
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_style", 2usize)))).unwrap().center();
+    r.click(at);
+    auto_eq_until(&mut r, "result");
+    let warm = r.app.auto_eq_result().0.to_vec();
+    assert!(warm != first && files[2].exists());
+    press(&mut r, "ae_play");
+    assert!(r.app.player.is_playing());
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_which", 0usize)))).unwrap().center();
+    r.click(at);
+    assert!(r.app.player.is_playing(), "it goes on with the other one");
+    space(&mut r);
+    assert!(!r.app.player.is_playing());
+    press(&mut r, "ae_use");
+    assert_eq!(r.app.auto_eq_step(), "used");
+    assert!(files.iter().all(|f| !f.exists()), "the voice is not kept");
+    assert_eq!(r.app.s.eq_bands, warm);
+    assert!(r.app.s.active_chain().contains(&crate::params::StageKind::Eq));
+    press(&mut r, "ae_undo");
+    assert_eq!(r.app.auto_eq_step(), "none");
+    assert_eq!(format!("{:?}", r.app.s), format!("{before:?}"));
+}
+
+/// Closed while a sound is still being made: that one goes too, once it is done.
+#[test]
+fn auto_eq_closed_early_leaves_no_voice_behind() {
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    let f = std::env::temp_dir().join(format!("av_autoeq_early_{}.wav", std::process::id()));
+    tools::save_wav(&f, &real::Demo::reading(3.0, 34.0)).unwrap();
+    r.app.auto_eq_from(f.clone());
+    auto_eq_until(&mut r, "result");
+    std::fs::remove_file(&f).unwrap();
+    let files = r.app.auto_eq_result().1.to_vec();
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_style", 2usize)))).unwrap().center();
+    r.click(at);
+    assert_eq!(r.app.auto_eq_step(), "making");
+    r.app.tool = None;
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(files.iter().all(|f| !f.exists()), "the voice is not kept");
+}
+
+/// After the window is closed too, the old EQ is one click away, and so is the new one.
+#[test]
+fn the_eq_from_before_auto_eq_comes_back() {
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    r.app.s.eq_bands[1].gain_db = 4.5;
+    r.app.s.output_gain_db = 1.0;
+    r.app.selected_node_id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+    r.rest();
+    assert_eq!(r.app.other_eq(), None);
+    let eq = |r: &Rig| (r.app.s.eq_on, r.app.s.eq_bands.clone(), r.app.s.output_gain_db);
+    let old = eq(&r);
+    let f = std::env::temp_dir().join(format!("av_other_eq_{}.wav", std::process::id()));
+    tools::save_wav(&f, &real::Demo::reading(3.0, 20.0)).unwrap();
+    r.app.auto_eq_from(f.clone());
+    auto_eq_until(&mut r, "result");
+    std::fs::remove_file(&f).unwrap();
+    press(&mut r, "ae_use");
+    press(&mut r, "ae_ok");
+    assert_eq!(r.app.auto_eq_step(), "none");
+    // What is changed by hand in the new one is not lost either.
+    r.app.s.eq_bands[0].gain_db += 1.0;
+    let new = eq(&r);
+    assert_ne!(old.1, new.1);
+    press(&mut r, "eq_other");
+    assert_eq!((eq(&r), r.app.other_eq()), (old.clone(), Some(false)));
+    press(&mut r, "eq_other");
+    assert_eq!((eq(&r), r.app.other_eq()), (new, Some(true)));
+    // Another preset has another EQ.
+    r.app.s.preset = "custom:OTHER".into();
+    assert_eq!(r.app.other_eq(), None);
+}
+
+/// Nobody reads: it says so instead of making an EQ from nothing.
+#[test]
+fn auto_eq_of_silence_is_explained() {
+    let mut r = rig(AppPage::Chain);
+    let _mic = r.app.pretend_reading(&vec![1e-5; 48_000 * 4]);
+    for _ in 0..crate::autoeq::LINES.len() {
+        space(&mut r);
+    }
+    auto_eq_until(&mut r, "failed");
+    press(&mut r, "ae_again");
+    assert_eq!(r.app.auto_eq_step(), "intro");
 }
 
 /// To an app and back, with a change made by hand on the way, and never during a check.
@@ -739,5 +978,101 @@ fn no_text_touches_a_line_in_the_smallest_window() {
     assert!(columns.len() > 4);
     for (lane, words) in columns {
         assert!(words.right() <= lane.right() - 8.0, "{words:?} in {lane:?}");
+    }
+}
+
+/// The list of noise removers: a click on a row picks it, a click on a heading ranks the rows.
+/// The list, the sliders and the notes are all in view at the usual window size, and in the
+/// smallest one the list has its own column in.
+#[test]
+fn the_noise_page_needs_no_scrolling_at_the_usual_size() {
+    use crate::denoisers::RankBy;
+    let mut r = Rig::new(ChainView::Voice);
+    r.app.setup_step = None;
+    r.app.rv.demo = Some(real::Demo::new());
+    r.app.s.nv_profile_consent = Some(false);
+    let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+    r.app.select_box(id);
+    let fit = |r: &Rig, k: &str| r.ctx.data(|d| d.get_temp::<(Rect, Rect)>(egui::Id::unique(k))).unwrap();
+    for (no_nvidia, w, h) in [(false, 1440.0, 900.0), (true, 1440.0, 900.0), (false, 1240.0, 800.0)] {
+        r.size = egui::vec2(w, h);
+        r.app.ch.no_nvidia = no_nvidia;
+        for mode in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+            for by in [RankBy::Voice, RankBy::Delay, RankBy::Load] {
+                r.app.s.ns_mode = mode as u32;
+                r.app.ch.rank_by = by;
+                for _ in 0..4 {
+                    r.step(egui::Modifiers::NONE, vec![]);
+                }
+                let ((list, list_used), (rack, rack_used)) = (fit(&r, "list_fit"), fit(&r, "rack_fit"));
+                assert!(list_used.height() <= list.height() + 0.5, "{mode:?}: list {list_used:?} in {list:?}");
+                assert!(rack_used.height() <= rack.height() + 0.5, "{mode:?}: settings {rack_used:?} in {rack:?}");
+                assert!(list.right() < rack.left() && list.y_range() == rack.y_range() && list.width() == rack.width());
+            }
+        }
+    }
+}
+
+/// The heading in the Voice view and the box in the Boxes view name the chosen noise remover
+/// in full, so nobody takes one for another.
+#[test]
+fn the_chosen_noise_remover_is_named_uncut() {
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        for (w, h) in [(1440.0, 900.0), (1240.0, 800.0), (880.0, 540.0)] {
+            // The narrow column of the smallest window has room for the delay only.
+            if view == ChainView::Voice && w < 1000.0 {
+                continue;
+            }
+            let mut r = Rig::new(view);
+            r.app.setup_step = None;
+            r.app.rv.demo = Some(real::Demo::new());
+            r.app.s.nv_profile_consent = Some(false);
+            r.size = egui::vec2(w, h);
+            let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+            r.app.select_box(id);
+            let mut seen = std::collections::HashSet::new();
+            for mode in [NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+                r.app.s.ns_mode = mode as u32;
+                r.settle();
+                let (said, size) = r.ctx.data(|d| d.get_temp::<(String, f32)>(egui::Id::unique(("reading", id)))).unwrap();
+                println!("{view:?} {w}x{h}: {said} at {size:.2}");
+                let whole = |name: &str| said == format!("{name}, {:.0} ms", mode.nominal_delay_ms());
+                assert!(whole(mode.short()) || (view == ChainView::Boxes && whole(mode.tiny())), "{view:?} {w}x{h}: {said}");
+                assert!(size >= 6.9, "{view:?} {w}x{h}: {said} at {size}");
+                assert!(seen.insert(said.clone()), "two have the same name: {said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_list_of_noise_removers_picks_and_ranks() {
+    use crate::denoisers::RankBy;
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        let mut r = Rig::new(view);
+        r.app.setup_step = None;
+        r.app.rv.demo = Some(real::Demo::new());
+        r.app.ch.no_nvidia = true;
+        r.app.s.ns_mode = NsMode::Fast as u32;
+        let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+        r.app.select_box(id);
+        // Where the rows were before the app knew that there is no library.
+        r.ctx.data_mut(|d| d.remove::<Rect>(egui::Id::unique(("denoiser_at", NsMode::NvidiaRtx as u32))));
+        for _ in 0..30 {
+            r.step(egui::Modifiers::NONE, vec![]);
+        }
+        let row = |r: &Rig, m: NsMode| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("denoiser_at", m as u32))));
+        assert!(row(&r, NsMode::NvidiaRtx).is_none(), "not offered without its library");
+        let (fast, best) = (row(&r, NsMode::Fast).unwrap(), row(&r, NsMode::Best).unwrap());
+        assert!(fast.top() < best.top());
+        r.click(best.center());
+        assert_eq!(r.app.s.ns_mode, NsMode::Best as u32);
+        let load = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("rank_at", 2usize)))).unwrap();
+        r.click(load.center());
+        assert!(r.app.ch.rank_by == RankBy::Load);
+        assert!(row(&r, NsMode::Light).unwrap().top() < row(&r, NsMode::Fast).unwrap().top());
+        // What a take is lined up by follows the model that really runs.
+        r.app.s.ns_mode = NsMode::NvidiaRtx as u32;
+        assert_eq!(r.app.noise_mode(), NsMode::NvidiaRtx);
     }
 }

@@ -1,7 +1,8 @@
 //! Pictures of the window at an exact moment, drawn without a window or a graphics card. A
 //! screenshot of the running app can't be timed to one frame of a movement.
 //!
-//! `AV_SHOTS=<folder> cargo test --lib shots -- --ignored`
+//! `AV_SHOTS=<folder> cargo test --lib shots -- --ignored`; `AV_SHOT` picks one set (such as
+//! `noise`), `AV_THEME` dark or light.
 
 use super::boxes_tests::Rig;
 use super::*;
@@ -203,8 +204,9 @@ fn shots() {
     std::fs::create_dir_all(&dir).unwrap();
     let only = std::env::var("AV_SHOT").unwrap_or_default();
     let wants = |k: &str| only.is_empty() || only == k;
+    let one_theme = std::env::var("AV_THEME").unwrap_or_default();
     let sizes = [("", egui::vec2(1440.0, 900.0), 1.0), ("-small", egui::vec2(880.0, 540.0), 1.0), ("-75", egui::vec2(1440.0, 900.0), 0.75), ("-150", egui::vec2(1440.0, 900.0), 1.5)];
-    for (th, theme) in [("dark", Theme::Dark), ("light", Theme::Light)] {
+    for (th, theme) in [("dark", Theme::Dark), ("light", Theme::Light)].into_iter().filter(|t| one_theme.is_empty() || one_theme == t.0) {
         for (tag, size, scale) in sizes {
             if wants("tabs") {
                 // The size is in points, which are bigger at a bigger app size.
@@ -327,6 +329,65 @@ fn shots() {
                 }
             }
         }
+        if wants("autoeq") {
+            // `AV_WAV=<speech at 48 kHz>` instead of the made-up voice.
+            let mut x = Vec::new();
+            match std::env::var_os("AV_WAV") {
+                Some(f) => crate::record::read_blocks(f.as_ref(), &mut |b| { x.extend_from_slice(b); Ok(()) }).unwrap(),
+                None => x = real::Demo::reading(3.0, 34.0),
+            }
+            let f = std::env::temp_dir().join(format!("av_autoeq_shot_{}.wav", std::process::id()));
+            tools::save_wav(&f, &x).unwrap();
+            for (tag, size) in [("", egui::vec2(1440.0, 900.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                s.r.app.selected_node_id = s.r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-autoeq-button"), None, 1);
+                s.r.app.open_auto_eq();
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-autoeq-intro"), None, 1);
+                for (secs, name) in [(2, "quiet"), (7, "line-1"), (16, "later")] {
+                    let _mic = s.r.app.pretend_reading(&x[..secs * 48_000]);
+                    s.steps(40);
+                    s.shot(&format!("{th}{tag}-autoeq-{name}"), None, 1);
+                }
+                s.r.app.auto_eq_from(f.clone());
+                super::pages_tests::auto_eq_until(&mut s.r, "result");
+                s.shot(&format!("{th}{tag}-autoeq-result"), None, 1);
+                let at = s.rect("tool", "ae_use").center();
+                s.r.click(at);
+                s.shot(&format!("{th}{tag}-autoeq-used"), None, 1);
+                let at = s.rect("tool", "ae_ok").center();
+                s.r.click(at);
+                s.shot(&format!("{th}{tag}-autoeq-old"), None, 1);
+            }
+            std::fs::remove_file(&f).unwrap();
+        }
+        if wants("way") {
+            for (tag, size) in [("", egui::vec2(1280.0, 800.0)), ("-start", egui::vec2(1080.0, 660.0)), ("-small", egui::vec2(880.0, 540.0))] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                let a = &mut s.r.app;
+                a.inputs = vec!["Microphone (USB Audio)".into(), "CABLE Output (VB-Audio Virtual Cable)".into()];
+                a.outputs = vec!["Headphones (USB Audio)".into(), "CABLE Input (VB-Audio Virtual Cable)".into()];
+                (a.plugin_mic, a.s.mic_plugin) = (Some("Microphone (USB Audio)".into()), false);
+                (a.s.output_device, a.s.input_device) = ("CABLE Input (VB-Audio Virtual Cable)".into(), "Microphone (USB Audio)".into());
+                s.voice();
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-way-cable"), None, 1);
+                for (i, name) in [(1usize, "no-cable-card"), (0, "cable-card")] {
+                    s.r.app.menu = None;
+                    s.r.rest();
+                    let at = s.r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i)))).unwrap().center();
+                    s.r.click(at);
+                    s.r.settle();
+                    s.shot(&format!("{th}{tag}-way-{name}"), None, 1);
+                }
+                s.r.app.menu = None;
+                (s.r.app.page, s.r.app.settings_section) = (AppPage::Workspaces, SettingsSection::Audio);
+                s.r.rest();
+                s.shot(&format!("{th}{tag}-way-settings"), None, 1);
+            }
+        }
         if wants("moves") {
             let size = egui::vec2(1440.0, 900.0);
             let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
@@ -373,6 +434,58 @@ fn shots() {
             s.r.app.settings_section = SettingsSection::Mute;
             s.steps(4);
             s.shot(&format!("{th}-settings-list-sliding"), Some(Rect::from_min_size(Pos2::new(0.0, 52.0), egui::vec2(300.0, 460.0))), 1);
+        }
+        if wants("noise") {
+            use crate::denoisers::RankBy;
+            for (vn, view) in [("voice", ChainView::Voice), ("boxes", ChainView::Boxes)] {
+                let mut s = Studio::new(&dir, theme, view, egui::vec2(1440.0, 900.0), 1.0);
+                let id = s.r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+                s.r.app.select_box(id);
+                s.voice();
+                for (bn, by) in [("voice", RankBy::Voice), ("delay", RankBy::Delay), ("load", RankBy::Load)] {
+                    s.r.app.ch.rank_by = by;
+                    s.steps(3);
+                    s.shot(&format!("{th}-{vn}-by-{bn}"), None, 1);
+                }
+                s.r.app.ch.rank_by = RankBy::Voice;
+                s.steps(3);
+                let at = |s: &Studio, m: NsMode| s.r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("denoiser_at", m as u32)))).unwrap().center();
+                let row = at(&s, NsMode::Best);
+                s.mouse(row);
+                s.r.time += 1.0;
+                s.steps(20);
+                s.shot(&format!("{th}-{vn}-hover"), None, 1);
+                s.mouse(Pos2::new(5.0, 5.0));
+                s.r.app.s.nv_profile_consent = Some(false);
+                s.r.app.s.ns_mode = NsMode::NvidiaRtxDereverb as u32;
+                // New sound, so the waves are lined up by its delay.
+                s.voice();
+                s.shot(&format!("{th}-{vn}-nvidia"), None, 1);
+                s.r.app.s.ns_mode = NsMode::Best as u32;
+                s.r.app.ch.no_nvidia = true;
+                s.steps(20);
+                s.shot(&format!("{th}-{vn}-no-nvidia"), None, 1);
+                s.r.app.ch.no_nvidia = false;
+                // `edge` is about the narrowest with the list in a column of its own.
+                for (tag, w, h) in [("edge", 1240.0, 800.0), ("medium", 1100.0, 700.0), ("small", 880.0, 540.0)] {
+                    s.r.size = egui::vec2(w, h);
+                    s.r.settle();
+                    s.shot(&format!("{th}-{vn}-{tag}"), None, 1);
+                    if tag == "edge" {
+                        // The longest short name, where there is the least room for it.
+                        s.r.app.s.ns_mode = NsMode::Fast as u32;
+                        s.r.settle();
+                        if view == ChainView::Boxes {
+                            s.mouse(Pos2::new(330.0, 330.0));
+                            s.r.time += 1.0;
+                            s.steps(20);
+                        }
+                        s.shot(&format!("{th}-{vn}-edge-low-latency"), None, 1);
+                        s.mouse(Pos2::new(5.0, 5.0));
+                        s.r.app.s.ns_mode = NsMode::Best as u32;
+                    }
+                }
+            }
         }
         if wants("chain") {
             for (name, view) in [("voice", ChainView::Voice), ("boxes", ChainView::Boxes)] {

@@ -81,6 +81,17 @@ fn hearing_without_effects_is_for_comparing_only() {
 }
 
 #[test]
+fn without_effects_is_as_quiet_as_the_boosts_make_it() {
+    let mut r = rig(Some("{b}"));
+    let dot = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("phones_band", 2usize)))).unwrap().center();
+    r.drag(dot, dot + egui::vec2(0.0, -80.0));
+    press(&mut r, "phones_plain");
+    let s = sent().unwrap();
+    assert!(s.on && s.eq[0].gain < -1.0 && s.eq[1..].iter().all(|b| b.gain == 0.0), "{s:?}");
+    assert!(!s.correction_on && !s.bass_on && !s.levelling_on && !s.room().on);
+}
+
+#[test]
 fn leaving_the_page_never_leaves_the_plain_sound_on() {
     let mut r = rig(Some("{b}"));
     press(&mut r, "phones_plain");

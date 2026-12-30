@@ -11,6 +11,8 @@ use super::*;
 use crate::chain::{box_h, box_space, fit_view, snap_to_grid, BOX_H, BOX_W, GRID, ZOOM};
 
 const HEAD_H: f32 = 28.0;
+/// Text in a box is no smaller than this where it fits, however far it is zoomed out.
+const SMALLEST: f32 = 7.0;
 /// Height of the pins below the top of a box.
 const PIN_Y: f32 = 50.0;
 /// Half the length of a pin, so how far it sticks out of the box.
@@ -473,7 +475,12 @@ impl VoiceApp {
                     self.s.muted = !self.s.muted;
                 }
             }
-            let _ = resp.on_hover_text(what);
+            // The box itself may only have room for the short name.
+            let _ = if n.kind == BlueprintKind::Denoise && self.noise_mode() != NsMode::Off {
+                resp.on_hover_text(format!("{what}\n{}", self.noise_mode().label()))
+            } else {
+                resp.on_hover_text(what)
+            };
             if sw {
                 let at = Pos2::new(rect.right() - 46.0 * z, head.center().y - 10.0 * z);
                 if canvas_rect.contains(at) && switch_with(ui, p, pal, ("box", n.id), at, z, self.stage_on(n.kind)) {
@@ -659,10 +666,12 @@ impl VoiceApp {
             _ => (pal.slate(), light),
         };
         p.rect_filled(head, 0.0, fill);
-        let fs = (13.0 * z).max(6.0);
         let sw = Self::has_switch(n.kind);
         let room = head.width() - (if sw { 58.0 } else { 20.0 }) * z;
         let name = stage_words(n.kind).0;
+        // Zoomed out, a little bigger than the rest, where it fits.
+        let big = (13.0 * z).max(SMALLEST);
+        let fs = fit_font_size(measure_mono_text_w(ui, name, big), room, big, (13.0 * z).max(6.0));
         p.text(Pos2::new(rect.left() + 10.0 * z, head.center().y), egui::Align2::LEFT_CENTER, cut_text(p, name, fs, room), mono(fs), fg);
         // The key setting, between the names of the pins
         let reading = if n.kind == BlueprintKind::Studio {
@@ -675,9 +684,22 @@ impl VoiceApp {
             "Not wired".to_string()
         };
         let row_y = rect.top() + (HEAD_H + 21.0) * z;
-        let (l, r) = (rect.left() + if has_in { 34.0 } else { 10.0 } * z, rect.right() - if has_out { 40.0 } else { 10.0 } * z);
-        let fs = fit_font_size(measure_mono_text_w(ui, &reading, 13.0) * z, r - l, 13.0 * z, 9.5 * z);
+        // The pins have no names when zoomed out.
+        let (pin_l, pin_r) = if z >= 0.5 { (34.0, 40.0) } else { (14.0, 14.0) };
+        let (l, r) = (rect.left() + if has_in { pin_l } else { 10.0 } * z, rect.right() - if has_out { pin_r } else { 10.0 } * z);
+        let fit = |t: &str| fit_font_size(measure_mono_text_w(ui, t, big), r - l, big, 9.0 * z);
+        let reading = if n.kind == BlueprintKind::Denoise && place.is_some() && self.noise_mode() != NsMode::Off && self.stage_on(n.kind) && fit(&reading) < 7.5 {
+            format!("{}, {:.0} ms", self.noise_mode().tiny(), self.noise_mode().nominal_delay_ms())
+        } else {
+            reading
+        };
+        let fs = fit(&reading);
         p.text(Pos2::new((l + r) * 0.5, row_y), egui::Align2::CENTER_CENTER, cut_text(p, &reading, fs, r - l + 1.0), mono(fs), if on { pal.ink } else { pal.faint() });
+        #[cfg(test)]
+        {
+            let shown = cut_text(p, &reading, fs, r - l + 1.0);
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("reading", n.id)), (shown, fs)));
+        }
         if z >= 0.5 {
             let f = mono(10.0 * z);
             if has_in {

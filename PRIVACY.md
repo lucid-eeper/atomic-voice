@@ -8,6 +8,7 @@ Atomic Voice is a free, open-source Windows app. It processes your microphone on
 - **Audio:** Microphone capture, noise suppression (RNNoise, DeepFilterNet3, NVIDIA RTX when installed), EQ, dynamics, monitoring and recording all run on your PC. Atomic Voice never uploads your audio.
 - **Speech recognition (Voice Follow):** The script follower uses an offline speech model on your PC, or Windows' built-in offline speech recognizer. Atomic Voice does not send your speech anywhere.
 - **Voice check:** While you read the test lines, your voice is kept in memory only. When it is done, two short sound files (before and after) are saved in your Windows temp folder so you can listen to them. They are deleted when you close the voice check, use its settings or quit the app. If the app crashes, they are deleted the next time it opens. What stays is the preset with your settings, not your voice.
+- **Auto EQ:** The same as the voice check: your reading is kept in memory, and up to three short sound files are saved in your Windows temp folder so you can compare before and after. They are deleted when you close it, use the EQ or quit the app. What stays is the EQ, not your voice.
 - **Script check:** Listens to a take you already recorded with an offline speech model on your PC and compares the words with your script. The list of findings is kept in memory only and is gone when you close it. The take itself is not changed.
 - **EDIT clean-up:** Pauses, breaths and mouth clicks are found and changed on your PC. Your original file is not changed.
 - **Headphone corrections:** The list of headphone models comes with the app. Searching it and picking your model happens on your PC, and nothing is looked up online.
@@ -20,7 +21,7 @@ Atomic Voice is a free, open-source Windows app. It processes your microphone on
 ## Changes the app can make to your PC
 Besides its own files, Atomic Voice only changes these, and only in the cases listed:
 
-- **NVIDIA driver setting (only if you allow it):** the first time you use an RTX noise mode, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Power management mode: Prefer maximum performance" for `AtomicVoice.exe`, to stop RTX dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and it is removed when you turn it off or uninstall, or at the next start after you switch to a non-RTX mode.
+- **NVIDIA driver setting (only if you allow it):** the first time you use an NVIDIA noise remover, the app asks whether it may add an NVIDIA driver profile named "Atomic Voice" that sets "Power management mode: Prefer maximum performance" for `AtomicVoice.exe`, to stop dropouts. It is only added when you press Allow (or turn it on in Settings → Audio), and it is removed when you turn it off or uninstall, or at the next start after you switch to another noise remover.
 - **FlexASIO settings:** if you use the FlexASIO driver and change its settings in Atomic Voice, the app writes `%USERPROFILE%\FlexASIO.toml` (the file FlexASIO reads). A file it did not write is first kept once as `FlexASIO.toml.bak`.
 - **Start with Windows:** when this is on (Settings → General), the app adds a value named `Voice` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Turning it off, or uninstalling, removes it.
 

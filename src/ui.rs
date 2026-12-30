@@ -53,6 +53,8 @@ mod boxes;
 mod book;
 #[path = "ui_tools.rs"]
 mod tools;
+#[path = "ui_autoeq.rs"]
+mod autoeq_ui;
 #[path = "ui_tidy.rs"]
 mod tidy_ui;
 #[path = "ui_words.rs"]
@@ -335,6 +337,8 @@ pub struct VoiceApp {
     selected_nodes: Vec<u32>,
     marquee_start: Option<Pos2>,
     clipboard_graph: Option<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    /// The EQ from before the automatic one, or the automatic one while that is in use.
+    eq_other: Option<autoeq_ui::OtherEq>,
     undo_stack: Vec<GraphStep>,
     redo_stack: Vec<GraphStep>,
     drag_undo_pushed: bool,
@@ -664,6 +668,7 @@ impl VoiceApp {
             selected_nodes: vec![3],
             marquee_start: None,
             clipboard_graph: None,
+            eq_other: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_undo_pushed: false,
@@ -1432,6 +1437,16 @@ impl VoiceApp {
         self.last_take = Some(res);
     }
 
+    /// The noise remover at work. A chosen NVIDIA one that did not load runs as
+    /// DeepFilterNet3 Low Latency, which has another delay.
+    fn noise_mode(&self) -> NsMode {
+        let m = NsMode::from_u32(self.s.ns_mode);
+        match &self.state {
+            EngineState::Running { info, stats, .. } if !info.rtx_loaded || stats.nvidia_failed.load(Ordering::Relaxed) => m.without_nvidia(),
+            _ => m,
+        }
+    }
+
     fn toggle_recording(&mut self) {
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -1447,7 +1462,7 @@ impl VoiceApp {
                 let mode = if self.s.bypass || !self.s.active_chain().contains(&crate::params::StageKind::Denoise) {
                     NsMode::Off
                 } else {
-                    NsMode::from_u32(self.s.ns_mode)
+                    self.noise_mode()
                 };
                 let spec = record::TakeSpec {
                     dir: self.rec_dir(),

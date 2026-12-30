@@ -319,7 +319,9 @@ pub fn slice(h: &StageHistory, c: Column, row: i64) -> Option<Slice> {
                 (s.cut_lo, s.cut_hi) = (p.lo, p.hi);
                 s.lo = s.lo.max(lo);
                 s.hi = s.hi.min(hi);
-                s.rms = s.rms.min(h.rms_around(clean, row + lag, RMS_REACH));
+                // The newest rows have no cleaned sound yet; the last there is stands in.
+                let there = (row + lag).min(h.head() as i64 - 1);
+                s.rms = s.rms.min(h.rms_around(clean, there, RMS_REACH));
             }
         }
     } else if c.before != c.track {
@@ -473,6 +475,19 @@ mod tests {
         assert!(mic.rms <= 0.0101);
         // The very newest rows have no cleaned sound yet: they still get a sensible picture.
         assert!(slice(&h, c[0], 29).is_some());
+    }
+
+    /// The NVIDIA ones run 17 rows behind, more than the level of a row looks around.
+    #[test]
+    fn the_newest_rows_keep_their_level_with_a_long_delay() {
+        let (h, mut tap) = (StageHistory::default(), StageTap::default());
+        feed(&mut tap, &h, 60, &[(TRACK_MIC, 0.2), (StageKind::Denoise as usize, 0.01)]);
+        let c = columns(&[StageKind::Denoise], Some((0, crate::params::NsMode::NvidiaRtx.delay_samples())));
+        assert_eq!(c[1].lag, 17);
+        for row in 20..60 {
+            let s = slice(&h, c[0], row).unwrap();
+            assert!((s.rms - 0.01).abs() < 1e-3, "row {row}: {}", s.rms);
+        }
     }
 
     /// An effect that was just added shows the sound of the step before it, not a hole.

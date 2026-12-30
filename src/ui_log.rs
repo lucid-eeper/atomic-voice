@@ -128,12 +128,12 @@ impl VoiceApp {
             ("high cut", if s.highcut_on { format!("{:.0} Hz", s.highcut_hz) } else { "off".into() }),
             ("noise removal", NsMode::from_u32(s.ns_mode).label().to_string()),
             ("noise removal strength", db(s.ns_strength_db)),
-            ("RTX intensity", format!("{:.2}", s.ns_rtx_intensity)),
+            ("NVIDIA noise removal amount", format!("{:.2}", s.ns_rtx_intensity)),
             ("gate", if s.gate_on { format!("on, threshold {}", db(s.gate_threshold_db)) } else { "off".into() }),
             ("EQ", on_off(s.eq_on)),
             ("de-esser", on_off(s.deesser_on)),
             ("compressor", if s.comp_on { format!("on, threshold {}, ratio {:.1}", db(s.comp_threshold_db), s.comp_ratio) } else { "off".into() }),
-            ("limiter ceiling", db(s.limiter_ceiling_db)),
+            ("limiter", if s.limiter_on { format!("on, ceiling {}", db(s.limiter_ceiling_db)) } else { "off".into() }),
             ("output gain", db(s.output_gain_db)),
             ("monitor", if s.monitor_on { format!("on, {}, {}", db(s.monitor_gain_db), if s.monitor_processed { "processed" } else { "dry" }) } else { "off".into() }),
             ("voice effects", if s.fx_on { crate::params::VoicePreset::from_u32(s.fx_preset).label().to_string() } else { "off".into() }),
@@ -264,7 +264,7 @@ impl VoiceApp {
         let nv = crate::nvafx::NvDenoiser::is_available();
         #[cfg(not(windows))]
         let nv = false;
-        applog::event("system", format!("NVIDIA RTX noise removal available: {}", if nv { "yes" } else { "no" }));
+        applog::event("system", format!("NVIDIA noise removal available: {}", if nv { "yes" } else { "no" }));
         applog::event("app", format!("Opened{}", if std::env::args().any(|a| a == "--minimized") { " in the tray (started with Windows)" } else { "" }));
     }
 
@@ -315,7 +315,7 @@ impl VoiceApp {
                     applog::event(
                         "audio",
                         format!(
-                            "Audio running. Mic {} [{}]; virtual mic {} [{}]; monitor {}; DeepFilterNet loaded {}; RTX loaded {}",
+                            "Audio running. Mic {} [{}]; virtual mic {} [{}]; monitor {}; DeepFilterNet loaded {}; NVIDIA noise removal loaded {}",
                             info.input_name,
                             info.input_config,
                             info.cable_name,

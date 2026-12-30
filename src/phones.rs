@@ -2,9 +2,25 @@
 //! correction. The sound itself is made by the plugin (`apo/src/player.rs`), which runs in
 //! Windows also while the app is closed.
 
-use atomic_voice_apo::sound::{Band, Kind, Sound, BASS_HZ, BASS_MAX, CORRECTION, EQ};
+use atomic_voice_apo::sound::{curve_freqs, Band, Kind, Sound, BASS_HZ, BASS_MAX, CORRECTION, EQ};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+
+/// How much louder the filters make music, in dB, with the room kept for the boosts. Never above 0.
+/// Each part counts as much as the ear hears of it (the weighting of ITU-R BS.1770), for sound
+/// that gets weaker towards the highs, as music does. Levelling isn't in it: that follows the sound.
+pub fn loudness(sound: &Sound, rate: f32) -> f32 {
+    let filters = sound.filters();
+    let ear = Band { kind: Kind::HighShelf, freq: 1682.0, gain: 4.0, q: 0.7 };
+    let (mut before, mut after) = (0.0, 0.0);
+    for f in curve_freqs().filter(|f| *f < rate * 0.49) {
+        let deep = f * f / (f * f + 38.0 * 38.0);
+        let part = 10f32.powf((ear.db_at(f, rate) - 1.5 * (f / 1000.0).log2()) / 10.0) * deep * deep;
+        before += part;
+        after += part * 10f32.powf(filters.iter().map(|b| b.db_at(f, rate)).sum::<f32>() / 10.0);
+    }
+    (10.0 * (after / before).log10() - sound.headroom(rate)).min(0.0)
+}
 
 /// One filter as it is saved: kind (0 low shelf, 1 peak, 2 high shelf), Hz, dB, width.
 pub type Saved = (u8, f32, f32, f32);
@@ -124,6 +140,20 @@ impl Phones {
     /// What the app's own 3D plays by. The plugin's own is in `sound`.
     pub fn room(&self) -> atomic_voice_apo::room::Settings {
         atomic_voice_apo::room::Settings { on: self.on && self.room_on, head: self.head.min(atomic_voice_apo::room::HEADS - 1), stereo: self.room_stereo }
+    }
+
+    /// The sound without the effects, but as loud as with them: the louder of two sounds seems
+    /// better, and room for the boosts makes the effects quieter. `loudness` is [`loudness`].
+    pub fn without(&self, loudness: f32) -> Sound {
+        let mut plain = Sound { room_on: false, ..Sound::default() };
+        if self.on && loudness < 0.0 {
+            // A shelf that starts below hearing turns everything down, with no need for a new plugin.
+            plain.eq[0] = Band { kind: Kind::HighShelf, freq: 20.0, gain: loudness.max(-24.0), q: 0.7 };
+            plain.eq_on = true;
+        } else {
+            plain.on = false;
+        }
+        plain
     }
 
     /// Takes a correction from the list; `None` for none.
@@ -557,6 +587,57 @@ mod tests {
         assert_eq!(s.correction[10].gain, 0.0);
         p.correct(None);
         assert!(!p.sound().correction_on && p.model.is_empty());
+    }
+
+    /// Sound shaped like music, through the plugin's own player, measured as the ear hears it.
+    #[test]
+    fn comparing_plays_both_at_the_same_loudness() {
+        use atomic_voice_apo::player::Player;
+        let heard = |s: &Sound| {
+            // Tones all over the range, weaker towards the highs.
+            let tones: Vec<(f64, f64)> = curve_freqs().step_by(3).map(|f| (std::f64::consts::TAU * f as f64 / 48_000.0, 0.01 * 10f64.powf(-0.075 * (f as f64 / 1000.0).log2()))).collect();
+            let mut x: Vec<f32> = (0..48_000 * 2).flat_map(|i| [tones.iter().enumerate().map(|(k, (w, a))| a * (w * i as f64 + (k * k) as f64).sin()).sum::<f64>() as f32; 2]).collect();
+            Player::new(48_000.0, 2, s).run(&mut x);
+            // What the ear hears, with the two filters of BS.1770 at 48 kHz.
+            let mut y: Vec<f64> = x.iter().step_by(2).map(|v| *v as f64).collect();
+            for (b, a) in [
+                ([1.53512485958697, -2.69169618940638, 1.19839281085285], [-1.69065929318241, 0.73248077421585]),
+                ([1.0, -2.0, 1.0], [-1.99004745483398, 0.99007225036621]),
+            ] {
+                let (mut z1, mut z2) = (0.0, 0.0);
+                for v in &mut y {
+                    let out = b[0] * *v + z1;
+                    z1 = b[1] * *v - a[0] * out + z2;
+                    z2 = b[2] * *v - a[1] * out;
+                    *v = out;
+                }
+            }
+            let half = &y[y.len() / 2..];
+            10.0 * (half.iter().map(|v| v * v).sum::<f64>() / half.len() as f64).log10() as f32
+        };
+        let m = Models::load();
+        for name in ["Kiwi Ears Cadenza II", "Razer BlackShark V2"] {
+            let mut p = Phones { on: true, ..Phones::default() };
+            p.correct(Some((name, &m.corrections(m.at(name).unwrap())[0])));
+            p.bass_on = name.starts_with("Razer");
+            p.bass = 9.0;
+            let with = p.sound();
+            let without = p.without(loudness(&with, 48_000.0));
+            let (a, b, plain) = (heard(&with), heard(&without), heard(&p.without(0.0)));
+            assert!(a < plain - 2.0, "{name}: {a} dB with, {plain} dB before");
+            assert!((a - b).abs() < 0.7, "{name}: {a} dB with, {b} dB without");
+            assert!(!without.room().on && Sound::read(&without.write()) == Some(without));
+        }
+        let mut p = Phones { on: true, ..Phones::default() };
+        p.correct(None);
+        (p.eq_on, p.bass_on) = (false, false);
+        let flat = loudness(&p.sound(), 48_000.0);
+        assert!(flat.abs() < 1e-3, "{flat}");
+        // Everything we hear goes down alike.
+        let s = p.without(-4.0);
+        for f in [40.0, 100.0, 1000.0, 15_000.0] {
+            assert!((s.eq[0].db_at(f, 48_000.0) + 4.0).abs() < 0.4, "{f} Hz: {}", s.eq[0].db_at(f, 48_000.0));
+        }
     }
 
     #[test]
