@@ -10,7 +10,7 @@ use rtrb::{Consumer, RingBuffer};
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 
-const RATE: usize = 48_000;
+pub(super) const RATE: usize = 48_000;
 /// Reading stops by itself after this long.
 const READ_MAX: f32 = 40.0;
 /// Shown name of the saved settings.
@@ -18,6 +18,7 @@ const MY_VOICE: &str = "MY VOICE";
 
 pub(super) enum Tool {
     Voice(VoiceStep),
+    AutoEq(autoeq_ui::EqStep),
     Script(ScriptCheck),
     Tidy(tidy_ui::Tidy),
     Redo(redo_ui::Redo),
@@ -76,8 +77,9 @@ pub(super) struct Again {
 /// Quiet for this long after the last word ends the recording.
 const DONE_AFTER: Duration = Duration::from_millis(1_400);
 
-/// The two sound files of the voice check. They are the person's voice: gone when no longer needed.
-pub(super) struct Recordings([PathBuf; 2]);
+/// The sound files of the voice check and the automatic EQ. They are the person's voice: gone
+/// when no longer needed.
+pub(super) struct Recordings(pub(super) Vec<PathBuf>);
 
 impl Drop for Recordings {
     fn drop(&mut self) {
@@ -124,7 +126,7 @@ impl Drop for ScriptCheck {
     }
 }
 
-fn rms_db(x: &[f32]) -> f32 {
+pub(super) fn rms_db(x: &[f32]) -> f32 {
     10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).max(1e-12).log10()
 }
 
@@ -157,7 +159,7 @@ fn heard_wav(f: &Path) -> anyhow::Result<PathBuf> {
     Ok(crate::edit::open_now(f, &|_| true)?.wav)
 }
 
-fn save_wav(path: &Path, x: &[f32]) -> Result<(), String> {
+pub(super) fn save_wav(path: &Path, x: &[f32]) -> Result<(), String> {
     let spec = hound::WavSpec { channels: 1, sample_rate: RATE as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
     for &v in x {
@@ -265,7 +267,7 @@ impl VoiceApp {
         }
     }
 
-    /// Testing aid (test profile only): `AV_TOOL=voice`, `AV_TOOL=advice:<wav>` or
+    /// Testing aid (test profile only): `AV_TOOL=voice`, `AV_TOOL=eq`, `AV_TOOL=eq:<wav>`, `AV_TOOL=advice:<wav>` or
     /// `AV_TOOL=script:<wav>` opens a tool at the start.
     pub(super) fn open_test_tool(&mut self) {
         let Some(t) = std::env::var("AV_TOOL").ok().filter(|_| std::env::var_os("AV_TEST_PROFILE").is_some()) else { return };
@@ -278,6 +280,7 @@ impl VoiceApp {
                 });
                 self.tool = Some(Tool::Voice(VoiceStep::Work(rx)));
             }
+            Some(("eq", f)) => self.auto_eq_from(f.into()),
             Some(("script", f)) => {
                 self.open_script_check(f.into(), "Take 1".into());
                 if let Some(Tool::Script(c)) = &mut self.tool {
@@ -285,6 +288,7 @@ impl VoiceApp {
                 }
             }
             None if matches!(t.as_str(), "tidy" | "tidied" | "redo") => {} // opens with the file, see `tick_edit`
+            None if t == "eq" => self.open_auto_eq(),
             None if t == "words" => self.open_words(),
             None if t == "book" => self.open_bookout(),
             None if t == "apps" => {
@@ -319,6 +323,7 @@ impl VoiceApp {
         };
         ctx.request_repaint_after(Duration::from_millis(match &tool {
             Tool::Voice(VoiceStep::Listen { .. }) => 33,
+            Tool::AutoEq(e) => e.every(),
             Tool::Tidy(t) if t.working() => 60,
             Tool::Redo(t) if t.working() => 60,
             Tool::Book(t) if t.working() => 60,
@@ -338,6 +343,7 @@ impl VoiceApp {
             let inner = bx.shrink(28.0);
             close |= match &mut tool {
                 Tool::Voice(step) => self.voice_check_ui(ui, pal, inner, step),
+                Tool::AutoEq(step) => self.auto_eq_ui(ui, pal, inner, step),
                 Tool::Script(c) => self.script_check_ui(ui, pal, inner, c),
                 Tool::Tidy(t) => self.tidy_ui(ui, pal, inner, t),
                 Tool::Redo(t) => self.redo_ui(ui, pal, inner, t),
@@ -559,7 +565,7 @@ impl VoiceApp {
 
     fn advice_step(mut a: Advice) -> VoiceStep {
         let dir = std::env::temp_dir();
-        let files = Recordings(["before", "after"].map(|n| dir.join(format!("atomic-voice-check-{}-{n}.wav", std::process::id()))));
+        let files = Recordings(["before", "after"].map(|n| dir.join(format!("atomic-voice-check-{}-{n}.wav", std::process::id()))).into());
         for (f, x) in files.0.iter().zip([std::mem::take(&mut a.before), std::mem::take(&mut a.after)]) {
             if let Err(e) = save_wav(f, &x) {
                 return VoiceStep::Failed(format!("Could not save the recording to listen to: {e}"));
@@ -714,10 +720,10 @@ pub(super) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let files = [dir.join("a.wav"), dir.join("b.wav")];
         files.iter().for_each(|f| save_wav(f, &[0.1; 100]).unwrap());
-        drop(Recordings(files.clone()));
+        drop(Recordings(files.to_vec()));
         assert!(files.iter().all(|f| !f.exists()));
         // Already gone: nothing to wait for.
-        drop(Recordings(files));
+        drop(Recordings(files.to_vec()));
         let (left, other) = (dir.join("atomic-voice-check-1-after.wav"), dir.join("my-take.wav"));
         [&left, &other].iter().for_each(|f| save_wav(f, &[0.1; 100]).unwrap());
         delete_old_recordings(&dir, Duration::from_secs(3600));

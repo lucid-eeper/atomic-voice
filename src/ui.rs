@@ -53,6 +53,8 @@ mod boxes;
 mod book;
 #[path = "ui_tools.rs"]
 mod tools;
+#[path = "ui_autoeq.rs"]
+mod autoeq_ui;
 #[path = "ui_tidy.rs"]
 mod tidy_ui;
 #[path = "ui_words.rs"]

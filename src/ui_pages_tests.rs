@@ -457,6 +457,95 @@ fn opening_another_page_closes_the_tool() {
     assert!(r.app.tool.is_none());
 }
 
+fn space(r: &mut Rig) {
+    for pressed in [true, false] {
+        r.step(NONE, vec![Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: NONE }]);
+    }
+}
+
+/// Waits for the thread behind the automatic EQ.
+pub(super) fn auto_eq_until(r: &mut Rig, step: &str) {
+    for _ in 0..3000 {
+        r.step(NONE, vec![]);
+        if r.app.auto_eq_step() == step {
+            return r.rest();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} instead of {step}", r.app.auto_eq_step());
+}
+
+/// Read the lines, hear the result, change it, use it, and go back.
+#[test]
+fn auto_eq_from_the_first_line_to_the_last_button() {
+    // The sound is made, but not played on this PC.
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    r.app.s.eq_bands[1].gain_db = 4.5;
+    // No EQ in the chain: it is added when it is used, not before.
+    let eq = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+    r.app.delete_node_no_undo(eq, true);
+    r.rest();
+    let before = r.app.s.clone();
+    r.app.open_auto_eq();
+    r.rest();
+    assert_eq!(r.app.auto_eq_step(), "intro");
+    let x = real::Demo::reading(3.0, 60.0);
+    let mut mic = r.app.pretend_reading(&x[..48_000]);
+    r.step(NONE, vec![]);
+    assert!(r.words().iter().any(|w| w == "STAY QUIET"));
+    let mut said = 48_000;
+    let mut seen = Vec::new();
+    while r.app.auto_eq_step() == "listen" {
+        let to = (said + 4_800).min(x.len());
+        assert!(said < to, "it ends by itself: {:?}", r.words());
+        x[said..to].iter().for_each(|v| mic.push(*v).unwrap());
+        said = to;
+        let words = r.words();
+        seen.extend(crate::autoeq::LINES.iter().position(|l| words.iter().any(|w| w == l)));
+    }
+    assert!(seen.is_sorted() && seen.last() >= Some(&5), "one line after the other: {seen:?}");
+    auto_eq_until(&mut r, "result");
+    assert_eq!(format!("{:?}", r.app.s), format!("{before:?}"), "nothing changes until it is used");
+    let (points, files) = r.app.auto_eq_result();
+    let (first, files) = (points.to_vec(), files.to_vec());
+    assert!(!first.is_empty() && files[0].exists() && files[1].exists());
+    // Another style is another curve, made in the other file.
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_style", 2usize)))).unwrap().center();
+    r.click(at);
+    auto_eq_until(&mut r, "result");
+    let warm = r.app.auto_eq_result().0.to_vec();
+    assert!(warm != first && files[2].exists());
+    press(&mut r, "ae_play");
+    assert!(r.app.player.is_playing());
+    let at = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "ae_which", 0usize)))).unwrap().center();
+    r.click(at);
+    assert!(r.app.player.is_playing(), "it goes on with the other one");
+    space(&mut r);
+    assert!(!r.app.player.is_playing());
+    press(&mut r, "ae_use");
+    assert_eq!(r.app.auto_eq_step(), "used");
+    assert!(files.iter().all(|f| !f.exists()), "the voice is not kept");
+    assert_eq!(r.app.s.eq_bands, warm);
+    assert!(r.app.s.active_chain().contains(&crate::params::StageKind::Eq));
+    press(&mut r, "ae_undo");
+    assert_eq!(r.app.auto_eq_step(), "none");
+    assert_eq!(format!("{:?}", r.app.s), format!("{before:?}"));
+}
+
+/// Nobody reads: it says so instead of making an EQ from nothing.
+#[test]
+fn auto_eq_of_silence_is_explained() {
+    let mut r = rig(AppPage::Chain);
+    let _mic = r.app.pretend_reading(&vec![1e-5; 48_000 * 4]);
+    for _ in 0..crate::autoeq::LINES.len() {
+        space(&mut r);
+    }
+    auto_eq_until(&mut r, "failed");
+    press(&mut r, "ae_again");
+    assert_eq!(r.app.auto_eq_step(), "intro");
+}
+
 /// To an app and back, with a change made by hand on the way, and never during a check.
 #[test]
 fn an_app_brings_its_preset_and_takes_it_away() {

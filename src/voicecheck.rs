@@ -8,11 +8,12 @@
 
 use anyhow::{bail, Result};
 
+use crate::autoeq::{self, Ear, Style};
 use crate::dsp::ToneChain;
 use crate::ns::{Suppressor, FRAME, SAMPLE_RATE};
 use crate::params::{default_eq_bands, EqBandCfg, NsMode, Params, StageKind, EQ_BANDS};
 use crate::record::LoudnessMeter;
-use crate::settings::Settings;
+use crate::settings::{BlueprintKind, Settings};
 
 /// What to read: all the sounds that matter here (hard p and b, s and sh, low vowels), in
 /// about 12 seconds.
@@ -297,75 +298,96 @@ fn search(lo: f32, hi: f32, want: f32, mut measure: impl FnMut(f32) -> f32) -> f
     half(0.5 * (a + b))
 }
 
-/// Level of the voice around each of the five EQ bands, relative to an average voice (long
-/// term spectrum of speech, many speakers, dB per third octave).
-fn tone_balance(x: &[f32], voice: &[bool]) -> [f32; EQ_BANDS] {
-    const AVERAGE: [(f32, f32); 21] = [
-        (125.0, 57.7), (160.0, 56.8), (200.0, 60.2), (250.0, 60.3), (315.0, 59.0), (400.0, 62.1), (500.0, 62.1),
-        (630.0, 60.5), (800.0, 56.8), (1000.0, 53.7), (1250.0, 53.0), (1600.0, 52.0), (2000.0, 48.7), (2500.0, 48.1),
-        (3150.0, 46.8), (4000.0, 45.6), (5000.0, 44.5), (6300.0, 44.3), (8000.0, 43.7), (10000.0, 43.4), (12500.0, 41.3),
-    ];
-    const N: usize = 4096;
-    let mut pow = vec![0f64; N / 2];
-    let win: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect();
-    for (i, _) in voice.iter().enumerate().filter(|(i, v)| **v && i % 4 == 0) {
-        let Some(f) = x.get(i * FRAME..i * FRAME + N) else { continue };
-        let mut re: Vec<f32> = f.iter().zip(&win).map(|(a, b)| a * b).collect();
-        let mut im = vec![0f32; N];
-        fft(&mut re, &mut im);
-        for k in 0..N / 2 {
-            pow[k] += (re[k] * re[k] + im[k] * im[k]) as f64;
-        }
-    }
-    let hz = SAMPLE_RATE as f32 / N as f32;
-    let diff: Vec<(f32, f32)> = AVERAGE
-        .iter()
-        .map(|&(c, avg)| {
-            let (a, b) = (c * 0.891, c * 1.122);
-            let (ka, kb) = ((a / hz).ceil() as usize, (b / hz).floor() as usize);
-            // Mean per bin times the band's width: narrow low bands hold one or two bins.
-            let mean = pow[ka..=kb.max(ka)].iter().sum::<f64>() / (kb.max(ka) - ka + 1) as f64;
-            (c, 10.0 * (mean * ((b - a) / hz) as f64).max(1e-20).log10() as f32 - avg)
-        })
-        .collect();
-    let mean = |lo: f32, hi: f32| {
-        let v: Vec<f32> = diff.iter().filter(|(c, _)| (lo..=hi).contains(c)).map(|d| d.1).collect();
-        v.iter().sum::<f32>() / v.len().max(1) as f32
-    };
-    let middle = mean(400.0, 2500.0);
-    [mean(125.0, 160.0) - middle, mean(200.0, 400.0) - middle, mean(800.0, 1250.0) - middle, mean(2500.0, 5000.0) - middle, mean(6300.0, 12500.0) - middle]
+/// The noise removal works before the EQ, so a boost there does not bring up the room.
+fn cleaned_before_eq(s: &Settings) -> bool {
+    let chain = s.active_chain();
+    let at = |k: StageKind| chain.iter().position(|c| *c == k);
+    NsMode::from_u32(s.ns_mode) != NsMode::Off && at(StageKind::Denoise).is_some_and(|d| at(StageKind::Eq).is_none_or(|e| d < e))
 }
 
-/// Plain radix-2 FFT, in place.
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
+/// Level of the voice and of the room without it.
+fn voice_and_room(h: &Heard) -> (f32, f32) {
+    let room = if h.room.iter().filter(|r| **r).count() >= 30 { quantile(&Heard::levels(&h.x, &h.room), 0.5) } else { quantile(&Heard::levels(&h.x, &vec![true; h.voice.len()]), 0.02) };
+    (Heard::mean_db(&h.x, &h.voice), room)
+}
+
+/// What no setting can fix.
+fn notes(h: &Heard) -> Vec<String> {
+    let (voice_db, room_db) = voice_and_room(h);
+    let mut notes = Vec::new();
+    let clipped = h.x.iter().filter(|v| v.abs() >= 0.985).count();
+    if clipped > 5 {
+        notes.push("The mic is too loud before it reaches the app, and the loudest words are cut off. Turn the gain down on the mic or audio interface, then check again.".into());
+    } else if voice_db < -52.0 {
+        notes.push("The mic is very quiet. Move closer, or turn it up on the mic, the audio interface or in Windows' sound settings, then check again.".into());
     }
-    let mut len = 2;
-    while len <= n {
-        for k in 0..len / 2 {
-            let (s, c) = (-std::f32::consts::TAU * k as f32 / len as f32).sin_cos();
-            for a in (k..n).step_by(len) {
-                let b = a + len / 2;
-                let (x, y) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
-                (re[b], im[b]) = (re[a] - x, im[a] - y);
-                re[a] += x;
-                im[a] += y;
-            }
-        }
-        len *= 2;
+    if voice_db - room_db < 18.0 {
+        notes.push("The room is loud compared to your voice. Moving closer to the mic helps more than any setting.".into());
     }
+    notes
+}
+
+/// A recording to hear through the person's chain, as it is and with another EQ.
+pub struct Rehearsal {
+    h: Heard,
+    now: Settings,
+    /// The recording after the noise removal, while that does not depend on the EQ.
+    clean: Option<Vec<f32>>,
+    lufs: f32,
+    pub notes: Vec<String>,
+}
+
+impl Rehearsal {
+    /// Also gives the recording through the chain as it is.
+    pub fn new(raw: &[f32], now: &Settings) -> Result<(Rehearsal, Vec<f32>)> {
+        let h = Heard::new(raw)?;
+        if now.active_chain().is_empty() {
+            bail!("The mic is not connected to the output in CHAIN.");
+        }
+        let clean = denoise(now, &h)?;
+        let mut before = play(now, &h, clean.as_deref()).out;
+        let loud = lufs(&before);
+        // Room for the other one to have higher peaks at the same loudness.
+        scale(&mut before, -HEADROOM);
+        let notes = notes(&h);
+        let clean = clean.filter(|_| cleaned_before_eq(now));
+        Ok((Rehearsal { h, now: now.clone(), clean, lufs: loud, notes }, before))
+    }
+
+    /// What is known about the room and the voice, for the EQ.
+    pub fn cleaned(&self) -> bool {
+        cleaned_before_eq(&self.now)
+    }
+
+    /// With this EQ, as loud as without: louder always seems better. Also gives the change of
+    /// level that took, dB.
+    pub fn play(&self, points: &[EqBandCfg]) -> Result<(Vec<f32>, f32)> {
+        let mut s = self.now.clone();
+        use_eq(&mut s, points);
+        let fresh = if self.clean.is_none() { denoise(&s, &self.h)? } else { None };
+        let mut out = play(&s, &self.h, self.clean.as_deref().or(fresh.as_deref())).out;
+        let more = self.lufs - lufs(&out);
+        let more = if more.is_finite() { more } else { 0.0 };
+        scale(&mut out, more - HEADROOM);
+        Ok((out, more))
+    }
+}
+
+const HEADROOM: f32 = 3.0;
+
+fn scale(x: &mut [f32], db: f32) {
+    let g = 10f32.powf(db / 20.0);
+    x.iter_mut().for_each(|v| *v = (*v * g).clamp(-1.0, 1.0));
+}
+
+/// Puts these points in the person's EQ, and an EQ in their chain if there is none.
+pub fn use_eq(s: &mut Settings, points: &[EqBandCfg]) {
+    if !s.active_chain().contains(&StageKind::Eq) {
+        s.insert_effect(BlueprintKind::Eq);
+    }
+    s.eq_on = true;
+    s.eq_gain_db = [0.0; EQ_BANDS];
+    s.eq_bands = if points.is_empty() { default_eq_bands() } else { points.to_vec() };
 }
 
 /// Work out the settings for `raw`, the mic as it was recorded (before the input gain).
@@ -379,10 +401,8 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
     }
     let has = |k: StageKind| chain.contains(&k);
     let mut changes = Vec::new();
-    let mut notes = Vec::new();
 
-    let voice_db = Heard::mean_db(&h.x, &h.voice);
-    let room_db = if h.room.iter().filter(|r| **r).count() >= 30 { quantile(&Heard::levels(&h.x, &h.room), 0.5) } else { quantile(&Heard::levels(&h.x, &vec![true; h.voice.len()]), 0.02) };
+    let (voice_db, room_db) = voice_and_room(&h);
     let peak_db = 20.0 * quantile(&h.x.iter().map(|v| v.abs()).collect::<Vec<_>>(), 0.9999).max(1e-6).log10();
     let tones = pitch(&h);
     if tones.is_none() {
@@ -390,15 +410,7 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
         bail!(TOO_LITTLE);
     }
     let reading = Reading { voice_db, room_db, peak_db, pitch_hz: tones.map(|t| t.1) };
-    let clipped = h.x.iter().filter(|v| v.abs() >= 0.985).count();
-    if clipped > 5 {
-        notes.push("The mic is too loud before it reaches the app, and the loudest words are cut off. Turn the gain down on the mic or audio interface, then check again.".into());
-    } else if voice_db < -52.0 {
-        notes.push("The mic is very quiet. Move closer, or turn it up on the mic, the audio interface or in Windows' sound settings, then check again.".into());
-    }
-    if voice_db - room_db < 18.0 {
-        notes.push("The room is loud compared to your voice. Moving closer to the mic helps more than any setting.".into());
-    }
+    let notes = notes(&h);
 
     let before = {
         let clean = denoise(&s, &h)?;
@@ -460,48 +472,28 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
         }
     }
 
-    // 5. Tone: half way towards an average voice, gently. It should still be this voice.
+    // 5. Tone: takes out what the mic adds to the voice, and leaves what is this voice's own.
     if has(StageKind::Eq) {
-        let mut flat = s.clone();
-        flat.eq_on = false;
-        for k in [StageKind::Comp, StageKind::DeEss] {
-            match k {
-                StageKind::Comp => flat.comp_on = false,
-                _ => flat.deesser_on = false,
+        let mut ear = Ear::default();
+        ear.push(&h.x);
+        if let Some(mut found) = ear.find(QUIET_SECS) {
+            found.denoised = cleaned_before_eq(&s);
+            let points = autoeq::points(&found.wanted(Style::Natural, 1.0));
+            let does = |b: &[EqBandCfg], on: bool, hz: f32| if on { autoeq::response(b, hz) } else { 0.0 };
+            let far = autoeq::HZ.iter().map(|&hz| (does(&points, true, hz) - does(&s.eq_bands, s.eq_on, hz)).abs()).fold(0.0, f32::max);
+            if far > 1.0 {
+                let flat_now = !s.eq_on || s.eq_bands.iter().all(|b| b.gain_db == 0.0 || !b.enabled);
+                let mut most = points.clone();
+                most.sort_by(|a, b| b.gain_db.abs().total_cmp(&a.gain_db.abs()));
+                let parts: Vec<String> = most.iter().take(3).map(|b| format!("{:+.1} dB at {:.0} Hz", b.gain_db, b.freq)).collect();
+                changes.push(Change {
+                    what: "EQ",
+                    from: if flat_now { "flat".into() } else { "your curve".into() },
+                    to: if parts.is_empty() { "flat".into() } else { parts.join(", ") },
+                    why: if parts.is_empty() { "This mic already sounds natural with your voice.".into() } else { found.says().into_iter().next().unwrap_or("Takes out how this mic colours your voice.".into()) },
+                });
+                use_eq(&mut s, &points);
             }
-        }
-        flat.fx_on = false;
-        let off = tone_balance(&run(&flat).out, &h.voice);
-        // The lowest band is left to the low cut; boosts also raise noise, so they are smaller.
-        let limit = [(0.0, 0.0), (-5.0, 2.0), (-3.0, 2.0), (-4.0, 4.0), (-4.0, 4.0)];
-        let gains: [f32; EQ_BANDS] = std::array::from_fn(|i| {
-            let g = half((-0.5 * off[i]).clamp(limit[i].0, limit[i].1));
-            if g.abs() < 1.0 { 0.0 } else { g }
-        });
-        let bands: Vec<EqBandCfg> = default_eq_bands().into_iter().zip(gains).map(|(b, g)| EqBandCfg { gain_db: g, ..b }).collect();
-        let same = s.eq_on
-            && s.eq_bands.len() == bands.len()
-            && s.eq_bands.iter().zip(&bands).all(|(a, b)| (a.gain_db - b.gain_db).abs() <= 1.0 && (a.freq - b.freq).abs() < 1.0);
-        let flat_now = !s.eq_on || s.eq_bands.iter().all(|b| b.gain_db == 0.0 || !b.enabled);
-        if !same && !(flat_now && gains.iter().all(|g| *g == 0.0)) {
-            const NAMES: [&str; EQ_BANDS] = ["bass", "low mids", "middle", "clarity", "air"];
-            let parts: Vec<String> = (0..EQ_BANDS).filter(|&i| gains[i] != 0.0).map(|i| format!("{} {:+.1} dB", NAMES[i], gains[i])).collect();
-            let why = match (gains[1] < 0.0, gains[3] > 0.0 || gains[4] > 0.0) {
-                (true, true) => "Your voice sounds a little boxy and dull through this mic.",
-                (true, false) => "Your voice sounds a little boxy through this mic.",
-                (false, true) => "Your voice sounds a little dull through this mic.",
-                _ if parts.is_empty() => "This mic already sounds balanced with your voice.",
-                _ => "Evens out how this mic colours your voice.",
-            };
-            changes.push(Change {
-                what: "EQ",
-                from: if flat_now { "flat".into() } else { "your curve".into() },
-                to: if parts.is_empty() { "flat".into() } else { parts.join(", ") },
-                why: why.into(),
-            });
-            s.eq_on = true;
-            s.eq_gain_db = gains;
-            s.eq_bands = bands;
         }
     }
 
@@ -589,17 +581,6 @@ pub fn tune_file(path: &std::path::Path, now: &Settings) -> Result<Advice> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fft_finds_a_tone() {
-        let mut re: Vec<f32> = (0..1024).map(|i| (std::f32::consts::TAU * 100.0 * i as f32 / 1024.0).cos()).collect();
-        let mut im = vec![0.0; 1024];
-        fft(&mut re, &mut im);
-        for k in 0..512 {
-            let m = (re[k] * re[k] + im[k] * im[k]).sqrt();
-            assert!((m - if k == 100 { 512.0 } else { 0.0 }).abs() < 0.05, "{k}: {m}");
-        }
-    }
 
     #[test]
     fn silence_and_short_recordings_are_explained() {
