@@ -106,6 +106,7 @@ These models are not included in the installer. When you press Download on the W
 - **eframe / egui / epaint / egui_glow** — Copyright (c) Emil Ernerfeldt (`MIT OR Apache-2.0`) — <https://github.com/emilk/egui>
 - **egui built-in fonts (epaint_default_fonts)** — Ubuntu Light, Copyright 2011 Canonical Ltd. (`Ubuntu-font-1.0`); Noto Emoji, Copyright 2013 Google Inc. (`OFL-1.1`); Hack, Copyright 2018 Source Foundry Authors (`MIT`); emoji-icon-font, Copyright (c) 2014 John Slegers (`MIT`) — <https://github.com/emilk/egui/tree/master/crates/epaint_default_fonts>
 - **Literata** Regular and Bold (book pages and lyrics) — Copyright 2017 The Literata Project Authors (`OFL-1.1`, full text at the end of this file) — <https://github.com/googlefonts/literata>
+- **IBM Plex Sans** and **IBM Plex Mono**, cut down to the letters needed (the uninstaller's window) — Copyright 2017 IBM Corp. with Reserved Font Name "Plex" (`OFL-1.1`, the license at the end of this file) — <https://github.com/IBM/plex>
 - **cpal** — Copyright (c) The RustAudio Developers (`Apache-2.0`) — <https://github.com/RustAudio/cpal>
 - **rtrb** — Copyright (c) Matthias Geier (`MIT OR Apache-2.0`) — <https://github.com/mgeier/rtrb>
 - **hound** — Copyright (c) Ruud van Asseldonk (`Apache-2.0`)

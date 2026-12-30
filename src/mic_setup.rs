@@ -2,6 +2,7 @@
 //! administrator rights, so a small program beside ours, mic-setup.exe, does it. It carries the
 //! plugin inside itself. Our folder can be written to by every program of the user, so what is
 //! started is a checked copy in a closed folder (see locked.rs), never the file beside us.
+//! The copy is named "Atomic Voice.exe", because Windows shows that name when it asks.
 
 /// What mic-setup.exe is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +26,7 @@ impl Job {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Done,
     /// The person chose No when Windows asked.
     Refused,
@@ -77,7 +78,7 @@ fn outcome(code: u32) -> Outcome {
 mod win {
     use super::*;
     use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -93,7 +94,11 @@ mod win {
 
     /// The setup program beside us. Not to be started as administrator.
     fn tool() -> Option<PathBuf> {
-        let tool = std::env::current_exe().ok()?.with_file_name("mic-setup.exe");
+        tool_in(std::env::current_exe().ok()?.parent()?)
+    }
+
+    fn tool_in(dir: &Path) -> Option<PathBuf> {
+        let tool = dir.join("mic-setup.exe");
         (!SETUP.is_empty() && tool.is_file()).then_some(tool)
     }
 
@@ -101,9 +106,10 @@ mod win {
         tool().is_some()
     }
 
-    /// For the uninstaller: takes a plugin off. True if it is gone.
-    pub fn take_off(phones: bool) -> bool {
-        run(if phones { &Job::PhonesOff } else { &Job::Remove }) == Outcome::Done
+    /// For the uninstaller: takes both plugins off with one question from Windows, with the setup
+    /// program in `dir`. `Err` if it is missing or not the right one: then nothing was started.
+    pub fn take_all_off(dir: &Path) -> Result<Outcome, String> {
+        start(&tool_in(dir).ok_or("the setup program is missing")?, "everything remove")
     }
 
     /// Asks without administrator rights. `Err` holds the reason, if there is one.
@@ -148,13 +154,16 @@ mod win {
             }
             Job::PhonesOff => "headphones remove".to_string(),
         };
-        let safe = match crate::locked::program_data().and_then(|base| crate::locked::stage(&tool, &base, SETUP)) {
-            Ok(safe) => safe,
-            Err(why) => {
-                crate::applog::event("plugin", format!("not started: {why}"));
-                return Outcome::Undone;
-            }
-        };
+        start(&tool, &args).unwrap_or_else(|why| {
+            crate::applog::event("plugin", format!("not started: {why}"));
+            Outcome::Undone
+        })
+    }
+
+    /// Starts a checked copy of `tool` as administrator and waits for it. `Err` if it is not the
+    /// one that came with this version.
+    fn start(tool: &Path, args: &str) -> Result<Outcome, String> {
+        let safe = crate::locked::program_data().and_then(|base| crate::locked::stage(tool, &base, SETUP))?;
         let (file, args) = (HSTRING::from(safe.exe().as_path()), HSTRING::from(args));
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -187,13 +196,13 @@ mod win {
             }
             // Until here nobody could change or swap the program.
             drop(safe);
-            result
+            Ok(result)
         }
     }
 }
 
 #[cfg(windows)]
-pub use win::take_off;
+pub use win::take_all_off;
 #[cfg(windows)]
 pub(crate) use win::{available, needs_repair, phones_need_repair, run};
 

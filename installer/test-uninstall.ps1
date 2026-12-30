@@ -1,0 +1,89 @@
+# Tests the uninstall part of AtomicVoice.iss with a stand-in: another app id, a throw-away folder
+# and a program that only writes down how it was started. The installed app, its settings and the
+# sound are never touched, and Windows asks nothing. Usage: test-uninstall.ps1
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repo = Split-Path -Parent $here
+$work = Join-Path $env:TEMP "av-uninstall-stand-in-$PID"
+New-Item -ItemType Directory $work | Out-Null
+$app = "$work\app"; $log = "$work\started.txt"
+$id = '{AAAAAAAA-0000-4000-8000-' + ('{0:X12}' -f $PID) + '}'
+$entry = "Software\Microsoft\Windows\CurrentVersion\Uninstall\${id}_is1"
+function Check($what, $ok) { if ($ok) { "ok   $what" } else { "FAIL $what"; $script:bad++ } }
+$bad = 0
+try {
+    # The stand-in: exit code 0, or 1 while the file "broken" is there.
+    $src = 'fn main() { use std::io::Write; let a: Vec<String> = std::env::args().skip(1).collect(); writeln!(std::fs::OpenOptions::new().create(true).append(true).open(r"LOG").unwrap(), "{}", a.join(" ")).unwrap(); std::process::exit(std::path::Path::new(r"WORK\broken").exists() as i32) }'
+    [IO.File]::WriteAllText("$work\s.rs", $src.Replace('LOG', $log).Replace('WORK', $work))
+    rustc -o "$work\AtomicVoice.exe" "$work\s.rs"
+    if ($LASTEXITCODE) { throw 'rustc failed' }
+
+    # The real script without everything that reaches outside its folder.
+    $iss = [IO.File]::ReadAllText("$here\AtomicVoice.iss") -replace "`r`n", "`n"
+    $code = $iss.Substring($iss.IndexOf('[Code]'))
+    $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+    # "on" finds a key that every Windows has in place of the plugins' notes.
+    foreach ($v in @{ n = 'off'; k = 'SOFTWARE\No Such Key' }, @{ n = 'on'; k = 'SOFTWARE\Microsoft' }) {
+        $text = @"
+[Setup]
+AppId={$id
+AppName=Atomic Voice stand-in
+AppVersion=1
+DefaultDirName=$app
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=$work
+OutputBaseFilename=setup-$($v.n)
+DisableProgramGroupPage=yes
+[Files]
+Source: "$work\AtomicVoice.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+"@ + $code.Replace('SOFTWARE\Atomic Voice\Mic', $v.k).Replace('SOFTWARE\Atomic Voice\Headphones', $v.k)
+        [IO.File]::WriteAllText("$work\$($v.n).iss", $text)
+        & $iscc /Q "$work\$($v.n).iss"
+        if ($LASTEXITCODE) { throw 'ISCC failed' }
+    }
+    function Install($n) {
+        if (Test-Path $log) { Remove-Item $log }
+        Start-Process "$work\setup-$n.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+        New-Item -ItemType Directory -Force "$app\modules\x" | Out-Null
+        Set-Content "$app\modules\x\model.onnx" 'x'
+    }
+    function Started { if (Test-Path $log) { @(Get-Content $log) -join ',' } else { '' } }
+    function Gone { for ($i = 0; $i -lt 50 -and ((Test-Path "HKCU:\$entry") -or (Test-Path "$app\AtomicVoice.exe")); $i++) { Start-Sleep -Milliseconds 100 }; $i -lt 50 }
+
+    Install off
+    $k = Get-ItemProperty "HKCU:\$entry"
+    Check 'Installed apps opens our window' ($k.UninstallString -eq "`"$app\AtomicVoice.exe`" --uninstall")
+    Check 'winget still finds the quiet one' ($k.QuietUninstallString -eq "`"$app\unins000.exe`" /SILENT")
+    # As an update does, over an older version that registered Inno's own window.
+    Set-ItemProperty "HKCU:\$entry" UninstallString "`"$app\unins000.exe`""
+    Install off
+    Check 'an update registers our window' ((Get-ItemProperty "HKCU:\$entry").UninstallString -like '*--uninstall')
+    Start-Process "$app\unins000.exe" -Wait
+    Start-Sleep -Milliseconds 500
+    Check 'started by hand, it hands over and removes nothing' ((Started) -eq '--uninstall' -and (Test-Path "$app\AtomicVoice.exe") -and (Test-Path "HKCU:\$entry"))
+    Remove-Item $log
+    Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+    Check 'silent: gone, without any window of ours' ((Gone) -and (Started) -eq '')
+    Check 'downloads stay' (Test-Path "$app\modules\x\model.onnx")
+
+    Install on
+    Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+    Check 'silent with plugins on: asks once for both' ((Gone) -and (Started) -eq '--take-off all')
+
+    Install on
+    $env:AV_STAND_IN = $app; $env:AV_ENTRY = $entry
+    Push-Location $repo
+    $out = cargo test --offline --lib inno_does_the_rest -- --ignored | Out-String
+    Pop-Location
+    Check 'the window lets Inno do the rest' ($out -match '1 passed')
+    Check 'and the plugins are not asked for again' ((Started) -eq '')
+} finally {
+    if (Test-Path "$app\unins000.exe") { Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /LEAVEPARTS' -Wait; Start-Sleep 1 }
+    Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+}
+if ($bad) { exit 1 }
+'all passed'

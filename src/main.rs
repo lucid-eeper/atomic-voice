@@ -15,10 +15,15 @@ fn main() -> eframe::Result {
             let _ = voice::nvprofile::remove();
             return Ok(());
         }
-        // `--take-off mic` or `--take-off headphones`: run by the uninstaller.
-        let mut words = std::env::args().skip(1);
-        if words.next().as_deref() == Some("--take-off") {
-            std::process::exit(if voice::mic_setup::take_off(words.next().as_deref() == Some("headphones")) { 0 } else { 1 });
+        // `--take-off all`: run by Inno's uninstaller, for both plugins.
+        let words: Vec<_> = std::env::args_os().skip(1).collect();
+        if words.first().is_some_and(|w| w == "--take-off") {
+            let done = std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|dir| voice::mic_setup::take_all_off(dir) == Ok(voice::mic_setup::Outcome::Done)));
+            std::process::exit(if done { 0 } else { 1 });
+        }
+        // `--uninstall`: the uninstaller's window.
+        if let Some(code) = voice::uninstall::run(&words) {
+            std::process::exit(code);
         }
         let notify_existing = !std::env::args().any(|a| a == "--minimized");
         match voice::tray::acquire_single_instance(notify_existing) {

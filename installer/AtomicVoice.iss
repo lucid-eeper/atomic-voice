@@ -68,7 +68,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Icons]
 Name: "{group}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"
-Name: "{group}\Uninstall Atomic Voice"; Filename: "{uninstallexe}"
+Name: "{group}\Uninstall Atomic Voice"; Filename: "{app}\AtomicVoice.exe"; Parameters: "--uninstall"
 Name: "{autodesktop}\Atomic Voice"; Filename: "{app}\AtomicVoice.exe"; Tasks: desktopicon
 
 [Run]
@@ -80,19 +80,59 @@ Filename: "{app}\AtomicVoice.exe"; Flags: nowait postinstall skipifnotsilent
 Filename: "{app}\AtomicVoice.exe"; Parameters: "--remove-nv-profile"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveNvProfile"
 
 [Code]
-{ The mic plugin lies outside this folder, so taking it off needs one Windows prompt.
-  The app does it: it never starts a changed mic-setup.exe as administrator.
-  Without it the mic keeps working as a plain mic, so a "No" does not stop the uninstall. }
+const
+  Entry = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
+
+{ Installed apps and the Start menu open the app's own uninstaller window (src/uninstall). It runs
+  the uninstaller made here without a window. QuietUninstallString stays as it is, for winget. }
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Key: String;
+begin
+  if Step = ssPostInstall then begin
+    Key := Entry;
+    StringChangeEx(Key, '{{', '{', True);
+    if RegKeyExists(HKCU, Key) then
+      RegWriteStringValue(HKCU, Key, 'UninstallString', ExpandConstant('"{app}\AtomicVoice.exe" --uninstall'));
+  end;
+end;
+
+{ Started by hand: show that window instead. If it can't open, go on here. }
+function InitializeUninstall(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := UninstallSilent or
+    not (Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) and (Code = 0));
+end;
+
+{ The window has taken the parts off already, or was told to leave them. }
+function LeaveParts(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/LEAVEPARTS') = 0 then
+      Result := True;
+end;
+
+function PartsAreOn(): Boolean;
+begin
+  Result := RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Mic') or RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Headphones');
+end;
+
+{ The plugins for the mic and the headphones lie outside this folder, so taking them off needs one
+  Windows prompt. The app does it: it never starts a changed mic-setup.exe as administrator.
+  Without it the sound keeps working, so a "No" does not stop the uninstall. }
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;
 begin
-  if (Step = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Mic') then
-    if not Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off mic', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      SuppressibleMsgBox('The Atomic Voice plugin is still on your microphone. It does no harm: apps hear your plain mic.' + #13#10#13#10 +
-        'To take it off, install Atomic Voice again and choose "Remove the plugin" where you pick what your apps hear.', mbInformation, MB_OK, IDOK);
-  if (Step = usUninstall) and RegKeyExists(HKLM64, 'SOFTWARE\Atomic Voice\Headphones') then
-    if not Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off headphones', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      SuppressibleMsgBox('The Atomic Voice headphone effects are still on your headphones, with your last settings.' + #13#10#13#10 +
-        'To take them off, install Atomic Voice again and choose "Remove the effects" on the Headphones page.', mbInformation, MB_OK, IDOK);
+  if (Step = usUninstall) and PartsAreOn() and not LeaveParts() then begin
+    Exec(ExpandConstant('{app}\AtomicVoice.exe'), '--take-off all', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if PartsAreOn() then
+      SuppressibleMsgBox('A part of Atomic Voice is still on your mic or headphones. Your mic sounds plain, and headphones keep the effects as you last set them.' + #13#10#13#10 +
+        'To take it off, install Atomic Voice again and uninstall it once more.', mbInformation, MB_OK, IDOK);
+  end;
 end;
