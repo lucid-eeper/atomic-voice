@@ -78,5 +78,9 @@ $S remove --registry-only >/dev/null
 says "headphone effect removed: microphone still intact" '$M intact >/dev/null && ! $W reg query "$SOUND" >/dev/null 2>&1'
 $M remove --registry-only >/dev/null
 says "both removed: nothing left" '! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$MIC}" >/dev/null 2>&1'
+$S install "$BARE" "$DLL" --registry-only >/dev/null
+$M install "$MICROPHONE" "$DLL" --registry-only >/dev/null
+$M everything remove --registry-only >/dev/null
+says "both removed at once: nothing left" 'test $? -eq 0 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$MIC}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1'
 [ $fails -eq 0 ] && echo "all passed"
 exit $fails

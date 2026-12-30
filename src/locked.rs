@@ -33,6 +33,8 @@ const OPEN: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
 /// Without an administrator, the owner may only read and start what is there. Naming the owner
 /// here also takes away the right every owner has, to change these rules again.
 const SHUT: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;OW)";
+/// The name of the copy. Windows shows it when it asks, as the program is not signed.
+const NAME: &str = "Atomic Voice.exe";
 const READ_CONTROL_AND_WRITE_DAC: u32 = 0x6_0000;
 
 /// `C:\ProgramData`, from Windows itself: an environment variable can be changed by anyone.
@@ -147,9 +149,8 @@ fn stage_while(source: &Path, base: &Path, sha256: &str, meanwhile: impl FnOnce(
     let mut r = [0u8; 16];
     ring::rand::SystemRandom::new().fill(&mut r).map_err(|_| "Windows gave no random numbers")?;
     let dir = base.join(format!("AtomicVoice-{}", r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    let name = source.file_name().ok_or("no file name")?;
     let data = std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
-    let exe = dir.join(name);
+    let exe = dir.join(NAME);
     // From here on, the folder is removed again if anything fails.
     let mut s = Stage { folder: Some(new_folder(&dir)?), dir, exe, file: None };
     s.file = Some(new_file(&s.exe, &data)?);
@@ -157,7 +158,7 @@ fn stage_while(source: &Path, base: &Path, sha256: &str, meanwhile: impl FnOnce(
     set_rules(s.folder.as_ref().unwrap(), SHUT)?;
     for e in std::fs::read_dir(&s.dir).map_err(|e| e.to_string())? {
         let found = e.map_err(|e| e.to_string())?.file_name();
-        if found != name {
+        if found != NAME {
             return Err(format!("{} was put beside the program", found.to_string_lossy()));
         }
     }
@@ -165,7 +166,7 @@ fn stage_while(source: &Path, base: &Path, sha256: &str, meanwhile: impl FnOnce(
     s.file.as_mut().unwrap().read_to_end(&mut copy).map_err(|e| e.to_string())?;
     let got: String = Sha256::digest(&copy).iter().map(|b| format!("{b:02x}")).collect();
     if got != sha256 {
-        return Err(format!("{} is not the one that came with this version", name.to_string_lossy()));
+        return Err(format!("{} is not the one that came with this version", source.display()));
     }
     Ok(s)
 }
@@ -202,7 +203,7 @@ mod tests {
 
     /// Every way to get at the file or its folder that a program of the same user has.
     fn attack(dir: &Path) -> Vec<&'static str> {
-        let exe = dir.join("mic-setup.exe");
+        let exe = dir.join(NAME);
         let rules = |p: &Path, access| std::fs::OpenOptions::new().access_mode(access).custom_flags(0x0200_0000).open(p).is_ok();
         let mut done = vec![];
         let mut tried = |what, worked: bool| if worked { done.push(what) };
@@ -234,7 +235,7 @@ mod tests {
         if !admin() {
             assert_eq!(attack(&s.dir), Vec::<&str>::new());
             assert!(std::fs::write(s.dir.join("version.dll"), "x").is_err());
-            assert!(std::fs::create_dir(s.dir.join("mic-setup.exe.local")).is_err());
+            assert!(std::fs::create_dir(s.dir.join(format!("{NAME}.local"))).is_err());
             assert!(std::fs::OpenOptions::new().access_mode(0x4_0000).custom_flags(0x0200_0000).open(&s.dir).is_err(), "the folder's rules");
         }
         assert_eq!(std::fs::read(s.exe()).unwrap(), GOOD, "it can still be read and started");

@@ -14,6 +14,8 @@
 //!     mic-setup headphones list | fits <id> | install <id> | intact | repair <id>
 //!                          | remove | trial <id> <dll> <log>
 //!
+//!     mic-setup everything remove        both, with one restart of Windows audio (for the uninstaller)
+//!
 //! What it changes, all of it noted in `HKLM\SOFTWARE\Atomic Voice\Mic` (`Headphones` for the
 //! headphone effect) before the change:
 //! the effect list of the one microphone, whether that microphone offers apps a "raw" stream that
@@ -51,7 +53,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows::core::{GUID, HSTRING};
     use windows::Win32::Media::Audio::*;
@@ -141,11 +143,15 @@ mod win {
         phones: true,
     };
 
-    /// Set once, from the first word of the command.
-    static SIDE: OnceLock<&'static Side> = OnceLock::new();
+    /// Which of the two is worked on now: from the first word of the command.
+    static ON_PHONES: AtomicBool = AtomicBool::new(false);
 
     fn side() -> &'static Side {
-        SIDE.get().copied().unwrap_or(&MIC)
+        if ON_PHONES.load(Relaxed) { &HEADPHONES } else { &MIC }
+    }
+
+    fn work_on(side: &'static Side) {
+        ON_PHONES.store(side.phones, Relaxed);
     }
 
     /// Where Windows looks up DLLs and audio effects. We add one key of our own to each.
@@ -202,7 +208,7 @@ mod win {
         let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
         if args.first() == Some(&"headphones") {
             args.remove(0);
-            let _ = SIDE.set(&HEADPHONES);
+            work_on(&HEADPHONES);
         }
         match args[..] {
             ["list"] => list(),
@@ -220,6 +226,9 @@ mod win {
                 remove(true).and_then(|()| install(id, plugin, true))
             }
             ["remove"] => remove(true),
+            ["everything", "remove"] => remove_from(&[&MIC, &HEADPHONES], true),
+            #[cfg(feature = "trial")]
+            ["everything", "remove", "--registry-only"] => remove_from(&[&MIC, &HEADPHONES], false),
             #[cfg(feature = "trial")]
             ["remove", "--registry-only"] => remove(false),
             #[cfg(feature = "trial")]
@@ -532,11 +541,48 @@ mod win {
         Ok(())
     }
 
-    /// Goes on after an error, so that one stubborn value never keeps the rest from being undone.
     fn remove(live: bool) -> Res<()> {
-        let mut problems = vec![];
-        // Without a change to the microphone Windows never loaded the DLL, so the sound can stay on.
-        let mut attached = true;
+        remove_from(&[side()], live)
+    }
+
+    /// Takes the plugin off all of these, with one restart of the sound for all. Goes on after an
+    /// error, so that one stubborn value never keeps the rest from being undone.
+    fn remove_from(sides: &[&'static Side], live: bool) -> Res<()> {
+        let mut problems = vec![vec![]; sides.len()];
+        let mut attached = false;
+        for (side, problems) in sides.iter().zip(&mut problems) {
+            work_on(side);
+            attached |= detach(problems);
+        }
+        if live && attached {
+            // First let go of the DLL, then take it away.
+            if let Err(e) = restart_audio() {
+                problems[0].push(e);
+            }
+            // The format last: Windows asks the effects again when it is set, and ours is off by now.
+            for side in sides {
+                if let Ok(notes) = open(side.notes, KEY_READ) {
+                    same_format_again(&notes, &notes.get_value::<String, _>("Microphone").unwrap_or_default());
+                }
+            }
+        }
+        for (side, problems) in sides.iter().zip(&mut problems) {
+            work_on(side);
+            clear(problems, live);
+        }
+        let problems = problems.concat();
+        if problems.is_empty() {
+            say("removed, everything is back as it was");
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// Puts the device's settings back. True if Windows may have loaded the DLL.
+    fn detach(problems: &mut Vec<String>) -> bool {
+        // Without a change to the device Windows never loaded the DLL, so the sound can stay on.
+        let mut attached = !leftovers().is_empty();
         if let Ok(notes) = open(side().notes, KEY_READ) {
             attached = notes.enum_keys().next().is_some();
             let id: String = notes.get_value("Microphone").unwrap_or_default();
@@ -546,16 +592,11 @@ mod win {
                 }
             }
         }
-        if live && attached {
-            // First let go of the DLL, then take it away.
-            if let Err(e) = restart_audio() {
-                problems.push(e);
-            }
-            // The format last: Windows asks the effects again when it is set, and ours is off by now.
-            if let Ok(notes) = open(side().notes, KEY_READ) {
-                same_format_again(&notes, &notes.get_value::<String, _>("Microphone").unwrap_or_default());
-            }
-        }
+        attached
+    }
+
+    /// Removes the registration, the DLL and the notes.
+    fn clear(problems: &mut Vec<String>, live: bool) {
         let gone = |r: std::io::Result<()>| r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
         let mut check = |what: &str, r: std::io::Result<()>| {
             if let Err(e) = gone(r) {
@@ -569,7 +610,10 @@ mod win {
             check("class", hklm().delete_subkey_all(format!(r"{CLASSES}\{class}")));
             check("effect", hklm().delete_subkey_all(format!(r"{EFFECTS}\{class}")));
         }
-        let folder = program_folder()?;
+        let folder = match program_folder() {
+            Ok(folder) => folder,
+            Err(e) => return problems.push(e),
+        };
         let mut deleted = std::fs::remove_file(folder.join("atomic_voice_apo.dll"));
         for _ in 0..20 {
             if deleted.as_ref().is_ok_and(|()| true) || deleted.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) || !live {
@@ -584,16 +628,18 @@ mod win {
             // The notes go last: with them a second try can finish the work.
             let _ = hklm().delete_subkey_all(side().notes);
             let _ = hklm().delete_subkey(r"SOFTWARE\Atomic Voice");
-            say("removed, everything is back as it was");
-            Ok(())
-        } else {
-            Err(problems.join("; "))
         }
     }
 
     /// 1: it did not work, and nothing of ours is there. 2: something still is.
     pub fn exit_code() -> i32 {
-        if leftovers().is_empty() { 1 } else { 2 }
+        let both = std::env::args().nth(1).is_some_and(|a| a == "everything");
+        let sides = if both { vec![&MIC, &HEADPHONES] } else { vec![side()] };
+        let left = sides.into_iter().any(|side| {
+            work_on(side);
+            !leftovers().is_empty()
+        });
+        if left { 2 } else { 1 }
     }
 
     /// Whether everything we wrote on the microphone still stands. Windows brings the raw stream
@@ -1109,6 +1155,7 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::os::windows::fs::OpenOptionsExt;
 
         fn folder(name: &str) -> PathBuf {
             let dir = std::env::temp_dir().join(format!("av-setup-{name}-{}", std::process::id()));
@@ -1171,6 +1218,91 @@ mod win {
         fn a_changed_system_root_does_not_choose_the_program_that_is_run() {
             let dir = folder("root");
             let out = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "win::tests::system_folder_child"]).env("SystemRoot", &dir).output().unwrap();
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// Runs with a made-up HKEY_LOCAL_MACHINE and Program Files. Nothing restarts the sound.
+        #[test]
+        #[ignore = "started by the next test"]
+        fn both_at_once_child() {
+            use windows::Win32::System::Registry::{RegOverridePredefKey, HKEY, HKEY_LOCAL_MACHINE as REAL};
+            let path = std::env::var("AV_STAND_IN").unwrap();
+            let (stand_in, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&path).unwrap();
+            // SAFETY: only this process sees the other key, which is open until it ends.
+            unsafe { RegOverridePredefKey(REAL, Some(HKEY(stand_in.raw_handle() as _))).ok().unwrap() };
+            let programs = std::env::var("AV_PROGRAMS").unwrap();
+            let make = |path: &str| hklm().create_subkey(path).unwrap().0;
+            make(r"SOFTWARE\Microsoft\Windows\CurrentVersion").set_value("ProgramFilesDir", &programs).unwrap();
+            make(CLASSES);
+            make(EFFECTS);
+            let ids = ["{00000000-0000-0000-0000-0000000000d1}", "{00000000-0000-0000-0000-0000000000a1}"];
+            for (side, id) in [&MIC, &HEADPHONES].into_iter().zip(ids) {
+                work_on(side);
+                make(&key_of(id, "FxProperties"));
+                make(&key_of(id, "Properties"));
+            }
+            let nothing_left = || {
+                [&MIC, &HEADPHONES].into_iter().all(|side| {
+                    work_on(side);
+                    leftovers().is_empty()
+                }) && std::fs::read_dir(&programs).unwrap().count() == 0
+            };
+            assert!(nothing_left());
+            // The settings may only be deleted by an administrator. The one who made them here may
+            // change that.
+            let as_admin = || {
+                use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+                use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+                use windows::Win32::System::Registry::RegSetKeySecurity;
+                let Ok(key) = open(keep::PATH, 0x4_0000) else { return };
+                let mut sd = PSECURITY_DESCRIPTOR::default();
+                // SAFETY: the key is open and Windows made the descriptor.
+                unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::w!("D:(A;;KA;;;WD)"), SDDL_REVISION_1, &mut sd, None).unwrap();
+                    RegSetKeySecurity(HKEY(key.raw_handle() as _), DACL_SECURITY_INFORMATION, sd).ok().unwrap();
+                }
+            };
+            // Both, only one of them, and none.
+            for on in [vec![0, 1], vec![0], vec![1], vec![]] {
+                for i in &on {
+                    work_on([&MIC, &HEADPHONES][*i]);
+                    install(ids[*i], b"plugin", false).unwrap();
+                    assert!(!leftovers().is_empty() && open(&key_of(ids[*i], "FxProperties"), KEY_READ).unwrap().enum_values().count() > 0);
+                }
+                as_admin();
+                assert_eq!(remove_from(&[&MIC, &HEADPHONES], false), Ok(()), "{on:?}");
+                assert!(nothing_left(), "{on:?}");
+                for (side, id) in [&MIC, &HEADPHONES].into_iter().zip(ids) {
+                    work_on(side);
+                    assert_eq!(open(&key_of(id, "FxProperties"), KEY_READ).unwrap().enum_values().count(), 0, "the device is as before");
+                }
+            }
+            // One that will not go does not keep the other, and the notes stay for a second try.
+            for i in [0, 1] {
+                work_on([&MIC, &HEADPHONES][i]);
+                install(ids[i], b"plugin", false).unwrap();
+            }
+            as_admin();
+            work_on(&MIC);
+            let dll = program_folder().unwrap().join("atomic_voice_apo.dll");
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&dll).unwrap();
+            assert!(remove_from(&[&MIC, &HEADPHONES], false).is_err());
+            work_on(&HEADPHONES);
+            assert!(leftovers().is_empty());
+            work_on(&MIC);
+            assert!(open(MIC.notes, KEY_READ).is_ok() && dll.exists());
+            drop(held);
+            assert_eq!(remove_from(&[&MIC, &HEADPHONES], false), Ok(()));
+            assert!(nothing_left());
+        }
+
+        #[test]
+        fn both_plugins_go_at_once() {
+            let dir = folder("both");
+            let key = format!(r"Software\av-setup-test-{}", std::process::id());
+            let out = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "win::tests::both_at_once_child"]).env("AV_STAND_IN", &key).env("AV_PROGRAMS", &dir).output().unwrap();
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&key);
             assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
