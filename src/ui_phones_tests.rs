@@ -175,6 +175,35 @@ fn turning_on_and_moving_ask_first() {
 }
 
 #[test]
+fn a_device_that_is_not_connected_is_named_and_cannot_be_turned_on() {
+    // Without and with the effects on it, down to the smallest window.
+    for (on, width) in [(None, 1440.0), (None, 880.0), (Some("{gone}"), 1440.0), (Some("{gone}"), 880.0)] {
+        let mut r = rig(on);
+        r.app.mic_setup_there = true;
+        r.size = egui::vec2(width, 540.0);
+        (r.app.s.phones.device, r.app.s.phones.device_name) = ("{gone}".into(), "Headphones (Wireless ones with a long name)".into());
+        r.ctx.data_mut(|d| d.clear());
+        r.rest();
+        let there = |r: &Rig, id: &str| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", id))));
+        assert!(there(&r, "phones_add").is_none() && there(&r, "phones_plain").is_none(), "{on:?} {width}");
+        assert!(at(&r, "phones_device").right() < at(&r, "phones_away").left(), "{on:?} {width}");
+        assert_eq!(r.app.s.phones.device, "{gone}", "it stays chosen");
+        // Connected again.
+        r.app.ph.eyes.as_ref().unwrap().seen().devices.push(Out { id: "{gone}".into(), name: "Wireless".into(), default: false, made_up: false });
+        r.ctx.data_mut(|d| d.clear());
+        r.rest();
+        assert!(there(&r, "phones_away").is_none());
+        assert!(there(&r, if on.is_some() { "phones_plain" } else { "phones_add" }).is_some());
+    }
+    // Before the first look at the devices nothing is claimed.
+    let mut r = rig(None);
+    *r.app.ph.eyes.as_ref().unwrap().seen() = Seen::default();
+    r.ctx.data_mut(|d| d.clear());
+    r.rest();
+    assert!(r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "phones_away")))).is_none());
+}
+
+#[test]
 fn a_damaged_effect_can_be_repaired_where_it_is() {
     let mut r = rig(Some("{b}"));
     r.app.mic_setup_there = true;

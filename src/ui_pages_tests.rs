@@ -499,14 +499,14 @@ fn the_way_stays_as_it_is_while_a_take_is_waiting() {
 }
 
 /// What the window does before each frame, also while it is hidden.
-fn tick(r: &mut Rig) {
+pub(super) fn tick(r: &mut Rig) {
     let ctx = r.ctx.clone();
     r.app.background_tick(&ctx, &mut r.frame);
     r.rest();
 }
 
 /// A start that waits for its devices, and what ends it.
-fn begin_slow_start(r: &mut Rig) -> impl FnOnce() {
+pub(super) fn begin_slow_start(r: &mut Rig) -> impl FnOnce() {
     let (stats, info, rec, stop) = crate::engine::pretend::start(r.app.params.clone());
     let (tx, rx) = bounded(1);
     (r.app.state, r.app.last_start) = (EngineState::Starting { rx, stop, devices: r.app.device_choice() }, std::time::Instant::now());
@@ -572,6 +572,60 @@ fn the_bottom_bar_keeps_its_parts_apart_with_the_switch() {
         let (live, hear, mute) = (tool(&r, "live"), tool(&r, "hear"), tool(&r, "mute"));
         let at = |i| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i as usize)))).unwrap();
         assert!(mute.right() < live.left() && live.right() + 11.0 < at(0).left() && at(1).right() + 11.0 < hear.left(), "{w}: {live:?} {:?} {hear:?}", at(1));
+    }
+}
+
+/// Whatever the words beside STOP AUDIO say, it and the switch stay where they are.
+#[test]
+fn the_bottom_bar_stays_still_whatever_it_says() {
+    let running = |f: fn(&crate::engine::Stats)| {
+        move |r: &mut Rig| {
+            let done = begin_slow_start(r);
+            done();
+            tick(r);
+            let EngineState::Running { stats, .. } = &r.app.state else { panic!("not running") };
+            f(stats);
+        }
+    };
+    let states: Vec<(&str, Box<dyn Fn(&mut Rig)>)> = vec![
+        ("AUDIO IS OFF", Box::new(|_| {})),
+        ("AUDIO DID NOT START", Box::new(|r| r.app.state = EngineState::Failed("The device is in use by another program that does not let go of it".into()))),
+        ("PICK A VIRTUAL MIC", Box::new(|r| (r.app.s.output_device, r.app.s.mic_plugin) = (String::new(), false))),
+        ("STARTING", Box::new(|r| std::mem::forget(begin_slow_start(r)))),
+        ("CHANGING OVER", Box::new(|r| {
+            r.app.menu = Some((shell::Menu::Way, Rect::from_min_size(Pos2::new(400.0, 600.0), egui::vec2(100.0, 30.0))));
+            std::mem::forget(begin_slow_start(r));
+        })),
+        ("LIVE IN YOUR APPS", Box::new(running(|_| {}))),
+        ("LIVE IN YOUR APPS", Box::new(running(|s| s.cable_underruns.store(123_456, Ordering::Relaxed)))),
+        ("MIC LOST", Box::new(running(|s| s.input_recovering.store(true, Ordering::Relaxed)))),
+        ("MUTED IN WINDOWS", Box::new(running(|s| s.input_os_muted.store(true, Ordering::Relaxed)))),
+        ("AUDIO STOPPED", Box::new(running(|s| *s.stream_error.lock().unwrap() = Some("gone".into())))),
+        ("NOBODY HEARS YOU", Box::new(|r| {
+            running(|_| {})(r);
+            r.app.s.muted = true;
+        })),
+    ];
+    for w in [880.0, 899.0, 960.0, 1080.0, 1180.0, 1280.0, 1440.0, 2560.0] {
+        let mut first: Option<[Rect; 5]> = None;
+        for no_cable in [false, true] {
+            for (head, set) in &states {
+                crate::hands::keep_off();
+                let mut r = both_ways(AppPage::Chain);
+                r.size = egui::vec2(w, 700.0);
+                r.app.s.mic_plugin = no_cable;
+                set(&mut r);
+                r.step(NONE, vec![]);
+                let said = r.app.audio_line(Palette::negative_ink()).head;
+                assert_eq!(&said, head, "{w} {no_cable}");
+                let at = |i| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("seg_at", "way", i as usize)))).unwrap();
+                let now = [tool(&r, "live"), at(0), at(1), tool(&r, "hear"), tool(&r, "mute")];
+                assert_eq!(*first.get_or_insert(now), now, "{w} {no_cable} {head}");
+                // A problem is always there to read, also without room beside the button.
+                let calm = ["AUDIO IS OFF", "STARTING", "CHANGING OVER", "LIVE IN YOUR APPS", "NOBODY HEARS YOU"].contains(head);
+                assert!(calm || r.words().iter().any(|t| t == head), "{w} {head}: {:?}", r.words());
+            }
+        }
     }
 }
 

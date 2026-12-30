@@ -326,9 +326,12 @@ pub struct Out {
 /// What `Eyes` see.
 #[derive(Default)]
 pub struct Seen {
+    /// The devices that are connected.
     pub devices: Vec<Out>,
     /// The device that has the effect.
     pub on: Option<String>,
+    /// False until the first look has ended.
+    pub looked: bool,
     /// The effect there is damaged, or older than the one that came with this app.
     pub broken: bool,
     /// Devices whose driver brings a list of effects: there 3D needs no cable.
@@ -368,7 +371,7 @@ impl Eyes {
     #[cfg(test)]
     pub fn pretend(seen: Seen) -> Eyes {
         let eyes = Eyes::open();
-        *eyes.seen() = seen;
+        *eyes.seen() = Seen { looked: true, ..seen };
         eyes
     }
 
@@ -465,7 +468,7 @@ mod pc {
         let lists = devices.iter().filter(|d| [13, 14, 15].into_iter().any(|n| effects(&d.id, n).iter().any(|c| !c.is_empty()))).map(|d| d.id.clone()).collect();
         let ours = format!("{{{:?}}}", atomic_voice_apo::ROOM);
         let room = on.as_ref().is_some_and(|id| effects(id, 13).iter().any(|c| c.eq_ignore_ascii_case(&ours)));
-        Some(Seen { devices, on, broken: false, lists, room })
+        Some(Seen { devices, on, looked: true, broken: false, lists, room })
     }
 
     fn meter(id: &str) -> Option<IAudioMeterInformation> {

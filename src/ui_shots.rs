@@ -363,6 +363,49 @@ fn shots() {
             }
             std::fs::remove_file(&f).unwrap();
         }
+        if wants("bar") {
+            use crate::phones::{Eyes, Out, Seen};
+            for (tag, size) in [("-1440", egui::vec2(1440.0, 700.0)), ("-1080", egui::vec2(1080.0, 660.0)), ("-880", egui::vec2(880.0, 540.0))] {
+                for name in ["starting", "running", "lost", "muted", "off", "error", "no-mic"] {
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                let a = &mut s.r.app;
+                a.inputs = vec!["Microphone (USB Audio)".into(), "CABLE Output (VB-Audio Virtual Cable)".into()];
+                a.outputs = vec!["Headphones (USB Audio)".into(), "CABLE Input (VB-Audio Virtual Cable)".into()];
+                (a.plugin_mic, a.s.mic_plugin) = (Some("Microphone (USB Audio)".into()), false);
+                (a.s.output_device, a.s.input_device) = ("CABLE Input (VB-Audio Virtual Cable)".into(), "Microphone (USB Audio)".into());
+                s.steps(5);
+                    match name {
+                        "starting" => std::mem::forget(super::pages_tests::begin_slow_start(&mut s.r)),
+                        "running" | "lost" | "muted" => {
+                            super::pages_tests::begin_slow_start(&mut s.r)();
+                            super::pages_tests::tick(&mut s.r);
+                            let EngineState::Running { stats, .. } = &s.r.app.state else { panic!("not running") };
+                            stats.input_recovering.store(name == "lost", std::sync::atomic::Ordering::Relaxed);
+                            stats.input_os_muted.store(name == "muted", std::sync::atomic::Ordering::Relaxed);
+                        }
+                        "error" => s.r.app.state = EngineState::Failed("The microphone is used by another program.".into()),
+                        "no-mic" => s.r.app.s.input_device.clear(),
+                        _ => {}
+                    }
+                    s.r.rest();
+                    let r = Rect::from_min_max(Pos2::new(0.0, size.y - shell::BAR_H), size.to_pos2());
+                    s.shot(&format!("{th}{tag}-bar-{name}"), Some(r), 1);
+                }
+                let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
+                s.r.app.page = AppPage::Headphones;
+                s.r.app.mic_setup_there = true;
+                (s.r.app.s.phones.device, s.r.app.s.phones.device_name) = ("{gone}".into(), "Headphones (Wireless)".into());
+                let devices = vec![Out { id: "{b}".into(), name: "Headphones (USB Audio)".into(), default: true, made_up: false }];
+                for (on, name) in [(None, "off"), (Some("{gone}".to_string()), "on")] {
+                    s.r.app.ph.eyes = Some(Eyes::pretend(Seen { devices: devices.clone(), on, ..Default::default() }));
+                    s.r.rest();
+                    s.shot(&format!("{th}{tag}-away-{name}"), None, 1);
+                }
+                s.r.app.ph.menu = true;
+                s.r.settle();
+                s.shot(&format!("{th}{tag}-away-list"), None, 1);
+            }
+        }
         if wants("way") {
             for (tag, size) in [("", egui::vec2(1280.0, 800.0)), ("-start", egui::vec2(1080.0, 660.0)), ("-small", egui::vec2(880.0, 540.0))] {
                 let mut s = Studio::new(&dir, theme, ChainView::Voice, size, 1.0);
