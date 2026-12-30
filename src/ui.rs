@@ -256,18 +256,23 @@ enum ActiveWire {
     FromIn(u32),
 }
 
+/// Mic, ASIO buffer, virtual mic, headphones and the way the mic is opened.
+type DeviceChoice = (String, u32, String, String, InputMode);
+
 enum EngineState {
     Stopped,
     Starting {
         rx: Receiver<Result<(Arc<Stats>, EngineInfo, RecControl), String>>,
         stop: Sender<()>,
+        /// What it was started with; something else may be chosen before it runs.
+        devices: DeviceChoice,
     },
     Running {
         stats: Arc<Stats>,
         info: EngineInfo,
         rec: RecControl,
         stop: Sender<()>,
-        devices: (String, u32, String, String, InputMode),
+        devices: DeviceChoice,
     },
     Failed(String),
 }
@@ -1320,6 +1325,16 @@ impl VoiceApp {
         !self.mic_name().is_empty() && (self.cable_free() || !self.s.output_device.is_empty())
     }
 
+    /// The sound is on its way to the devices that are chosen now. A start that hangs does not
+    /// count for ever.
+    fn changing_over(&self) -> bool {
+        match &self.state {
+            EngineState::Running { devices, .. } => *devices != self.device_choice() && self.devices_ready(),
+            EngineState::Starting { .. } => self.last_start.elapsed() < Duration::from_secs(10),
+            _ => false,
+        }
+    }
+
     /// The voice goes back into the mic itself, and no virtual cable is used.
     fn cable_free(&self) -> bool {
         self.s.mic_plugin && self.plugin_mic.is_some()
@@ -1335,7 +1350,7 @@ impl VoiceApp {
         }
     }
 
-    fn device_choice(&self) -> (String, u32, String, String, InputMode) {
+    fn device_choice(&self) -> DeviceChoice {
         (
             self.mic_name(),
             self.s.asio_buffer,
@@ -1424,7 +1439,7 @@ impl VoiceApp {
                 }
             })
             .expect("spawn engine thread");
-        self.state = EngineState::Starting { rx, stop: stop_tx };
+        self.state = EngineState::Starting { rx, stop: stop_tx, devices: self.device_choice() };
     }
 
     fn record_take_result(&mut self, res: Result<TakeReport, String>) {
@@ -1539,8 +1554,8 @@ impl VoiceApp {
         if let EngineState::Starting { rx, .. } = &self.state {
             if let Ok(res) = rx.try_recv() {
                 let old = std::mem::replace(&mut self.state, EngineState::Stopped);
-                let stop = match old {
-                    EngineState::Starting { stop, .. } => stop,
+                let (stop, devices) = match old {
+                    EngineState::Starting { stop, devices, .. } => (stop, devices),
                     _ => unreachable!(),
                 };
                 self.state = match res {
@@ -1555,11 +1570,11 @@ impl VoiceApp {
                             info,
                             rec,
                             stop,
-                            devices: self.device_choice(),
+                            devices,
                         }
                     }
                     Err(e) => {
-                        self.failed_choice = Some(self.device_choice());
+                        self.failed_choice = Some(devices);
                         // A mic that is not plugged in yet (the app started with Windows before
                         // the USB mic was ready), busy or resetting: keep trying on its own.
                         self.auto_reconnect = true;
@@ -2492,7 +2507,15 @@ impl VoiceApp {
         // The engine tells the plugin while it runs. Without it, opening the mic again must
         // still work, or it would stay closed for every app.
         let off = matches!(self.state, EngineState::Stopped | EngineState::Failed(_));
-        let tell = (off && self.cable_free()).then_some(self.s.muted);
+        let tell = if self.cable_free() {
+            off.then_some(self.s.muted)
+        } else {
+            // Through the cable the mic itself is an ordinary mic again. One that was muted when
+            // the way changed stays closed until the mute ends, and must not stay so for good.
+            // The old engine tells the plugin as it ends, so this waits for that.
+            let after = self.plugin_mic.is_some() && self.last_start.elapsed() > Duration::from_secs(1);
+            (after && !self.s.muted).then_some(false)
+        };
         if tell != self.mute_told {
             self.mute_told = tell;
             if let Some(m) = tell {

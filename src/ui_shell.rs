@@ -631,6 +631,7 @@ impl VoiceApp {
             }
             _ if self.rv.demo.is_some() && self.s.trace_path().is_none() => line("NOBODY HEARS YOU", "The mic is not wired to the output", pal.amber, false, ""),
             _ if self.rv.demo.is_some() => line(live_head, &delay_line, pal.dim(), false, ""),
+            EngineState::Starting { .. } if matches!(self.menu, Some((Menu::Way, _))) => line("CHANGING OVER", "Your sound is back in a moment", pal.dim(), false, ""),
             EngineState::Starting { .. } => line("STARTING", "Opening your devices", pal.dim(), false, ""),
             EngineState::Failed(e) => line("AUDIO DID NOT START", "Click here to try again", pal.accent, true, e),
             EngineState::Stopped if self.mic_name().is_empty() => line("PICK A MICROPHONE", "Click the mic name on the left", pal.amber, false, ""),
@@ -701,7 +702,7 @@ impl VoiceApp {
         let full = bw + 12.0 + words.max(181.0) + 14.0 + way_w;
         let fits = |dev: f32| full <= hear.left() - 20.0 - left_min - dev - 20.0;
         let dev_min = if tiny { 150.0 } else if narrow || (way_w > 0.0 && !fits(240.0)) { 190.0 } else { 240.0 };
-        let calm = ["LIVE IN YOUR APPS", "AUDIO IS OFF", "STARTING"].contains(&status.head.as_str());
+        let calm = ["LIVE IN YOUR APPS", "AUDIO IS OFF", "STARTING", "CHANGING OVER"].contains(&status.head.as_str());
         let (way_shown, words_shown) = (way_w > 0.0 && (fits(dev_min) || calm), way_w == 0.0 || fits(dev_min) || !calm);
         let sw = words.max(181.0).min((hear.left() - 20.0 - left_min - dev_min - 20.0 - bw - 12.0).max(60.0));
         let room = hear.left() - 20.0 - left_min - dev_min - 20.0;
