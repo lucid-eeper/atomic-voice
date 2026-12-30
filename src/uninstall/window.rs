@@ -197,7 +197,7 @@ struct Ui {
     gfx: Gfx,
     pc: Arc<dyn Pc>,
     facts: Facts,
-    dark: bool,
+    dark: Cell<bool>,
     /// The window is taller with parts to take off. The first screen decides.
     height: f32,
     hwnd: Cell<HWND>,
@@ -245,7 +245,7 @@ impl Ui {
         Some(Ui {
             gfx: Gfx::new()?,
             pc,
-            dark,
+            dark: Cell::new(dark),
             height: (ask_layout(parts).end + 92.0).max(420.0),
             hwnd: Cell::new(std::ptr::null_mut()),
             buttons: RefCell::default(),
@@ -440,7 +440,7 @@ impl Ui {
 
     fn paint_done(&self, c: &Canvas, p: &Palette, g: &Gone) {
         c.rect(LEFT, HEAD_CY - 20.0, 40.0, 40.0, p.teal);
-        c.check(LEFT + 20.0, HEAD_CY, 22.0, if self.dark || p.contrast { p.on_accent } else { 0xffffffff });
+        c.check(LEFT + 20.0, HEAD_CY, 22.0, if self.dark.get() || p.contrast { p.on_accent } else { 0xffffffff });
         c.text(Face::Heading, 30.0, 0.0, LEFT + 56.0, HEAD_CY, p.text, "Atomic Voice is uninstalled");
         let left = &g.parts_left;
         let text = if left.any() {
@@ -826,7 +826,8 @@ impl Ui {
                 return Some(0);
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
-                self.palette.set(Palette::current(self.dark));
+                self.dark.set(super::windows_is_dark());
+                self.palette.set(Palette::current(self.dark.get()));
                 self.animate.set(animations_on());
                 self.layout();
             }

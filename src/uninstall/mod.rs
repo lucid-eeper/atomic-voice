@@ -488,22 +488,18 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Dark or light, as the app was last. None: as Windows is.
-fn saved_dark(app_ron: &str) -> Option<bool> {
-    let app_ron = &app_ron[app_ron.find("voice-settings")?..];
-    let rest = &app_ron[app_ron.find("theme:")? + "theme:".len()..];
-    match rest {
-        r if r.starts_with("Dark") => Some(true),
-        r if r.starts_with("Light") => Some(false),
-        _ => None,
-    }
-}
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 fn windows_is_dark() -> bool {
+    windows_is_dark_in(PERSONALIZE)
+}
+
+/// The colour Windows has for apps. Dark if it doesn't say, as in the app.
+fn windows_is_dark_in(key: &str) -> bool {
     winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .open_subkey(key)
         .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
-        .is_ok_and(|light| light == 0)
+        .map_or(true, |light| light == 0)
 }
 
 const COPY: &str = "AtomicVoice-uninstall-";
@@ -549,9 +545,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Option<i32> {
                 pc.tool = std::env::current_exe().ok()?.parent()?.to_path_buf();
                 pc.fresh = true;
             }
-            let saved = std::fs::read_to_string(pc.settings.join("data").join("app.ron")).unwrap_or_default();
-            let dark = saved_dark(&saved).unwrap_or_else(windows_is_dark);
-            let code = window::run(pc, dark);
+            let code = window::run(pc, windows_is_dark());
             delete_copy();
             Some(code)
         }

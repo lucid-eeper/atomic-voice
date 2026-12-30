@@ -275,14 +275,24 @@ fn inno_does_the_rest() {
 
 /// What eframe writes, with the settings inside.
 #[test]
-fn the_saved_folder_and_theme_are_found() {
-    for (dir, dark) in [("D:\\Meine Aufnahmen\\Büro", true), ("C:\\Users\\สมชาย\\Music", false)] {
-        let theme = if dark { "Dark" } else { "Light" };
+fn the_saved_folder_is_found() {
+    for dir in ["D:\\Meine Aufnahmen\\Büro", "C:\\Users\\สมชาย\\Music"] {
         let twice = |s: &str| s.escape_debug().to_string().escape_debug().to_string();
-        let file = format!("{{\n    \"egui\": \"(theme:System,rec_dir:\\\"no\\\")\",\n    \"voice-settings\": \"(theme:{theme},rec_dir:\\\"{}\\\",rec_format:Int24)\",\n}}", twice(dir));
+        let file = format!("{{\n    \"egui\": \"(theme:System,rec_dir:\\\"no\\\")\",\n    \"voice-settings\": \"(theme:Dark,rec_dir:\\\"{}\\\",rec_format:Int24)\",\n}}", twice(dir));
         assert_eq!(saved_text(&file, "rec_dir").as_deref(), Some(dir));
-        assert_eq!(saved_dark(&file), Some(dark));
     }
-    assert_eq!(saved_dark("\"voice-settings\": \"(theme:Auto)\""), None);
     assert_eq!(saved_text("", "rec_dir"), None);
+}
+
+#[test]
+fn the_window_is_as_windows_is() {
+    let key = format!(r"Software\atomic-voice-test-theme-{}", std::process::id());
+    assert!(windows_is_dark_in(&key), "Windows does not say");
+    let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let (k, _) = user.create_subkey(&key).unwrap();
+    for light in [1u32, 0] {
+        k.set_value("AppsUseLightTheme", &light).unwrap();
+        assert_eq!(windows_is_dark_in(&key), light == 0);
+    }
+    user.delete_subkey(&key).unwrap();
 }
