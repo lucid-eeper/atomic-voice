@@ -429,7 +429,7 @@ impl VoiceApp {
     fn appearance_settings_ui(&mut self, ui: &mut egui::Ui, pal: Palette, w: f32) {
         settings_group(ui, pal, w, |ui, rw| {
             settings_row(ui, pal, rw, "Theme", "Auto follows your Windows setting.", |ui| {
-                choice(ui, pal, "theme", &mut self.s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::Auto, "Auto")]);
+                self.s.theme_chosen |= choice(ui, pal, "theme", &mut self.s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::Auto, "Auto")]);
             });
             settings_row(ui, pal, rw, "Voice pictures", "Studio shows true waveforms and scales. Dots is the lighter, decorative style. Used on every page.", |ui| {
                 if choice(ui, pal, "pictures", &mut self.s.voice_pictures, &[(VoicePictures::Studio, "Studio"), (VoicePictures::Dots, "Dots")]) {

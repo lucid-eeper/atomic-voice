@@ -197,6 +197,8 @@ struct Ui {
     gfx: Gfx,
     pc: Arc<dyn Pc>,
     facts: Facts,
+    /// Dark, as chosen in the app. The settings may be deleted while the window is open.
+    chosen: Option<bool>,
     dark: Cell<bool>,
     /// The window is taller with parts to take off. The first screen decides.
     height: f32,
@@ -240,11 +242,13 @@ fn ask_layout(parts: usize) -> Ask {
 }
 
 impl Ui {
-    fn new(pc: Arc<dyn Pc>, facts: Facts, dark: bool) -> Option<Ui> {
+    fn new(pc: Arc<dyn Pc>, facts: Facts, chosen: Option<bool>) -> Option<Ui> {
+        let dark = is_dark(chosen);
         let parts = facts.parts.mic.is_some() as usize + facts.parts.phones.is_some() as usize;
         Some(Ui {
             gfx: Gfx::new()?,
             pc,
+            chosen,
             dark: Cell::new(dark),
             height: (ask_layout(parts).end + 92.0).max(420.0),
             hwnd: Cell::new(std::ptr::null_mut()),
@@ -826,7 +830,7 @@ impl Ui {
                 return Some(0);
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
-                self.dark.set(super::windows_is_dark());
+                self.dark.set(is_dark(self.chosen));
                 self.palette.set(Palette::current(self.dark.get()));
                 self.animate.set(animations_on());
                 self.layout();
@@ -940,8 +944,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     DefWindowProcW(hwnd, msg, w, l)
 }
 
+/// As chosen in the app, or else as Windows is.
+fn is_dark(chosen: Option<bool>) -> bool {
+    chosen.unwrap_or_else(|| super::windows_is_dark(super::PERSONALIZE))
+}
+
 /// Creates the window, hidden, in the middle of the main screen.
-fn create(pc: Arc<dyn Pc>, facts: Facts, dark: bool) -> Option<&'static Ui> {
+fn create(pc: Arc<dyn Pc>, facts: Facts, chosen: Option<bool>) -> Option<&'static Ui> {
     unsafe {
         windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
         let inst = GetModuleHandleW(std::ptr::null());
@@ -957,7 +966,7 @@ fn create(pc: Arc<dyn Pc>, facts: Facts, dark: bool) -> Option<&'static Ui> {
         };
         RegisterClassW(&wc);
         // Lives until the program ends.
-        let ui: &'static Ui = Box::leak(Box::new(Ui::new(pc, facts, dark)?));
+        let ui: &'static Ui = Box::leak(Box::new(Ui::new(pc, facts, chosen)?));
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
             class.as_ptr(),
@@ -1041,7 +1050,7 @@ fn show_other() -> bool {
 }
 
 /// Shows the window and runs until it closes. 0 done, 1 stopped, 2 cancelled.
-pub fn run(pc: Installed, dark: bool) -> i32 {
+pub fn run(pc: Installed, chosen: Option<bool>) -> i32 {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     if show_other() {
         return 2;
@@ -1054,7 +1063,7 @@ pub fn run(pc: Installed, dark: bool) -> i32 {
         recordings: text(&pc.recordings),
         parts: pc.parts(),
     };
-    let Some(ui) = create(Arc::new(pc), facts, dark) else { return 1 };
+    let Some(ui) = create(Arc::new(pc), facts, chosen) else { return 1 };
     ui.show(Screen::Ask);
     unsafe {
         ShowWindow(ui.hwnd.get(), SW_SHOW);

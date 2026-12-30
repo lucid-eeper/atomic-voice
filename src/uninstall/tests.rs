@@ -284,15 +284,50 @@ fn the_saved_folder_is_found() {
     assert_eq!(saved_text("", "rec_dir"), None);
 }
 
+/// The app's settings file as eframe writes it.
+fn saved(s: &crate::settings::Settings) -> String {
+    #[derive(Default)]
+    struct One(String);
+    impl eframe::Storage for One {
+        fn get_string(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_string(&mut self, _: &str, v: String) {
+            self.0 = v;
+        }
+        fn remove_string(&mut self, _: &str) {}
+        fn flush(&mut self) {}
+    }
+    let mut one = One::default();
+    eframe::set_value(&mut one, "voice-settings", s);
+    format!("{{\n    \"egui\": \"(theme:Light)\",\n    \"voice-settings\": {:?},\n}}", one.0)
+}
+
 #[test]
-fn the_window_is_as_windows_is() {
+fn only_a_chosen_theme_counts() {
+    use crate::settings::{Settings, Theme};
+    let new = Settings::default();
+    assert!(new.theme == Theme::Dark && !new.theme_chosen, "dark, but nobody chose it");
+    assert_eq!(chosen_dark(&saved(&new)), None);
+    for (theme, want) in [(Theme::Light, Some(false)), (Theme::Dark, Some(true)), (Theme::Auto, None)] {
+        assert_eq!(chosen_dark(&saved(&Settings { theme, theme_chosen: true, ..Settings::default() })), want);
+    }
+    // Before 0.4.0 there was no mark. Nobody gets the light one without choosing it.
+    assert_eq!(chosen_dark(r#"{"voice-settings":"(theme:Light,visual_style:Blueprint)"}"#), Some(false));
+    for none in [r#"{"voice-settings":"(theme:Dark,visual_style:Blueprint)"}"#, "", "\0\0\0", r#"{"voice-settings":"(th"#, r#"{"egui":"(theme:Light)"}"#] {
+        assert_eq!(chosen_dark(none), None, "{none}");
+    }
+}
+
+#[test]
+fn without_a_choice_the_window_is_as_windows_is() {
     let key = format!(r"Software\atomic-voice-test-theme-{}", std::process::id());
-    assert!(windows_is_dark_in(&key), "Windows does not say");
+    assert!(windows_is_dark(&key), "Windows does not say");
     let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let (k, _) = user.create_subkey(&key).unwrap();
     for light in [1u32, 0] {
         k.set_value("AppsUseLightTheme", &light).unwrap();
-        assert_eq!(windows_is_dark_in(&key), light == 0);
+        assert_eq!(windows_is_dark(&key), light == 0);
     }
     user.delete_subkey(&key).unwrap();
 }

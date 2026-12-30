@@ -490,12 +490,19 @@ fn unescape(s: &str) -> String {
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
-fn windows_is_dark() -> bool {
-    windows_is_dark_in(PERSONALIZE)
+/// The theme the person chose in the app, if they did. The app starts out dark and saves that too,
+/// so a dark one only counts with the mark behind it, which versions before 0.4.0 did not write.
+fn chosen_dark(app_ron: &str) -> Option<bool> {
+    let (_, theme) = app_ron[app_ron.find("voice-settings")?..].split_once("theme:")?;
+    if theme.starts_with("Light") {
+        Some(false)
+    } else {
+        theme.starts_with("Dark,theme_chosen:true").then_some(true)
+    }
 }
 
 /// The colour Windows has for apps. Dark if it doesn't say, as in the app.
-fn windows_is_dark_in(key: &str) -> bool {
+fn windows_is_dark(key: &str) -> bool {
     winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
         .open_subkey(key)
         .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
@@ -545,7 +552,8 @@ pub fn run(args: &[std::ffi::OsString]) -> Option<i32> {
                 pc.tool = std::env::current_exe().ok()?.parent()?.to_path_buf();
                 pc.fresh = true;
             }
-            let code = window::run(pc, windows_is_dark());
+            let saved = std::fs::read(pc.settings.join("data").join("app.ron")).unwrap_or_default();
+            let code = window::run(pc, chosen_dark(&String::from_utf8_lossy(&saved)));
             delete_copy();
             Some(code)
         }

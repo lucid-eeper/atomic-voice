@@ -273,6 +273,9 @@ impl VisualOverrides {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// The person picked the theme. Without that a saved `Dark` may only be the standard one. The
+    /// installer and the uninstaller read both from the file, so this stays right behind `theme`.
+    pub theme_chosen: bool,
     /// Global look of meters, waveforms and analysers.
     pub visual_style: VisualStyle,
     /// Per-visual overrides of `visual_style`.
@@ -533,6 +536,7 @@ impl Settings {
         let r = |b: &std::sync::atomic::AtomicBool| b.load(Ordering::Relaxed);
         Settings {
             theme: Theme::Auto,
+            theme_chosen: false,
             visual_style: VisualStyle::Blueprint,
             visual_overrides: VisualOverrides::default(),
             input_device: String::new(),

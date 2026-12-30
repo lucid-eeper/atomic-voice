@@ -587,6 +587,7 @@ impl VoiceApp {
         let day = Ic::Daylight(day.at);
         if icon_btn(ui, pal, "theme", slot(36.0), day, 19.0, false, true).on_hover_text(theme_tip).clicked() {
             self.s.theme = if pal.dark { Theme::Light } else { Theme::Dark };
+            self.s.theme_chosen = true;
         }
         let right = x - 8.0;
 

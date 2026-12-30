@@ -87,7 +87,7 @@ fn uninstall_shots() {
                 recordings: r"C:\Users\Sam\Music\Voice Recordings".into(),
                 parts: (*parts).clone(),
             };
-            let ui = create(Arc::new(Nothing), facts, dark).unwrap();
+            let ui = create(Arc::new(Nothing), facts, Some(dark)).unwrap();
             ui.palette.set(if dark { DARK } else { LIGHT });
             ui.choices.set(Choices { settings: *ticked, leave_parts: false });
             for pct in [100, 150, 200] {
