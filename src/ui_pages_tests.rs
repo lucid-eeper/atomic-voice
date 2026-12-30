@@ -741,3 +741,36 @@ fn no_text_touches_a_line_in_the_smallest_window() {
         assert!(words.right() <= lane.right() - 8.0, "{words:?} in {lane:?}");
     }
 }
+
+/// The list of noise removers: a click on a row picks it, a click on a heading ranks the rows.
+#[test]
+fn the_list_of_noise_removers_picks_and_ranks() {
+    use crate::denoisers::RankBy;
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        let mut r = Rig::new(view);
+        r.app.setup_step = None;
+        r.app.rv.demo = Some(real::Demo::new());
+        r.app.ch.no_nvidia = true;
+        r.app.s.ns_mode = NsMode::Fast as u32;
+        let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+        r.app.select_box(id);
+        // Where the rows were before the app knew that there is no library.
+        r.ctx.data_mut(|d| d.remove::<Rect>(egui::Id::unique(("denoiser_at", NsMode::NvidiaRtx as u32))));
+        for _ in 0..30 {
+            r.step(egui::Modifiers::NONE, vec![]);
+        }
+        let row = |r: &Rig, m: NsMode| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("denoiser_at", m as u32))));
+        assert!(row(&r, NsMode::NvidiaRtx).is_none(), "not offered without its library");
+        let (fast, best) = (row(&r, NsMode::Fast).unwrap(), row(&r, NsMode::Best).unwrap());
+        assert!(fast.top() < best.top());
+        r.click(best.center());
+        assert_eq!(r.app.s.ns_mode, NsMode::Best as u32);
+        let load = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("rank_at", 2usize)))).unwrap();
+        r.click(load.center());
+        assert!(r.app.ch.rank_by == RankBy::Load);
+        assert!(row(&r, NsMode::Light).unwrap().top() < row(&r, NsMode::Fast).unwrap().top());
+        // What a take is lined up by follows the model that really runs.
+        r.app.s.ns_mode = NsMode::NvidiaRtx as u32;
+        assert_eq!(r.app.noise_mode(), NsMode::NvidiaRtx);
+    }
+}

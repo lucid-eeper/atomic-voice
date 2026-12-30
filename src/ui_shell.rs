@@ -586,7 +586,7 @@ impl VoiceApp {
             tip: tip.into(),
         };
         let noise_on = !self.s.bypass && self.s.active_chain().contains(&crate::params::StageKind::Denoise);
-        let ns_ms = if noise_on { NsMode::from_u32(self.s.ns_mode).nominal_delay_ms() } else { 0.0 };
+        let ns_ms = if noise_on { self.noise_mode().nominal_delay_ms() } else { 0.0 };
         let live_head = if self.s.muted { "NOBODY HEARS YOU" } else { "LIVE IN YOUR APPS" };
         let delay_line = format!("{ns_ms:.0} ms noise removal delay");
         match &self.state {
@@ -617,7 +617,7 @@ impl VoiceApp {
                     "Mic on input channel {}, no virtual cable. Delay added to your mic {total:.0} ms:\n  passing to Atomic Voice and back {fill_ms:.1} ms + noise removal {voice_ms:.0} ms\nLate moments, covered with the plain mic, since audio started: {gaps}",
                     self.s.input_channel
                 ) } else { format!(
-                    "Mic on input channel {}. Total delay {total:.0} ms:\n  mic {in_ms:.1} ms + noise removal {ns_ms:.0} ms + buffer {fill_ms:.1} ms + virtual mic {out_ms:.1} ms\nDropouts (short gaps in the virtual mic) since audio started: {gaps}\nTip: Fast noise removal and an ASIO driver give the lowest delay.",
+                    "Mic on input channel {}. Total delay {total:.0} ms:\n  mic {in_ms:.1} ms + noise removal {ns_ms:.0} ms + buffer {fill_ms:.1} ms + virtual mic {out_ms:.1} ms\nDropouts (short gaps in the virtual mic) since audio started: {gaps}\nTip: RNNoise or DeepFilterNet3 Low Latency, and an ASIO driver, give the lowest delay.",
                     self.s.input_channel
                 ) };
                 if gaps > 0 {

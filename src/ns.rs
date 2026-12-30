@@ -330,6 +330,12 @@ impl Suppressor {
         self.rtx_available
     }
 
+    /// The NVIDIA model for `mode` did not start, so DeepFilterNet or RNNoise does its work.
+    /// Those run 10 ms behind, not 70.
+    pub fn fell_back(&self, mode: NsMode) -> bool {
+        mode.is_nvidia() && self.active_for == Some(mode) && matches!(self.active, ActiveModel::None | ActiveModel::Fast(_) | ActiveModel::Best(_))
+    }
+
     /// Algorithmic delay of each DFN model in frames (look-ahead only).
     pub fn dfn_lookahead_frames(&self) -> (usize, usize) {
         if self.with_dfn {
@@ -631,6 +637,17 @@ mod tests {
                 assert!(a != b, "the fast layers were not used");
             }
         }
+    }
+
+    #[test]
+    fn an_nvidia_model_that_did_not_start_is_noticed() {
+        let mut ns = Suppressor::new(false, NsMode::Off, 100.0, 0.0, 1.0).unwrap();
+        assert!(!ns.fell_back(NsMode::NvidiaRtx), "not tried yet");
+        ns.active_for = Some(NsMode::NvidiaRtx);
+        assert!(ns.fell_back(NsMode::NvidiaRtx));
+        assert!(!ns.fell_back(NsMode::NvidiaDereverb), "another one is on its way");
+        ns.active_for = Some(NsMode::Fast);
+        assert!(!ns.fell_back(NsMode::Fast));
     }
 
     #[test]

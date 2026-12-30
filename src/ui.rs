@@ -1432,6 +1432,16 @@ impl VoiceApp {
         self.last_take = Some(res);
     }
 
+    /// The noise remover at work. A chosen NVIDIA one that did not load runs as
+    /// DeepFilterNet3 Low Latency, which has another delay.
+    fn noise_mode(&self) -> NsMode {
+        let m = NsMode::from_u32(self.s.ns_mode);
+        match &self.state {
+            EngineState::Running { info, stats, .. } if !info.rtx_loaded || stats.nvidia_failed.load(Ordering::Relaxed) => m.without_nvidia(),
+            _ => m,
+        }
+    }
+
     fn toggle_recording(&mut self) {
         let rec = match &self.state {
             EngineState::Running { rec, .. } => Some(rec.clone()),
@@ -1447,7 +1457,7 @@ impl VoiceApp {
                 let mode = if self.s.bypass || !self.s.active_chain().contains(&crate::params::StageKind::Denoise) {
                     NsMode::Off
                 } else {
-                    NsMode::from_u32(self.s.ns_mode)
+                    self.noise_mode()
                 };
                 let spec = record::TakeSpec {
                     dir: self.rec_dir(),

@@ -6,6 +6,7 @@ use super::chainui::*;
 use super::shell::*;
 use super::steady::Lap;
 use super::*;
+use crate::denoisers::{bar, ranked, RankBy, UNTOUCHED, VOICE_SCALE};
 use crate::engine::{FX_LIVE_CLICKS, FX_LIVE_DEQ_HI_DB, FX_LIVE_DEQ_LO_DB, FX_LIVE_PITCH_CENTS, FX_LIVE_PITCH_HZ};
 use crate::stages::{meter_db, meter_pos, to_db, Column, StageHistory};
 
@@ -202,6 +203,110 @@ fn modes<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: Palette, side: bool, id: &
         ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, alpha(pal.accent, fade)), egui::StrokeKind::Inside);
     }
     pick
+}
+
+/// The noise removers, best first by what `by` says. Each row is a bar of the graph and the
+/// button that picks it.
+fn denoiser_list(ui: &mut egui::Ui, pal: Palette, by: &mut RankBy, value: NsMode, nvidia: bool, on: bool) -> Option<NsMode> {
+    const HEAD: f32 = 32.0;
+    const ROW: f32 = 40.0;
+    const PAD: f32 = 14.0;
+    const COLS: [(RankBy, &str); 3] = [(RankBy::Voice, "VOICE"), (RankBy::Delay, "DELAY"), (RankBy::Load, "LOAD")];
+    let fade = if on { 1.0 } else { 0.5 };
+    let mut pick = None;
+    let list = ranked(*by, nvidia);
+    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEAD + list.len() as f32 * ROW + 32.0), egui::Sense::hover());
+    let area = snap_rect(area);
+    let col_w = ((area.width() * 0.15).round()).clamp(48.0, 58.0);
+    // Middle of each column of figures.
+    let col_x = |i: usize| area.right() - 4.0 - col_w * (2.5 - i as f32);
+    let (left, right) = (area.left() + PAD, area.right() - PAD);
+    let p = ui.painter().clone();
+    p.rect_filled(area, 0.0, pal.recessed);
+
+    p.text(Pos2::new(left, area.top() + HEAD * 0.5), egui::Align2::LEFT_CENTER, "RANK BY", mono(11.0), pal.dim());
+    let mut next = *by;
+    for (i, (b, label)) in COLS.iter().enumerate() {
+        let r = snap_rect(Rect::from_center_size(Pos2::new(col_x(i), area.top() + HEAD * 0.5), egui::vec2(col_w, HEAD)));
+        let resp = ui.interact(r, ui.scope_id().with(("rank_by", i)), egui::Sense::click());
+        #[cfg(test)]
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(("rank_at", i)), r));
+        let cur = b == by;
+        p.text(r.center(), egui::Align2::CENTER_CENTER, *label, mono(11.0), if cur || resp.hovered() { pal.ink } else { pal.dim() });
+        if cur {
+            p.rect_filled(Rect::from_min_max(Pos2::new(r.left() + 6.0, r.bottom() - 3.0), Pos2::new(r.right() - 6.0, r.bottom())), 0.0, pal.accent);
+        }
+        if resp.on_hover_text(rank_note(*b)).clicked() {
+            next = *b;
+        }
+    }
+
+    let mut y = area.top() + HEAD;
+    for d in list.iter().copied().map(Some).chain([None]) {
+        let mode = d.map_or(NsMode::Off, |d| d.mode);
+        let r = Rect::from_min_size(Pos2::new(area.left(), y), egui::vec2(area.width(), if d.is_some() { ROW } else { 32.0 }));
+        y = r.bottom();
+        let cur = mode == value;
+        let resp = ui.interact(r, ui.scope_id().with(("denoiser", mode as u32)), if on { egui::Sense::click() } else { egui::Sense::hover() });
+        #[cfg(test)]
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(("denoiser_at", mode as u32)), r));
+        let hot = on && resp.hovered() && !cur;
+        if cur || hot {
+            p.rect_filled(r, 0.0, if cur { alpha(pal.accent, 0.16 * fade) } else { pal.raise2() });
+        }
+        p.rect_filled(Rect::from_min_size(r.min, egui::vec2(r.width(), 1.0)), 0.0, alpha(pal.border, 0.5));
+        if cur {
+            p.rect_filled(Rect::from_min_size(r.min, egui::vec2(4.0, r.height())), 0.0, alpha(pal.accent, fade));
+        }
+        if resp.clicked() && !cur {
+            pick = Some(mode);
+        }
+        let ink = alpha(if cur || hot { pal.ink } else { pal.muted }, fade);
+        let Some(d) = d else {
+            p.text(Pos2::new(left, r.center().y), egui::Align2::LEFT_CENTER, "No noise removal", mono(12.5), ink);
+            continue;
+        };
+        // A row without a bar has its text in the middle.
+        let line = if d.value(*by).is_some() { r.top() + 14.0 } else { r.center().y };
+        for (i, (b, _)) in COLS.iter().enumerate() {
+            let col = if d.value(*b).is_none() { alpha(pal.faint(), fade) } else if b == by { ink } else { alpha(pal.dim(), fade) };
+            p.text(Pos2::new(col_x(i), line), egui::Align2::CENTER_CENTER, d.text(*b), mono(11.5), col);
+        }
+        let room = col_x(0) - col_w * 0.5 - left - 2.0;
+        // The narrow panel has no room for the longest name. Its hover text has it in full.
+        let short = mode == NsMode::Fast && measure_mono_text_w(ui, mode.label(), 10.0) > room;
+        let name = if short { "DeepFilterNet3 LL" } else { mode.label() };
+        let fs = fit_font_size(measure_mono_text_w(ui, name, 12.5), room, 12.5, 10.0);
+        p.text(Pos2::new(left, line), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room), mono(fs), ink);
+        let track = snap_rect(Rect::from_min_max(Pos2::new(left, r.top() + 27.0), Pos2::new(right, r.top() + 33.0)));
+        if let Some(k) = bar(d, *by, &list) {
+            p.rect_filled(track, 0.0, alpha(pal.border, 0.35 * fade));
+            let b = Rect::from_min_size(track.min, egui::vec2((track.width() * k).max(2.0), track.height()));
+            p.rect_filled(b, 0.0, alpha(if cur { pal.accent } else { pal.muted }, fade));
+            if *by == RankBy::Voice {
+                // Where the same clips stand with nothing removed.
+                let k = (UNTOUCHED - VOICE_SCALE.0) / (VOICE_SCALE.1 - VOICE_SCALE.0);
+                p.rect_filled(Rect::from_min_size(Pos2::new((track.left() + track.width() * k).round(), track.top() - 2.0), egui::vec2(2.0, track.height() + 4.0)), 0.0, alpha(pal.ink, fade));
+            }
+        }
+        if short {
+            resp.on_hover_text(format!("{}. {}", mode.label(), d.about));
+        } else {
+            resp.on_hover_text(d.about);
+        }
+    }
+    p.rect_stroke(area, 0.0, Stroke::new(2.0, alpha(pal.border, fade)), egui::StrokeKind::Inside);
+    *by = next;
+    pick
+}
+
+/// What the graph in the list shows, in a sentence.
+fn rank_note(by: RankBy) -> &'static str {
+    match by {
+        RankBy::Voice => "How close the voice stays to a clean recording, 1 to 4.5. Longer is better. The mark is the sound with nothing removed.",
+        RankBy::Delay => "How much later your voice comes out. Shorter is better.",
+        RankBy::Load => "How much of the time it keeps your processor or graphics card working. Shorter is better.",
+    }
 }
 
 fn note(ui: &mut egui::Ui, text: &str, col: Color32) {
@@ -1056,12 +1161,11 @@ impl VoiceApp {
             EngineState::Running { info, .. } => info.rtx_loaded,
             _ => crate::nvafx::NvDenoiser::is_available() || self.rv.demo.is_some(),
         };
-        let mut items = vec![(NsMode::Off, "Off"), (NsMode::Light, "Light"), (NsMode::Fast, "Fast"), (NsMode::Best, "Best")];
-        if rtx {
-            items.extend([(NsMode::NvidiaRtx, "RTX"), (NsMode::NvidiaRtxDereverb, "RTX+echo"), (NsMode::NvidiaDereverb, "De-echo")]);
-        }
+        #[cfg(test)]
+        let rtx = rtx && !self.ch.no_nvidia;
         let m = NsMode::from_u32(self.s.ns_mode);
-        if let Some(new) = modes(ui, pal, self.ch.side, "noise", None, m, &items, !recording) {
+        let m = if rtx { m } else { m.without_nvidia() };
+        if let Some(new) = denoiser_list(ui, pal, &mut self.ch.rank_by, m, rtx, !recording) {
             if new.is_nvidia() && !m.is_nvidia() && self.s.nv_profile_consent == Some(true) && !crate::hands::off() {
                 // The driver reads the GPU power profile at startup, so this helps from the
                 // next start (nvprofile.rs). Only with the user's OK.
@@ -1072,6 +1176,7 @@ impl VoiceApp {
             }
             self.s.ns_mode = new as u32;
         }
+        note(ui, rank_note(self.ch.rank_by), pal.dim());
         let mut rk = Rack { two: false, half: None };
         let shield = |v: f32| if v < 0.02 { "Off".into() } else { pct(v) };
         let s = &mut self.s;
@@ -1090,15 +1195,7 @@ impl VoiceApp {
         let text = if recording {
             "Locked while recording, so the take stays in step."
         } else {
-            match m {
-                NsMode::Off => "Pick how to clean your voice.",
-                NsMode::Light => "Light on your processor. Good for steady hiss.",
-                NsMode::Fast => "Strong, with a short delay.",
-                NsMode::Best => "The cleanest result, with twice the delay.",
-                NsMode::NvidiaRtx => "Runs on your NVIDIA graphics card.",
-                NsMode::NvidiaRtxDereverb => "Runs on your NVIDIA graphics card. Also takes out room echo.",
-                NsMode::NvidiaDereverb => "Runs on your NVIDIA graphics card. Takes out room echo only.",
-            }
+            crate::denoisers::about(m)
         };
         note(ui, text, pal.dim());
     }

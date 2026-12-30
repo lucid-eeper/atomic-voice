@@ -73,7 +73,7 @@ impl VoiceApp {
                     notes.push("Nothing is switched on in CHAIN, so there is nothing to do.");
                 }
                 if on.contains(&BlueprintKind::Denoise) && redo::file_mode(live) != live {
-                    notes.push("RTX noise removal only works live, so the file gets Best instead.");
+                    notes.push("NVIDIA noise removal only works live, so the file gets DeepFilterNet3 instead.");
                 }
                 if self.s.active_chain().contains(&StageKind::AiVoice) {
                     notes.push("AI Voice only works live and is left out.");

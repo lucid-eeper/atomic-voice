@@ -57,6 +57,11 @@ pub(super) struct ChainUi {
     pub tidy_folded: bool,
     /// The settings are drawn in the narrow panel beside the boxes.
     pub side: bool,
+    /// What the list of noise removers is ranked by.
+    pub rank_by: crate::denoisers::RankBy,
+    /// For pictures of a PC without NVIDIA's library.
+    #[cfg(test)]
+    pub no_nvidia: bool,
 }
 
 impl Default for ChainUi {
@@ -84,6 +89,9 @@ impl Default for ChainUi {
             grid_folded: false,
             tidy_folded: false,
             side: false,
+            rank_by: crate::denoisers::RankBy::Voice,
+            #[cfg(test)]
+            no_nvidia: false,
         }
     }
 }
@@ -358,8 +366,8 @@ impl VoiceApp {
             BlueprintKind::Input => signed_db(self.s.input_gain_db),
             BlueprintKind::Hpf => format!("Below {:.0} Hz", self.s.lowcut_hz),
             BlueprintKind::Denoise => {
-                let m = NsMode::from_u32(self.s.ns_mode);
-                format!("{}, {:.0} ms", noise_name(m), m.nominal_delay_ms())
+                let m = self.noise_mode();
+                format!("{}, {:.0} ms", m.short(), m.nominal_delay_ms())
             }
             BlueprintKind::Gate => format!("Thresh {:.0} dB", self.s.gate_threshold_db),
             BlueprintKind::Eq => match self.s.eq_bands.len() {
@@ -392,7 +400,7 @@ impl VoiceApp {
     /// The boxes on the wired path and where each one's wave comes from.
     pub(super) fn path_columns(&self, path: &[u32]) -> Vec<Column> {
         let chain: Vec<crate::params::StageKind> = path.iter().filter_map(|&id| self.kind_of(id)?.as_stage()).collect();
-        let mode = NsMode::from_u32(self.s.ns_mode);
+        let mode = self.noise_mode();
         let noise = chain
             .iter()
             .position(|k| *k == crate::params::StageKind::Denoise)
@@ -773,6 +781,11 @@ impl VoiceApp {
             let (c1, c2) = if on { (pal.ink, pal.dim()) } else { (pal.faint(), pal.faint()) };
             let said = p.text(Pos2::new(x + pad, area.top() + name_y), egui::Align2::LEFT_CENTER, cut_text(&p, name, fs, room + 2.0), mono(fs), c1);
             let reading = if self.s.bypass && kind.as_stage().is_some() { "Skipped".to_string() } else { self.stage_reading(kind) };
+            // In a narrow column the delay says more than half a name.
+            let reading = match reading.rsplit_once(", ") {
+                Some((_, ms)) if kind == BlueprintKind::Denoise && measure_mono_text_w(ui, &reading, 9.5) > room => ms.to_string(),
+                _ => reading,
+            };
             let fs = fit_font_size(measure_mono_text_w(ui, &reading, set_fs), room, set_fs, 9.5);
             let set = p.text(Pos2::new(x + pad, area.top() + set_y), egui::Align2::LEFT_CENTER, cut_text(&p, &reading, fs, room + 2.0), mono(fs), c2);
             #[cfg(test)]
@@ -1017,18 +1030,6 @@ impl VoiceApp {
             done = true;
         }
         done
-    }
-}
-
-pub(super) fn noise_name(m: NsMode) -> &'static str {
-    match m {
-        NsMode::Off => "Off",
-        NsMode::Light => "Light",
-        NsMode::Fast => "Fast",
-        NsMode::Best => "Best",
-        NsMode::NvidiaRtx => "RTX",
-        NsMode::NvidiaRtxDereverb => "RTX+echo",
-        NsMode::NvidiaDereverb => "De-echo",
     }
 }
 

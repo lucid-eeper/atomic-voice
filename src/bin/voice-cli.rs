@@ -80,7 +80,8 @@ enum Cmd {
         /// Audio kept queued for VB-Cable, in ms (lower = less delay, more risk of clicks).
         #[arg(long, default_value_t = 3.0)]
         cable_target_ms: f32,
-        /// Noise suppression: off, light (RNNoise), fast (DFN3 no look-ahead), best (DFN3).
+        /// Noise suppression: off, light (RNNoise), fast (DeepFilterNet3 Low Latency),
+        /// best (DeepFilterNet3), or with an NVIDIA RTX card: rtx, rtx-echo, de-echo.
         #[arg(long, default_value = "fast")]
         ns: String,
         /// Preset: natural, broadcast, noisy.
@@ -192,7 +193,7 @@ fn main() -> Result<()> {
             }
             params.input_gain_db.set(gain);
             let mode = NsMode::parse(&ns)
-                .ok_or_else(|| anyhow::anyhow!("unknown noise mode \"{ns}\" (off, light, fast, best)"))?;
+                .ok_or_else(|| anyhow::anyhow!("unknown noise mode \"{ns}\" (off, light, fast, best, rtx, rtx-echo, de-echo)"))?;
             params.set_ns_mode(mode);
             params.monitor_on.store(monitor.is_some(), Ordering::Relaxed);
             let cfg = EngineConfig {
@@ -257,7 +258,9 @@ fn run_file(input: PathBuf, out_dir: Option<PathBuf>, preset: &str, gain: f32, n
 
 const HELP: &str = "\
 Commands:
-  ns off|light|fast|best     noise suppression mode
+  ns off                     no noise suppression
+  ns light|fast|best         RNNoise, DeepFilterNet3 Low Latency, DeepFilterNet3
+  ns rtx|rtx-echo|de-echo    NVIDIA: noise, noise + echo, echo only
   strength <dB>              max noise removal for DeepFilterNet (e.g. 20); 100 = unlimited
   preset natural|broadcast|noisy
   gain <dB>                  input gain
@@ -282,10 +285,10 @@ fn console(engine: &Engine) -> Result<()> {
         println!("  Monitor: {m}");
     }
     if !i.dfn_loaded {
-        println!("  (DeepFilterNet not loaded: fast/best fall back to light)");
+        println!("  (DeepFilterNet3 not loaded: fast and best run as RNNoise)");
     } else {
         println!(
-            "  DeepFilterNet look-ahead: fast {} frame(s), best {} frame(s) (10 ms each)",
+            "  Look-ahead: DeepFilterNet3 Low Latency {} frame(s), DeepFilterNet3 {} frame(s) (10 ms each)",
             i.dfn_lookahead.0, i.dfn_lookahead.1
         );
     }
@@ -313,7 +316,7 @@ fn console(engine: &Engine) -> Result<()> {
                     p.set_ns_mode(m);
                     println!("noise suppression: {} (~{} ms)", m.label(), m.nominal_delay_ms());
                 }
-                None => println!("off, light, fast or best"),
+                None => println!("off, light, fast, best, rtx, rtx-echo or de-echo"),
             },
             ["strength", _] => match f(1) {
                 Some(v) => {

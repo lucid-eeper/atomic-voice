@@ -141,6 +141,8 @@ pub struct Stats {
     pub cable_callbacks: AtomicU64,
     /// Samples the noise removal in use runs behind.
     pub voice_delay: AtomicU64,
+    /// The chosen NVIDIA noise removal did not start and another one stands in.
+    pub nvidia_failed: AtomicBool,
     /// Noise removal fell so far behind that most of the mic audio was thrown away for 6 s
     /// (seen with NVIDIA RTX after a restart: 700 ms frames for half an hour). The app
     /// restarts audio, then picks a lighter noise removal if it happens again.
@@ -207,6 +209,7 @@ impl Default for Stats {
             input_os_muted: AtomicBool::new(false),
             cable_callbacks: AtomicU64::new(0),
             voice_delay: AtomicU64::new(0),
+            nvidia_failed: AtomicBool::new(false),
             proc_stalled: AtomicBool::new(false),
             meter_tx,
             meter_rx,
@@ -262,6 +265,8 @@ impl Engine {
     /// Start recording a take with the current noise suppression mode's alignment.
     pub fn start_take(&self, dir: std::path::PathBuf, format: RecFormat, raw: bool, processed: bool) -> Result<String> {
         let mode = if self.params.bypass.load(Ordering::Relaxed) { NsMode::Off } else { self.params.ns_mode() };
+        let nvidia = self.info.rtx_loaded && !self.stats.nvidia_failed.load(Ordering::Relaxed);
+        let mode = if nvidia { mode } else { mode.without_nvidia() };
         let mode = if matches!(mode, NsMode::Fast | NsMode::Best) && !self.info.dfn_loaded { NsMode::Light } else { mode };
         self.recorder.start(TakeSpec { dir, format, raw, processed, processed_delay: mode.delay_samples() })
     }
@@ -1647,7 +1652,9 @@ fn processing_thread(
         if matches!(mode, NsMode::Fast | NsMode::Best) && !ns.has_dfn() {
             mode = NsMode::Light;
         }
-        stats.voice_delay.store(mode.delay_samples(), Ordering::Relaxed);
+        let failed = ns.fell_back(mode);
+        stats.nvidia_failed.store(failed, Ordering::Relaxed);
+        stats.voice_delay.store(if failed { mode.without_nvidia() } else { mode }.delay_samples(), Ordering::Relaxed);
         let atten = p.ns_atten_lim_db.get();
         let pf_beta = p.ns_post_filter.get().clamp(0.0, 0.05);
         let kb_guard = p.ns_keyboard_guard.get().clamp(0.0, 1.0);
