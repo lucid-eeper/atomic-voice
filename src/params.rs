@@ -48,11 +48,11 @@ pub enum NsMode {
     Fast = 2,
     /// DeepFilterNet3 standard model (2 frames look-ahead). About 40 ms added.
     Best = 3,
-    /// NVIDIA Audio Effects SDK (TensorRT on RTX GPU). 10 ms frame.
+    /// NVIDIA Audio Effects SDK (TensorRT on RTX GPU). About 80 ms added, like the two below.
     NvidiaRtx = 4,
-    /// NVIDIA Audio Effects SDK Dereverb + Denoiser (room echo + noise). 10 ms frame.
+    /// NVIDIA Audio Effects SDK Dereverb + Denoiser (room echo + noise).
     NvidiaRtxDereverb = 5,
-    /// NVIDIA Audio Effects SDK Room Echo Removal (dereverb only). 10 ms frame.
+    /// NVIDIA Audio Effects SDK Room Echo Removal (dereverb only).
     NvidiaDereverb = 6,
 }
 
@@ -68,7 +68,7 @@ impl NsMode {
             _ => NsMode::Off,
         }
     }
-    /// Runs on the NVIDIA GPU (RTX, RTX+ECHO, DE-ECHO).
+    /// Runs on the NVIDIA GPU.
     pub fn is_nvidia(self) -> bool {
         matches!(self, NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb)
     }
@@ -86,35 +86,46 @@ impl NsMode {
     }
     pub fn label(self) -> &'static str {
         match self {
-            NsMode::Off => "Off (gate only)",
-            NsMode::Light => "Light (RNNoise)",
-            NsMode::Fast => "Fast (DeepFilterNet3, no look-ahead)",
-            NsMode::Best => "Best (DeepFilterNet3)",
-            NsMode::NvidiaRtx => "NVIDIA RTX (TensorRT)",
-            NsMode::NvidiaRtxDereverb => "NVIDIA RTX + Echo (TensorRT)",
-            NsMode::NvidiaDereverb => "NVIDIA Room De-Echo (TensorRT)",
+            NsMode::Off => "Off",
+            NsMode::Light => "RNNoise",
+            NsMode::Fast => "DeepFilterNet3 Low Latency",
+            NsMode::Best => "DeepFilterNet3",
+            NsMode::NvidiaRtx => "NVIDIA Noise Removal",
+            NsMode::NvidiaRtxDereverb => "NVIDIA Noise + Echo",
+            NsMode::NvidiaDereverb => "NVIDIA Echo Removal",
         }
     }
-    /// Nominal algorithmic delay of the noise suppressor in milliseconds.
+    /// The name where there is no room for the whole one. No two are the same.
+    pub fn short(self) -> &'static str {
+        match self {
+            NsMode::Off => "Off",
+            NsMode::Light => "RNNoise",
+            NsMode::Fast => "DFN3 Low Latency",
+            NsMode::Best => "DeepFilterNet3",
+            NsMode::NvidiaRtx => "NVIDIA",
+            NsMode::NvidiaRtxDereverb => "NVIDIA + echo",
+            NsMode::NvidiaDereverb => "NVIDIA echo",
+        }
+    }
+    /// How much later the voice comes out, in milliseconds: what the model holds back, and the
+    /// 10 ms frame that has to fill up first.
     pub fn nominal_delay_ms(self) -> f32 {
         match self {
             NsMode::Off => 0.0,
-            NsMode::Light => 20.0,
-            NsMode::Fast => 20.0,
-            NsMode::Best => 40.0,
-            NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => 10.0,
+            m => m.delay_samples() as f32 / 48.0 + 10.0,
         }
+    }
+    /// What really runs when the NVIDIA library did not load (ns.rs falls back to this).
+    pub fn without_nvidia(self) -> NsMode {
+        if self.is_nvidia() { NsMode::Fast } else { self }
     }
     /// Samples the suppressor's output lags its input (measured offline; framing not included).
     pub fn delay_samples(self) -> u64 {
         match self {
             NsMode::Off => 0,
-            NsMode::Light
-            | NsMode::Fast
-            | NsMode::NvidiaRtx
-            | NsMode::NvidiaRtxDereverb
-            | NsMode::NvidiaDereverb => 480,
+            NsMode::Light | NsMode::Fast => 480,
             NsMode::Best => 1440,
+            NsMode::NvidiaRtx | NsMode::NvidiaRtxDereverb | NsMode::NvidiaDereverb => 3360,
         }
     }
 }
@@ -609,6 +620,30 @@ impl Params {
             if i < EQ_BANDS {
                 self.eq_gain_db[i].set(b.gain_db.clamp(-18.0, 18.0));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saved settings hold the number, and voice-cli takes the short words.
+    #[test]
+    fn old_settings_and_words_still_name_the_same_noise_removers() {
+        for (number, word, mode) in [
+            (0, "off", NsMode::Off),
+            (1, "light", NsMode::Light),
+            (2, "fast", NsMode::Fast),
+            (3, "best", NsMode::Best),
+            (4, "rtx", NsMode::NvidiaRtx),
+            (5, "rtx-echo", NsMode::NvidiaRtxDereverb),
+            (5, "RTX+echo", NsMode::NvidiaRtxDereverb),
+            (6, "de-echo", NsMode::NvidiaDereverb),
+        ] {
+            assert_eq!(NsMode::from_u32(number), mode);
+            assert_eq!(mode as u32, number);
+            assert_eq!(NsMode::parse(word), Some(mode));
         }
     }
 }

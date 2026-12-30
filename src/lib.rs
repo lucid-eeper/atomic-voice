@@ -17,6 +17,7 @@ pub mod audio_watch;
 pub mod autoeq;
 #[cfg(windows)]
 pub mod asio_in;
+pub mod denoisers;
 pub mod devices;
 pub mod dsp;
 pub mod edit;

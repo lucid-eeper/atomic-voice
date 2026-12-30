@@ -277,6 +277,28 @@ mod tests {
         }
     }
 
+    /// The same for the NVIDIA ones, on the card, and it fails when `delay_samples` is wrong.
+    /// `AV_WAV=<48 kHz file> cargo test --lib redo::tests::nvidia_is_as_late -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs an NVIDIA RTX card and AV_WAV"]
+    fn nvidia_is_as_late_as_the_app_says() {
+        let x = crate::file::read_mono_48k(Path::new(&std::env::var("AV_WAV").unwrap())).unwrap();
+        for mode in [NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+            let mut ns = Suppressor::new(true, mode, 100.0, 0.0, 0.9).unwrap();
+            assert!(ns.has_rtx() && !ns.fell_back(mode), "{mode:?} did not start");
+            let (mut y, mut o) = (Vec::new(), [0f32; FRAME]);
+            for f in x.chunks_exact(FRAME) {
+                ns.process(mode, f, &mut o, 100.0, 0.0, 0.0, 0.9);
+                y.extend_from_slice(&o);
+            }
+            let r = 1_000..y.len() - 6_000;
+            let at = |l: i32| r.clone().step_by(3).map(|i| x[i] * y[(i as i32 + l) as usize]).sum::<f32>();
+            let late = (-1_000..6_000).max_by(|a, b| at(*a).total_cmp(&at(*b))).unwrap();
+            println!("{mode:?}: {late} samples late, {} expected", mode.delay_samples());
+            assert!((late - mode.delay_samples() as i32).abs() <= 48, "{mode:?}: {late}");
+        }
+    }
+
     /// `AV_WAV=<file> cargo test --release --lib redo::tests::how_fast -- --ignored --nocapture`
     #[test]
     #[ignore]

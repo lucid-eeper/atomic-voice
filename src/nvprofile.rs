@@ -352,7 +352,7 @@ pub fn sync_at_startup(nvidia_mode: bool, consent: Option<bool>) {
             crate::say!("[nvprofile] could not set the NVIDIA profile: {e}");
             crate::applog::event("error", format!("Could not set the NVIDIA driver profile: {e}"));
         } else {
-            crate::applog::event("system", "NVIDIA driver profile set (full GPU clock for RTX noise removal)");
+            crate::applog::event("system", "NVIDIA driver profile set (full GPU clock for NVIDIA noise removal)");
         }
     } else {
         std::thread::spawn(|| {
@@ -361,7 +361,7 @@ pub fn sync_at_startup(nvidia_mode: bool, consent: Option<bool>) {
                     crate::say!("[nvprofile] could not remove the NVIDIA profile: {e}");
                     crate::applog::event("error", format!("Could not remove the NVIDIA driver profile: {e}"));
                 } else {
-                    crate::applog::event("system", "NVIDIA driver profile removed (RTX noise removal is not in use)");
+                    crate::applog::event("system", "NVIDIA driver profile removed (NVIDIA noise removal is not in use)");
                 }
             }
         });

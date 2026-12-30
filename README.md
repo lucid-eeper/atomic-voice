@@ -18,12 +18,14 @@ Your voice is drawn again after each step. Click a step to change it on a live p
 
 Noise removal works with or without an RTX card:
 
-| Mode | Runs on | Added delay |
+| Noise remover | Runs on | Added delay |
 |---|---|---|
-| Light | Your processor | About 20 ms |
-| Fast | Your processor | About 20 ms |
-| Best | Your processor | About 40 ms |
-| RTX, RTX+ECHO, DE-ECHO | An NVIDIA RTX card | About 10 ms |
+| RNNoise | Your processor | About 20 ms |
+| DeepFilterNet3 Low Latency | Your processor | About 20 ms |
+| DeepFilterNet3 | Your processor | About 40 ms |
+| NVIDIA Noise Removal, Noise + Echo, Echo Removal | An NVIDIA RTX card | About 80 ms |
+
+The app ranks them for you by how clean the voice stays, by delay or by load.
 
 ## Let it find your settings
 
@@ -44,7 +46,7 @@ You only need this for live use. Recording works without it.
 1. Install [VB-CABLE](https://www.vb-cable.com) as administrator, then restart Windows. VB-CABLE is a donationware, all participations are welcome.
 2. In Windows Sound settings, set your mic and both `CABLE` devices to **48000 Hz** (Properties, then Advanced).
 3. In Discord or OBS, choose **CABLE Output** as your microphone. Turn off Discord's own noise suppression, echo cancellation and automatic gain.
-4. If you have an RTX card, you can also install NVIDIA's free Audio Effects SDK to use the RTX modes.
+4. If you have an RTX card, you can also install NVIDIA's free Audio Effects SDK to use the NVIDIA noise removers.
 
 Step-by-step guides: [Discord](https://voice.lucideeper.com/guides/discord-mic-noise), [OBS](https://voice.lucideeper.com/guides/obs-mic-settings), [no RTX card](https://voice.lucideeper.com/guides/nvidia-broadcast-alternative) and [ACX audiobooks](https://voice.lucideeper.com/guides/acx-audio-requirements).
 
@@ -56,7 +58,7 @@ Step-by-step guides: [Discord](https://voice.lucideeper.com/guides/discord-mic-n
 - **Effects:** 12-band EQ, gate, compressor, de-esser, limiter, auto leveler, plosive tamer, breath reducer, click remover, dynamic EQ, warmth, reverb and echo, pitch correction.
 - **Booth:** 24-bit or 32-bit float takes, raw and finished side by side, with loudness.
 - **Audio connections:** WASAPI Shared, Low-Latency and Exclusive (including Exclusive VB-CABLE output) and native ASIO, plus adaptive clock-drift resampling.
-- **Noise models:** Light uses RNNoise. Fast and Best use DeepFilterNet3. The RTX modes use the NVIDIA Audio Effects SDK.
+- **Noise models:** RNNoise, DeepFilterNet3, and NVIDIA's Audio Effects SDK for the NVIDIA ones.
 - **In the background:** closes to the tray, runs one copy at a time, and checks every update with SHA-256 before installing it.
 
 </details>

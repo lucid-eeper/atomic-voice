@@ -975,7 +975,7 @@ impl VoiceApp {
         let free = self.rec_now().is_none();
         let b = Rect::from_min_max(Pos2::new(x0, r.top() + 12.0), Pos2::new(x1, r.top() + 48.0));
         if btn(ui, pal, "book_setup", b, None, "SET UP FOR AUDIOBOOKS", 13.0, Look::Outline, free)
-            .on_hover_text("Loads the Broadcast preset with the strongest noise removal, and saves both the raw mic and the finished voice in 24-bit")
+            .on_hover_text("Loads the Broadcast preset with DeepFilterNet3 noise removal, and saves both the raw mic and the finished voice in 24-bit")
             .clicked()
         {
             self.s.load_preset("broadcast");
@@ -983,7 +983,7 @@ impl VoiceApp {
             self.s.rec_format = RecFormat::Int24;
             self.s.rec_raw = true;
             self.s.rec_processed = true;
-            self.reader_status = Some(("Broadcast preset on, with the strongest noise removal.".into(), false));
+            self.reader_status = Some(("Broadcast preset on, with DeepFilterNet3 noise removal.".into(), false));
         }
         let gain = Rect::from_min_max(Pos2::new(x0, r.top() + 60.0), Pos2::new(x1, r.top() + 90.0));
         slider(ui, pal, "book_gain", gain, "MIC GAIN", &mut self.s.input_gain_db, -12.0..=40.0, 0.0, true, chainui::signed_db);

@@ -440,7 +440,7 @@ pub fn tune(raw: &[f32], now: &Settings) -> Result<Advice> {
     // 3. Noise removal, if the room can be heard and it is off.
     if has(StageKind::Denoise) && NsMode::from_u32(s.ns_mode) == NsMode::Off && voice_db - room_db < 45.0 {
         s.ns_mode = NsMode::Fast as u32;
-        changes.push(Change { what: "Noise removal", from: "off".into(), to: "fast".into(), why: "The room can be heard behind your voice.".into() });
+        changes.push(Change { what: "Noise removal", from: "off".into(), to: NsMode::Fast.label().into(), why: "The room can be heard behind your voice.".into() });
     }
     let clean = denoise(&s, &h)?;
     let run = |s: &Settings| play(s, &h, clean.as_deref());

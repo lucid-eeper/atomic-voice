@@ -849,3 +849,93 @@ fn no_text_touches_a_line_in_the_smallest_window() {
         assert!(words.right() <= lane.right() - 8.0, "{words:?} in {lane:?}");
     }
 }
+
+/// The list of noise removers: a click on a row picks it, a click on a heading ranks the rows.
+/// The list, the sliders and the notes are all in view at the usual window size, and in the
+/// smallest one the list has its own column in.
+#[test]
+fn the_noise_page_needs_no_scrolling_at_the_usual_size() {
+    use crate::denoisers::RankBy;
+    let mut r = Rig::new(ChainView::Voice);
+    r.app.setup_step = None;
+    r.app.rv.demo = Some(real::Demo::new());
+    r.app.s.nv_profile_consent = Some(false);
+    let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+    r.app.select_box(id);
+    let fit = |r: &Rig, k: &str| r.ctx.data(|d| d.get_temp::<(Rect, Rect)>(egui::Id::unique(k))).unwrap();
+    for (no_nvidia, w, h) in [(false, 1440.0, 900.0), (true, 1440.0, 900.0), (false, 1240.0, 800.0)] {
+        r.size = egui::vec2(w, h);
+        r.app.ch.no_nvidia = no_nvidia;
+        for mode in [NsMode::Off, NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+            for by in [RankBy::Voice, RankBy::Delay, RankBy::Load] {
+                r.app.s.ns_mode = mode as u32;
+                r.app.ch.rank_by = by;
+                for _ in 0..4 {
+                    r.step(egui::Modifiers::NONE, vec![]);
+                }
+                let ((list, list_used), (rack, rack_used)) = (fit(&r, "list_fit"), fit(&r, "rack_fit"));
+                assert!(list_used.height() <= list.height() + 0.5, "{mode:?}: list {list_used:?} in {list:?}");
+                assert!(rack_used.height() <= rack.height() + 0.5, "{mode:?}: settings {rack_used:?} in {rack:?}");
+                assert!(list.right() < rack.left() && list.y_range() == rack.y_range() && list.width() == rack.width());
+            }
+        }
+    }
+}
+
+/// The heading in the Voice view and the box in the Boxes view name the chosen noise remover
+/// in full, so nobody takes one for another.
+#[test]
+fn the_chosen_noise_remover_is_named_uncut() {
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        for (w, h) in [(1440.0, 900.0), (1240.0, 800.0)] {
+            let mut r = Rig::new(view);
+            r.app.setup_step = None;
+            r.app.rv.demo = Some(real::Demo::new());
+            r.app.s.nv_profile_consent = Some(false);
+            r.size = egui::vec2(w, h);
+            let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+            r.app.select_box(id);
+            let mut seen = std::collections::HashSet::new();
+            for mode in [NsMode::Light, NsMode::Fast, NsMode::Best, NsMode::NvidiaRtx, NsMode::NvidiaRtxDereverb, NsMode::NvidiaDereverb] {
+                r.app.s.ns_mode = mode as u32;
+                r.settle();
+                let (said, size) = r.ctx.data(|d| d.get_temp::<(String, f32)>(egui::Id::unique(("reading", id)))).unwrap();
+                println!("{view:?} {w}x{h}: {said} at {size:.2}");
+                assert_eq!(said, format!("{}, {:.0} ms", mode.short(), mode.nominal_delay_ms()), "{view:?} {w}x{h}");
+                assert!(seen.insert(mode.short()), "two have the same name: {said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_list_of_noise_removers_picks_and_ranks() {
+    use crate::denoisers::RankBy;
+    for view in [ChainView::Voice, ChainView::Boxes] {
+        let mut r = Rig::new(view);
+        r.app.setup_step = None;
+        r.app.rv.demo = Some(real::Demo::new());
+        r.app.ch.no_nvidia = true;
+        r.app.s.ns_mode = NsMode::Fast as u32;
+        let id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Denoise).unwrap().id;
+        r.app.select_box(id);
+        // Where the rows were before the app knew that there is no library.
+        r.ctx.data_mut(|d| d.remove::<Rect>(egui::Id::unique(("denoiser_at", NsMode::NvidiaRtx as u32))));
+        for _ in 0..30 {
+            r.step(egui::Modifiers::NONE, vec![]);
+        }
+        let row = |r: &Rig, m: NsMode| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("denoiser_at", m as u32))));
+        assert!(row(&r, NsMode::NvidiaRtx).is_none(), "not offered without its library");
+        let (fast, best) = (row(&r, NsMode::Fast).unwrap(), row(&r, NsMode::Best).unwrap());
+        assert!(fast.top() < best.top());
+        r.click(best.center());
+        assert_eq!(r.app.s.ns_mode, NsMode::Best as u32);
+        let load = r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("rank_at", 2usize)))).unwrap();
+        r.click(load.center());
+        assert!(r.app.ch.rank_by == RankBy::Load);
+        assert!(row(&r, NsMode::Light).unwrap().top() < row(&r, NsMode::Fast).unwrap().top());
+        // What a take is lined up by follows the model that really runs.
+        r.app.s.ns_mode = NsMode::NvidiaRtx as u32;
+        assert_eq!(r.app.noise_mode(), NsMode::NvidiaRtx);
+    }
+}
