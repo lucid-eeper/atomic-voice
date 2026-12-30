@@ -107,6 +107,16 @@ impl NsMode {
             NsMode::NvidiaDereverb => "NVIDIA echo",
         }
     }
+    /// For a small box, together with the delay. No two are the same.
+    pub fn tiny(self) -> &'static str {
+        match self {
+            NsMode::Fast => "DFN3 LL",
+            NsMode::Best => "DFN3",
+            NsMode::NvidiaRtxDereverb => "NV + echo",
+            NsMode::NvidiaDereverb => "NV echo",
+            m => m.short(),
+        }
+    }
     /// How much later the voice comes out, in milliseconds: what the model holds back, and the
     /// 10 ms frame that has to fill up first.
     pub fn nominal_delay_ms(self) -> f32 {

@@ -353,7 +353,15 @@ impl VoiceApp {
         if list && measure_mono_text_w(ui, what, 13.0) > room {
             // Beside the list the sentence would be cut in two.
             ui.interact(t, ui.scope_id().with("what"), egui::Sense::hover()).on_hover_text(what);
-        } else if room > 60.0 {
+        } else if measure_mono_text_w(ui, what, 13.0) > room {
+            // Two small lines rather than half a sentence.
+            let g = p.layout(what.into(), mono(11.0), pal.dim(), room.max(1.0));
+            if g.rows.len() <= 2 && room > 100.0 {
+                p.galley(Pos2::new(t.right() + 12.0, (head.center().y - g.size().y * 0.5).round()), g, pal.dim());
+            } else {
+                ui.interact(t, ui.scope_id().with("what"), egui::Sense::hover()).on_hover_text(what);
+            }
+        } else {
             p.text(Pos2::new(t.right() + 12.0, head.center().y + 1.0), egui::Align2::LEFT_CENTER, cut_text(&p, what, 13.0, room), mono(13.0), pal.dim());
         }
 

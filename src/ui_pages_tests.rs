@@ -920,7 +920,11 @@ fn the_noise_page_needs_no_scrolling_at_the_usual_size() {
 #[test]
 fn the_chosen_noise_remover_is_named_uncut() {
     for view in [ChainView::Voice, ChainView::Boxes] {
-        for (w, h) in [(1440.0, 900.0), (1240.0, 800.0)] {
+        for (w, h) in [(1440.0, 900.0), (1240.0, 800.0), (880.0, 540.0)] {
+            // The narrow column of the smallest window has room for the delay only.
+            if view == ChainView::Voice && w < 1000.0 {
+                continue;
+            }
             let mut r = Rig::new(view);
             r.app.setup_step = None;
             r.app.rv.demo = Some(real::Demo::new());
@@ -934,8 +938,10 @@ fn the_chosen_noise_remover_is_named_uncut() {
                 r.settle();
                 let (said, size) = r.ctx.data(|d| d.get_temp::<(String, f32)>(egui::Id::unique(("reading", id)))).unwrap();
                 println!("{view:?} {w}x{h}: {said} at {size:.2}");
-                assert_eq!(said, format!("{}, {:.0} ms", mode.short(), mode.nominal_delay_ms()), "{view:?} {w}x{h}");
-                assert!(seen.insert(mode.short()), "two have the same name: {said}");
+                let whole = |name: &str| said == format!("{name}, {:.0} ms", mode.nominal_delay_ms());
+                assert!(whole(mode.short()) || (view == ChainView::Boxes && whole(mode.tiny())), "{view:?} {w}x{h}: {said}");
+                assert!(size >= 6.9, "{view:?} {w}x{h}: {said} at {size}");
+                assert!(seen.insert(said.clone()), "two have the same name: {said}");
             }
         }
     }
