@@ -137,16 +137,16 @@ begin
   { The registry can be behind, so the program itself comes first. }
   if not GetVersionNumbersString(AddBackslash(Dir) + 'AtomicVoice.exe', Version) then
     Version := Installed('DisplayVersion');
-  What := 'Repair' + #13#10 + 'Puts all files of the app back.';
+  What := 'Repair' + #10 + 'Puts all files of the app back.';
   if StrToVersion(Version, Old) and StrToVersion('{#MyAppVersion}', New) then begin
     if ComparePackedVersion(New, Old) > 0 then
-      What := 'Update to v{#MyAppVersion}' + #13#10 + 'Also puts all files of the app back.'
+      What := 'Update to v{#MyAppVersion}' + #10 + 'Also puts all files of the app back.'
     else if ComparePackedVersion(New, Old) < 0 then
-      What := 'Go back to v{#MyAppVersion}' + #13#10 + 'Your version is newer than this installer.';
+      What := 'Go back to v{#MyAppVersion}' + #10 + 'Your version is newer than this installer.';
   end;
   SetArrayLength(Labels, 2);
   Labels[0] := What;
-  Labels[1] := 'Uninstall' + #13#10 + 'Also works when files are missing or were changed.';
+  Labels[1] := 'Uninstall' + #10 + 'Also works when files are missing or were changed.';
   case TaskDialogMsgBox('Atomic Voice is installed', 'Your settings, presets, downloads and recordings stay, unless you choose otherwise while uninstalling.', mbInformation, MB_YESNOCANCEL, Labels, 0) of
     IDNO: begin
       OpenUninstaller(Dir);
