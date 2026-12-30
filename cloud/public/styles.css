@@ -283,6 +283,8 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .dl-foot { margin: 24px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 960px; }
 @media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
 
+.beta-shot { margin: 40px 0 0; }
+
 /* Inside the chain: 3D scene (build3d.js). Without WebGL or JavaScript it is a plain list. */
 .build { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
 .build-canvas { display: none; }

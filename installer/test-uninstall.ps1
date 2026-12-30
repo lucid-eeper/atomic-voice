@@ -10,6 +10,13 @@ $app = "$work\app"; $log = "$work\started.txt"
 $id = '{AAAAAAAA-0000-4000-8000-' + ('{0:X12}' -f $PID) + '}'
 $entry = "Software\Microsoft\Windows\CurrentVersion\Uninstall\${id}_is1"
 function Check($what, $ok) { if ($ok) { "ok   $what" } else { "FAIL $what"; $script:bad++ } }
+# Start-Process -Wait can wait for ever here: Windows PowerShell sometimes misses the end of a
+# program that only starts another one.
+function Run($exe, $with) {
+    $p = if ($with) { Start-Process $exe $with -PassThru } else { Start-Process $exe -PassThru }
+    if (-not $p.WaitForExit(60000)) { throw "still running after a minute: $exe" }
+    Start-Sleep -Milliseconds 800
+}
 $bad = 0
 try {
     # The stand-in: exit code 0, or 1 while the file "broken" is there.
@@ -53,7 +60,7 @@ Source: "$work\mic-setup.exe"; Flags: dontcopy
     }
     function Install($n) {
         if (Test-Path $log) { Remove-Item $log }
-        Start-Process "$work\setup-$n.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+        Run "$work\setup-$n.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
         New-Item -ItemType Directory -Force "$app\modules\x" | Out-Null
         Set-Content "$app\modules\x\model.onnx" 'x'
     }
@@ -68,16 +75,16 @@ Source: "$work\mic-setup.exe"; Flags: dontcopy
     Set-ItemProperty "HKCU:\$entry" UninstallString "`"$app\unins000.exe`""
     Install off
     Check 'an update registers our window' ((Get-ItemProperty "HKCU:\$entry").UninstallString -like '*--uninstall')
-    Start-Process "$app\unins000.exe" -Wait
+    Run "$app\unins000.exe"
     Start-Sleep -Milliseconds 500
     Check 'started by hand, it hands over and removes nothing' ((Started) -eq '--uninstall' -and (Test-Path "$app\AtomicVoice.exe") -and (Test-Path "HKCU:\$entry"))
     Remove-Item $log
-    Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+    Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     Check 'silent: gone, without any window of ours' ((Gone) -and (Started) -eq '')
     Check 'downloads stay' (Test-Path "$app\modules\x\model.onnx")
 
     Install on
-    Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+    Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     Check 'silent with plugins on: asks once for both' ((Gone) -and (Started) -eq '--take-off all')
 
     # A broken installation: the program and Inno's uninstaller are not programs any more.
@@ -85,7 +92,7 @@ Source: "$work\mic-setup.exe"; Flags: dontcopy
     foreach ($f in 'AtomicVoice.exe', 'unins000.exe') { Set-Content "$app\$f" 'broken' }
     foreach ($how in @('off', "/VERYSILENT /SUPPRESSMSGBOXES /OPENUNINSTALLER /DIR=`"$app`""), @('answer', '/SUPPRESSMSGBOXES')) {
         if (Test-Path $log) { Remove-Item $log }
-        Start-Process "$work\setup-$($how[0]).exe" $how[1] -Wait
+        Run "$work\setup-$($how[0]).exe" $how[1]
         Check "broken, $($how[0]): the setup opens its own copy and installs nothing" ((Started) -eq "fresh: --uninstall-from $app fresh" -and (Get-Content "$app\AtomicVoice.exe") -eq 'broken')
     }
     # An update or repair over it, silently, as the app and winget do.
@@ -100,7 +107,7 @@ Source: "$work\mic-setup.exe"; Flags: dontcopy
     Check 'the window lets Inno do the rest' ($out -match '1 passed')
     Check 'and the plugins are not asked for again' ((Started) -eq '')
 } finally {
-    if (Test-Path "$app\unins000.exe") { Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /LEAVEPARTS' -Wait; Start-Sleep 1 }
+    if (Test-Path "$app\unins000.exe") { Run "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /LEAVEPARTS'; Start-Sleep 1 }
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
 }
 if ($bad) { exit 1 }

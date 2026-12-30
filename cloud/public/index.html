@@ -47,14 +47,17 @@
     "featureList": [
       "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
       "Voice check: settings measured for your voice, mic and room",
+      "Auto EQ: takes your mic's own sound out of your voice",
       "12-band EQ, gate, de-esser, compressor and limiter",
       "8 built-in voice effects including pitch correction",
-      "Virtual mic for Discord, OBS and Zoom",
+      "Your finished voice in Discord, OBS and Zoom",
       "Mute shortcut and hold to talk from any app",
       "Presets that switch on with the app you are using",
       "Audiobook recorder that follows your voice, with script check, word notes and every chapter saved as an ACX MP3",
       "Clean-up of long pauses, breaths and mouth clicks, and your effects applied to older recordings",
-      "Vocal booth for singing and voiceover"
+      "Vocal booth for singing and voiceover",
+      "Headphones (beta): equaliser, correction for your model and 3D sound for games and films",
+      "Your mic without a virtual cable (beta)"
     ],
     "offers": {
       "@type": "Offer",
@@ -73,7 +76,7 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-26c" />
+  <link rel="stylesheet" href="/styles.css?v=2026-12-31" />
   <script src="/app.js?v=2026-12-26" defer></script>
 </head>
 <body>
@@ -153,10 +156,11 @@
           <nav class="story-index" aria-label="Features">
             <a href="#step-noise" data-go="0">Noise removal</a>
             <a href="#step-check" data-go="1">Voice check</a>
-            <a href="#step-chain" data-go="2">Chain</a>
-            <a href="#step-book" data-go="3">Audiobook</a>
-            <a href="#step-booth" data-go="4">Booth</a>
-            <a href="#step-calls" data-go="5">Calls</a>
+            <a href="#step-eq" data-go="2">Auto EQ</a>
+            <a href="#step-chain" data-go="3">Chain</a>
+            <a href="#step-book" data-go="4">Audiobook</a>
+            <a href="#step-booth" data-go="5">Booth</a>
+            <a href="#step-calls" data-go="6">Calls</a>
           </nav>
 
           <article class="step" id="step-noise" aria-labelledby="f-noise">
@@ -179,7 +183,7 @@
             </div>
             <figure class="shot">
               <img src="/shots/voice-denoise.jpg" srcset="/shots/voice-denoise-800.jpg 800w, /shots/voice-denoise.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
-                   alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and its panel below with the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+                   alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and below it the list of noise removers, ranked by how clean the voice stays, with the delay and load of each, and sliders for removal strength, post-filter and Keyboard Shield" />
             </figure>
           </article>
 
@@ -199,6 +203,25 @@
             <figure class="shot">
               <img src="/shots/voice-check.jpg" srcset="/shots/voice-check-800.jpg 800w, /shots/voice-check.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The voice check result over the Chain tab: input gain, low cut, gate, EQ, de-esser, compressor and make-up gain, each with its old and new value and a short reason, and Before, After and Use these settings buttons" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-eq" aria-labelledby="f-eq">
+            <div class="copy">
+              <h2 id="f-eq">Auto EQ evens out what your mic does to your voice</h2>
+              <p>
+                Read six lines from the screen. Atomic Voice hears what your mic adds and takes away, and makes the EQ that puts it right.
+                It tells your mic apart from your voice, so you still sound like you.
+              </p>
+              <ul class="list">
+                <li><strong>Before and after</strong> play at the same loudness, so you can compare them fairly</li>
+                <li><strong>Natural, Clear or Warm:</strong> pick the sound and how strong it is, and move every point by hand afterwards</li>
+                <li><strong>Old EQ</strong> brings back the one you had</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/auto-eq.jpg" srcset="/shots/auto-eq-800.jpg 800w, /shots/auto-eq.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Auto EQ result over the Chain tab: a curve of what the mic does to the voice and the EQ that takes it out again, with Natural, Clear and Warm, a strength slider, Before and After, and a Use this EQ button" />
             </figure>
           </article>
 
@@ -325,6 +348,10 @@
             <p>An equaliser, a correction for your headphone model, and 3D sound for games and films in 5.1 or 7.1. On many headphones 3D needs VB-CABLE and adds about 75 ms. To record a game with 3D on, use Application Audio Capture in OBS.</p>
           </article>
         </div>
+        <figure class="shot beta-shot">
+          <img src="/shots/headphones.jpg" srcset="/shots/headphones-800.jpg 800w, /shots/headphones.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+               alt="The Headphones page, marked beta: the sound of your apps flowing through 3D sound, correction, equaliser, bass and levelling to the headphones, with the equaliser open below" />
+        </figure>
       </div>
     </section>
 

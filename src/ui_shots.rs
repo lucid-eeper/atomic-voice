@@ -329,6 +329,100 @@ fn shots() {
                 }
             }
         }
+        // The pictures on the website: `cloud/public/shots`.
+        if only == "web" {
+            use crate::phones::{Eyes, Out, Seen};
+            let studio = |view| {
+                let mut s = Studio::new(&dir, theme, view, egui::vec2(1600.0, 1000.0), 1.0);
+                let a = &mut s.r.app;
+                for page in [AppPage::Audiobook, AppPage::Booth, AppPage::Edit] {
+                    a.close_workspace(page);
+                }
+                a.inputs = vec!["USB Microphone".into(), "CABLE Output (VB-Audio Virtual Cable)".into()];
+                a.outputs = vec!["USB Headphones".into(), "CABLE Input (VB-Audio Virtual Cable)".into()];
+                (a.plugin_mic, a.s.mic_plugin) = (Some("USB Microphone".into()), false);
+                (a.s.output_device, a.s.input_device) = ("CABLE Input (VB-Audio Virtual Cable)".into(), "USB Microphone".into());
+                a.s.nv_profile_consent = Some(false);
+                a.s.ensure_presets_seeded();
+                a.s.preset = "custom:NATURAL".into();
+                s.r.rest();
+                s
+            };
+            let pick = |s: &mut Studio, k: BlueprintKind| {
+                let id = s.r.app.s.graph_nodes.iter().find(|n| n.kind == k).unwrap().id;
+                s.r.app.select_box(id);
+            };
+            for (name, view, kind) in [("voice-eq", ChainView::Voice, BlueprintKind::Eq), ("voice-denoise", ChainView::Voice, BlueprintKind::Denoise), ("boxes-comp", ChainView::Boxes, BlueprintKind::Comp)] {
+                let mut s = studio(view);
+                pick(&mut s, kind);
+                s.voice();
+                s.shot(name, None, 1);
+            }
+            // Three quiet seconds, then somebody reading: `AV_WAV=<48 kHz wav>`.
+            let f = PathBuf::from(std::env::var_os("AV_WAV").expect("AV_WAV"));
+            let mut s = studio(ChainView::Voice);
+            pick(&mut s, BlueprintKind::Denoise);
+            s.voice();
+            std::env::set_var("AV_TEST_PROFILE", &dir);
+            std::env::set_var("AV_TOOL", format!("advice:{}", f.display()));
+            s.r.app.open_test_tool();
+            std::env::remove_var("AV_TEST_PROFILE");
+            for _ in 0..3000 {
+                s.steps(1);
+                std::thread::sleep(Duration::from_millis(10));
+                if s.r.words().iter().any(|w| w == "BEFORE") {
+                    break;
+                }
+            }
+            s.steps(30);
+            s.shot("voice-check", None, 1);
+            let mut s = studio(ChainView::Voice);
+            pick(&mut s, BlueprintKind::Eq);
+            s.voice();
+            s.r.app.auto_eq_from(f.clone());
+            super::pages_tests::auto_eq_until(&mut s.r, "result");
+            s.shot("auto-eq", None, 1);
+            let mut s = studio(ChainView::Voice);
+            s.voice();
+            (s.r.app.page, s.r.app.settings_section) = (AppPage::Workspaces, SettingsSection::Mute);
+            (s.r.app.s.mute_key_mods, s.r.app.s.mute_key_vk, s.r.app.s.mute_key_hold) = (6, 0x78, true);
+            s.r.app.s.muted = true;
+            s.steps(60);
+            s.shot("hold-to-talk", None, 1);
+            let mut s = studio(ChainView::Voice);
+            s.voice();
+            s.r.app.page = AppPage::Headphones;
+            let devices = vec![Out { id: "{b}".into(), name: "USB Headphones".into(), default: true, made_up: false }];
+            s.r.app.ph.eyes = Some(Eyes::pretend(Seen { devices, on: Some("{b}".into()), ..Default::default() }));
+            s.r.app.s.phones.eq[0].2 = 3.5;
+            s.r.app.s.phones.eq[3].2 = 4.0;
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(10));
+                s.steps(1);
+            }
+            s.r.settle();
+            s.shot("headphones", None, 1);
+            for (name, page) in [("audiobook", AppPage::Audiobook), ("booth", AppPage::Booth)] {
+                let mut s = studio(ChainView::Voice);
+                let a = &mut s.r.app;
+                a.open_workspace(page);
+                let text = "Chapter One\n\nThe lighthouse keeper woke before the gulls. He lit the stove, set the kettle on, and opened the logbook to a clean page.\n\nOutside, the sea was flat and grey. A fishing boat crossed the bay without a sound, its lamp still burning in the early light.\n\nHe wrote the date, the wind and the weather, and then he stopped. Somewhere below the rocks, a bell was ringing.\n\nChapter Two\n\nBy noon the fog had come in. The keeper climbed the stairs, wound the clockwork and watched the great lens begin to turn.";
+                a.reader_doc = ReaderDoc::from_text("The Lighthouse", text);
+                a.reader_doc_gen += 1;
+                a.chapter_rec_counts = vec![0; 2];
+                // The takes of another text go first.
+                s.r.app.page = page;
+                s.steps(5);
+                let a = &mut s.r.app;
+                std::env::set_var("AV_TEST_PROFILE", &dir);
+                std::env::set_var("AV_DEMO_TAKES", &f);
+                a.sync_takes_with_doc();
+                a.seed_demo_takes();
+                std::env::remove_var("AV_TEST_PROFILE");
+                s.voice();
+                s.shot(name, None, 1);
+            }
+        }
         if wants("autoeq") {
             // `AV_WAV=<speech at 48 kHz>` instead of the made-up voice.
             let mut x = Vec::new();
