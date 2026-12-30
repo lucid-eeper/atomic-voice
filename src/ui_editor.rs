@@ -1120,6 +1120,17 @@ impl VoiceApp {
         ui.spacing_mut().item_spacing.y = 10.0;
 
         let r = rk.full(ui, 36.0);
+        let mut r = r;
+        if let Some(old) = self.other_eq() {
+            let w = btn_w(ui, "NEW EQ", 13.0, false);
+            let b = Rect::from_min_max(Pos2::new(r.right() - w, r.top()), r.max);
+            r.max.x = b.left() - 8.0;
+            let (label, tip) = if old { ("OLD EQ", "Back to the EQ you had before AUTO EQ. The new one is kept") } else { ("NEW EQ", "To the EQ that AUTO EQ made") };
+            if btn(ui, pal, "eq_other", b, None, label, 13.0, Look::Outline, true).on_hover_text(tip).clicked() {
+                self.swap_eq();
+                return;
+            }
+        }
         if btn(ui, pal, "eq_auto", r, Some(Ic::Mic), "AUTO EQ", 13.0, Look::Main, true).on_hover_text("Read a few lines out loud, and get the EQ that suits your voice and mic").clicked() {
             self.open_auto_eq();
             return;
