@@ -337,6 +337,8 @@ pub struct VoiceApp {
     selected_nodes: Vec<u32>,
     marquee_start: Option<Pos2>,
     clipboard_graph: Option<(Vec<BlueprintNode>, Vec<BlueprintWire>)>,
+    /// The EQ from before the automatic one, or the automatic one while that is in use.
+    eq_other: Option<autoeq_ui::OtherEq>,
     undo_stack: Vec<GraphStep>,
     redo_stack: Vec<GraphStep>,
     drag_undo_pushed: bool,
@@ -666,6 +668,7 @@ impl VoiceApp {
             selected_nodes: vec![3],
             marquee_start: None,
             clipboard_graph: None,
+            eq_other: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_undo_pushed: false,

@@ -271,6 +271,20 @@ fn legend(p: &egui::Painter, pal: Palette, right: Pos2, names: &[(Color32, &str)
     }
 }
 
+/// The one of the old and the new EQ that is not in use. Changing over loses neither, nor what
+/// was changed by hand in them.
+pub(super) struct OtherEq {
+    on: bool,
+    gain_db: [f32; crate::params::EQ_BANDS],
+    bands: Vec<EqBandCfg>,
+    /// How the output volume changes with it, dB.
+    level: f32,
+    /// It is the one from before the automatic EQ.
+    pub(super) old: bool,
+    /// Another preset has another EQ.
+    preset: String,
+}
+
 impl EqStep {
     /// Milliseconds between two pictures.
     pub(super) fn every(&self) -> u64 {
@@ -284,6 +298,25 @@ impl EqStep {
 }
 
 impl VoiceApp {
+    /// The EQ to change over to, if there is one: true for the one from before.
+    pub(super) fn other_eq(&self) -> Option<bool> {
+        self.eq_other.as_ref().filter(|o| o.preset == self.s.preset).map(|o| o.old)
+    }
+
+    pub(super) fn swap_eq(&mut self) {
+        let Some(o) = &mut self.eq_other else { return };
+        let s = &mut self.s;
+        std::mem::swap(&mut s.eq_on, &mut o.on);
+        std::mem::swap(&mut s.eq_gain_db, &mut o.gain_db);
+        std::mem::swap(&mut s.eq_bands, &mut o.bands);
+        let was = s.output_gain_db;
+        s.output_gain_db = (was + o.level).clamp(-12.0, 12.0);
+        o.level = was - s.output_gain_db;
+        o.old = !o.old;
+        self.selected_eq_band = 0;
+        self.eq_solo_band = None;
+    }
+
     pub(super) fn open_auto_eq(&mut self) {
         self.stop_playback();
         self.eq_solo_band = None;
@@ -394,19 +427,24 @@ impl VoiceApp {
                         self.s.output_gain_db = ((self.s.output_gain_db + a.level) * 2.0).round().clamp(-24.0, 24.0) / 2.0;
                     }
                     self.selected_eq_band = 0;
+                    // Without an EQ in the chain it was as good as off.
+                    let on = before.eq_on && before.active_chain().contains(&crate::params::StageKind::Eq);
+                    let (gain_db, bands) = (before.eq_gain_db, before.eq_bands.clone());
+                    self.eq_other = Some(OtherEq { on, gain_db, bands, level: before.output_gain_db - self.s.output_gain_db, old: true, preset: self.s.preset.clone() });
                     next = Some(EqStep::Used(before));
                 }
             }
             EqStep::Used(before) => {
                 let level = self.s.output_gain_db - before.output_gain_db;
                 let level = if level == 0.0 { String::new() } else { format!(" The output volume went {} {:.1} dB, so you are as loud as before.", if level > 0.0 { "up" } else { "down" }, level.abs()) };
-                Self::tool_head(ui, pal, r, "DONE", &format!("Your new EQ is on. Its points are in the equaliser, where you can move each one by hand.{level} Do it again when you change your mic or how you sit."));
+                Self::tool_head(ui, pal, r, "DONE", &format!("Your new EQ is on. Its points are in the equaliser, where you can move each one by hand. OLD EQ, beside AUTO EQ, brings back the one you had.{level} Do it again when you change your mic or how you sit."));
                 let (ok, x) = button(ui, "ae_ok", r.left(), "CLOSE", Look::Main, true);
                 close = ok;
                 if button(ui, "ae_undo", x, "GO BACK TO HOW IT WAS", Look::Outline, true).0 {
                     let b = (**before).clone();
                     (self.s.eq_on, self.s.eq_gain_db, self.s.eq_bands) = (b.eq_on, b.eq_gain_db, b.eq_bands);
                     self.s.output_gain_db = b.output_gain_db;
+                    self.eq_other = None;
                     (self.s.graph_nodes, self.s.graph_wires) = (b.graph_nodes, b.graph_wires);
                     self.selected_eq_band = 0;
                     close = true;

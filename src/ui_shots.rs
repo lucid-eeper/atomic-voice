@@ -357,6 +357,9 @@ fn shots() {
                 let at = s.rect("tool", "ae_use").center();
                 s.r.click(at);
                 s.shot(&format!("{th}{tag}-autoeq-used"), None, 1);
+                let at = s.rect("tool", "ae_ok").center();
+                s.r.click(at);
+                s.shot(&format!("{th}{tag}-autoeq-old"), None, 1);
             }
             std::fs::remove_file(&f).unwrap();
         }

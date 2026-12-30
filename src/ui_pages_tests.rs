@@ -552,6 +552,39 @@ fn auto_eq_closed_early_leaves_no_voice_behind() {
     assert!(files.iter().all(|f| !f.exists()), "the voice is not kept");
 }
 
+/// After the window is closed too, the old EQ is one click away, and so is the new one.
+#[test]
+fn the_eq_from_before_auto_eq_comes_back() {
+    crate::hands::keep_off();
+    let mut r = rig(AppPage::Chain);
+    r.app.s.eq_bands[1].gain_db = 4.5;
+    r.app.s.output_gain_db = 1.0;
+    r.app.selected_node_id = r.app.s.graph_nodes.iter().find(|n| n.kind == BlueprintKind::Eq).unwrap().id;
+    r.rest();
+    assert_eq!(r.app.other_eq(), None);
+    let eq = |r: &Rig| (r.app.s.eq_on, r.app.s.eq_bands.clone(), r.app.s.output_gain_db);
+    let old = eq(&r);
+    let f = std::env::temp_dir().join(format!("av_other_eq_{}.wav", std::process::id()));
+    tools::save_wav(&f, &real::Demo::reading(3.0, 20.0)).unwrap();
+    r.app.auto_eq_from(f.clone());
+    auto_eq_until(&mut r, "result");
+    std::fs::remove_file(&f).unwrap();
+    press(&mut r, "ae_use");
+    press(&mut r, "ae_ok");
+    assert_eq!(r.app.auto_eq_step(), "none");
+    // What is changed by hand in the new one is not lost either.
+    r.app.s.eq_bands[0].gain_db += 1.0;
+    let new = eq(&r);
+    assert_ne!(old.1, new.1);
+    press(&mut r, "eq_other");
+    assert_eq!((eq(&r), r.app.other_eq()), (old.clone(), Some(false)));
+    press(&mut r, "eq_other");
+    assert_eq!((eq(&r), r.app.other_eq()), (new, Some(true)));
+    // Another preset has another EQ.
+    r.app.s.preset = "custom:OTHER".into();
+    assert_eq!(r.app.other_eq(), None);
+}
+
 /// Nobody reads: it says so instead of making an EQ from nothing.
 #[test]
 fn auto_eq_of_silence_is_explained() {
