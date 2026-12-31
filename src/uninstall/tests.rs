@@ -186,7 +186,7 @@ fn a_fresh_copy_removes_a_broken_installation() {
     use winreg::enums::HKEY_CURRENT_USER;
     let user = winreg::RegKey::predef(HKEY_CURRENT_USER);
     let shipped = ["AtomicVoice.exe", "mic-setup.exe", "LICENSE", "LICENSE-APACHE", "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_CRATES.html", "unins000.exe", "unins000.dat"];
-    for (case, missing, entry) in [("whole", &[][..], true), ("no-exe", &["AtomicVoice.exe"], true), ("no-setup", &["mic-setup.exe"], true), ("no-unins", &["unins000.exe", "unins000.dat"], true), ("no-entry", &[], false), ("old", &["mic-setup.exe"], true)] {
+    for (case, missing, entry) in [("whole", &[][..], true), ("no-exe", &["AtomicVoice.exe"], true), ("no-setup", &["mic-setup.exe"], true), ("no-unins", &["unins000.exe", "unins000.dat"], true), ("no-entry", &[], false), ("old", &["mic-setup.exe"], true), ("short-name", &[], true)] {
         let (base, pc) = installed(&format!("fresh-{case}"), "rec");
         let root = format!("Software\\av-uninstall-test-{case}-{}", std::process::id());
         let (menu, desktop) = (base.join("menu"), base.join("desktop"));
@@ -206,7 +206,9 @@ fn a_fresh_copy_removes_a_broken_installation() {
         if entry {
             user.create_subkey(format!("{root}\\Entry")).unwrap().0.set_value("InstallLocation", &format!("{app}\\")).unwrap();
         }
-        let pc = Installed { app: app.into(), fresh: true, entry: format!("{root}\\Entry"), autostart: format!("{root}\\Run"), links: vec![menu.clone(), desktop.clone()], ..pc };
+        // Windows wrote the long form into the shortcuts, and we were started with the short one.
+        let app = if case == "short-name" { short_form(Path::new(&app)) } else { app.into() };
+        let pc = Installed { app, fresh: true, entry: format!("{root}\\Entry"), autostart: format!("{root}\\Run"), links: vec![menu.clone(), desktop.clone()], ..pc };
         assert_eq!(pc.remove_app(), Ok(()), "{case}");
         assert!(!pc.listed() && shipped.iter().all(|f| !base.join("down").join(f).exists()), "{case}");
         assert!(!menu.join("Atomic Voice").exists() && !desktop.join("Atomic Voice.lnk").exists(), "{case}");
@@ -217,6 +219,31 @@ fn a_fresh_copy_removes_a_broken_installation() {
         user.delete_subkey_all(&root).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
     }
+}
+
+/// `C:\Users\RUNNER~1` for `C:\Users\runneradmin`. The same again on a drive without short names.
+fn short_form(p: &Path) -> PathBuf {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::GetShortPathNameW};
+    let mut to = [0u16; 1024];
+    let n = unsafe { GetShortPathNameW(&HSTRING::from(p), Some(&mut to)) } as usize;
+    assert!(n > 0 && n < to.len());
+    PathBuf::from(String::from_utf16_lossy(&to[..n]))
+}
+
+#[test]
+fn only_the_same_folder_is_the_same() {
+    let base = std::env::temp_dir().join(format!("av-uninstall-same-folder-{}", std::process::id()));
+    let (one, other) = (base.join("Atomic Voice One"), base.join("Atomic Voice Other"));
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let short = short_form(&one);
+    assert!(same(&short, &one) && same(&one, &short) && same(&one.join(""), &one));
+    assert!(!same(&short, &other) && !same(&one, &other) && !same(&base, &one) && !same(Path::new(""), &one));
+    // Gone: by its text, and never another one.
+    std::fs::remove_dir(&one).unwrap();
+    assert!(same(&PathBuf::from(one.to_string_lossy().to_uppercase()), &one));
+    assert!(!same(&one, &other) && !same(&other, &one) && !same(&one, &base.join("Atomic Voice Two")));
+    std::fs::remove_dir_all(&base).unwrap();
 }
 
 fn shortcut(at: &Path, to: &str) {
