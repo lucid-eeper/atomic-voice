@@ -1,5 +1,20 @@
 [
     {
+        "version":  "v0.4.0",
+        "title":  "Headphone Sound \u0026 Your Mic Without a Cable",
+        "items":  [
+                      "HEADPHONES, a new page (beta): an equaliser, bass, levelling and a correction for your headphone model, on everything your PC plays",
+                      "3D SOUND (beta) puts games and films in 5.1 or 7.1 around you. It is off until you turn it on",
+                      "Use your mic without a virtual cable (beta): Discord, OBS and games keep your normal mic and hear your finished voice",
+                      "CABLE / NO CABLE switches between the two ways with one click",
+                      "AUTO EQ hears what your mic does to your voice and makes the EQ that takes it out, and OLD EQ brings back the one you had",
+                      "One list of noise removers under their own names, ranked by voice, delay or load",
+                      "An on/off switch for the limiter, small animations, and moving around in Boxes with the right mouse button",
+                      "Uninstalling has a window of its own, and running the installer again can repair or uninstall the app",
+                      "Sound comes back by itself after device changes in the tray, and damaged files do less harm"
+                  ]
+    },
+    {
         "version":  "v0.3.0",
         "title":  "A New Look for Your Voice",
         "items":  [
