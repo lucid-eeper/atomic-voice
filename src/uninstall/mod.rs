@@ -235,7 +235,9 @@ impl Installed {
         }
         if let Ok(run) = user.open_subkey_with_flags(&self.autostart, KEY_READ | KEY_WRITE) {
             let start: String = run.get_value("Voice").unwrap_or_default();
-            if start.to_lowercase().contains(&format!("{}\\", self.app.display()).to_lowercase()) {
+            // `"C:\...\AtomicVoice.exe" --minimized`
+            let exe = Path::new(start.trim_start().trim_start_matches('"').split('"').next().unwrap_or_default());
+            if exe.parent().is_some_and(|p| same(p, &self.app)) {
                 run.delete_value("Voice")?;
             }
         }
@@ -263,9 +265,11 @@ fn apart(folder: &Path, recordings: &Path) -> bool {
     !recordings.starts_with(&folder) && !folder.starts_with(&recordings)
 }
 
+/// The same folder, also if one of them is written in Windows' short form (`C:\Users\RUNNER~1`).
+/// Of folders that are gone only the text can be compared.
 fn same(a: &Path, b: &Path) -> bool {
     let low = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
-    low(a) == low(b)
+    low(a) == low(b) || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn link_folders() -> Vec<PathBuf> {
