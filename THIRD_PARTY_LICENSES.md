@@ -73,8 +73,6 @@ Atomic Voice incorporates and links against the following open-source libraries 
   - Source: <https://github.com/opra-project/OPRA>
   - Each correction keeps the credit of the person or project who made it. The app shows it under the correction you pick.
   - Changes: names, credits and filter values were packed into one text file by `assets/headphones/make.py`; corrections with filters the app cannot play were left out. That packed file is available under the same license.
-- **Models that OPRA lacks** (`assets/headphones/more.txt`), made by us with `assets/headphones/more.py` and [AutoEq](https://github.com/jaakkopasanen/AutoEq) (`MIT`; the program is not part of the app)
-  - Kiwi Ears Cadenza II: from the median of 27 measurements that reviewers share on <https://squig.link>, as gathered in <https://github.com/nonu1201/Iems>. The app holds only the ten filter settings, not the measurements.
 
 ---
 
@@ -108,6 +106,7 @@ These models are not included in the installer. When you press Download on the W
 - **eframe / egui / epaint / egui_glow** — Copyright (c) Emil Ernerfeldt (`MIT OR Apache-2.0`) — <https://github.com/emilk/egui>
 - **egui built-in fonts (epaint_default_fonts)** — Ubuntu Light, Copyright 2011 Canonical Ltd. (`Ubuntu-font-1.0`); Noto Emoji, Copyright 2013 Google Inc. (`OFL-1.1`); Hack, Copyright 2018 Source Foundry Authors (`MIT`); emoji-icon-font, Copyright (c) 2014 John Slegers (`MIT`) — <https://github.com/emilk/egui/tree/master/crates/epaint_default_fonts>
 - **Literata** Regular and Bold (book pages and lyrics) — Copyright 2017 The Literata Project Authors (`OFL-1.1`, full text at the end of this file) — <https://github.com/googlefonts/literata>
+- **IBM Plex Sans** and **IBM Plex Mono**, cut down to the letters needed (the uninstaller's window) — Copyright 2017 IBM Corp. with Reserved Font Name "Plex" (`OFL-1.1`, the license at the end of this file) — <https://github.com/IBM/plex>
 - **cpal** — Copyright (c) The RustAudio Developers (`Apache-2.0`) — <https://github.com/RustAudio/cpal>
 - **rtrb** — Copyright (c) Matthias Geier (`MIT OR Apache-2.0`) — <https://github.com/mgeier/rtrb>
 - **hound** — Copyright (c) Ruud van Asseldonk (`Apache-2.0`)

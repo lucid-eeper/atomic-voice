@@ -64,9 +64,24 @@
       requestAnimationFrame(update);
     }
   }
+  // Every step's text must be readable without being cut off by the screen's lower edge.
+  function stepsFit() {
+    return steps.every((st) => {
+      const copy = st.querySelector('.copy');
+      const top = parseFloat(getComputedStyle(st).paddingTop) || 0;
+      return !copy || copy.offsetHeight <= window.innerHeight - 65 - top - 20;
+    });
+  }
   function setMode() {
-    const want = wideQuery.matches && !calmQuery.matches;
-    if (want === on) return;
+    let want = wideQuery.matches && !calmQuery.matches;
+    if (want) {
+      root.classList.add('story-on');
+      want = stepsFit();
+    }
+    if (want === on) {
+      root.classList.toggle('story-on', on);
+      return;
+    }
     on = want;
     root.classList.toggle('story-on', on);
     if (!on) {
@@ -104,7 +119,8 @@
   wideQuery.addEventListener('change', setMode);
   calmQuery.addEventListener('change', setMode);
   window.addEventListener('scroll', queue, { passive: true });
-  window.addEventListener('resize', queue);
+  window.addEventListener('resize', () => { setMode(); queue(); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(setMode);
 
   // The feature tabs scroll to the place in the story where that step shows.
   tabs.forEach((t, i) => {

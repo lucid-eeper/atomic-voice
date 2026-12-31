@@ -5041,7 +5041,7 @@ checksum = "49874b5167b65d7193b8aba1567f5c7d93d001cafc34600cee003eda787e483f"
 
 [[package]]
 name = "voice"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5069,6 +5069,7 @@ dependencies = [
  "wasapi",
  "windows",
  "windows-core",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 

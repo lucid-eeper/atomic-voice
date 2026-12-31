@@ -109,7 +109,7 @@ pub(super) fn stage_words(kind: BlueprintKind) -> (&'static str, &'static str) {
         BlueprintKind::Eq => ("EQUALISER", "Shapes the tone. Drag any point."),
         BlueprintKind::DeEss => ("DE-ESSER", "Softens sharp S sounds."),
         BlueprintKind::Comp => ("COMPRESSOR", "Evens out loud and quiet words."),
-        BlueprintKind::Limiter => ("LIMITER", "Nothing gets louder than this."),
+        BlueprintKind::Limiter => ("LIMITER", "Holds back your loudest peaks."),
         BlueprintKind::Output => ("OUTPUT", "What Discord, OBS and your recordings get."),
         BlueprintKind::Leveler => ("LEVELER", "Keeps your volume steady as you move."),
         BlueprintKind::Plosive => ("POP TAMER", "Catches P and B thumps."),

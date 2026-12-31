@@ -4,7 +4,7 @@ Lets apps use the normal microphone and still get the voice from Atomic Voice, w
 
 - `src/block.rs`: the shared memory. `src/link.rs`: both ends of it. No system calls, tested on any OS.
 - `src/shared.rs`: named memory and wake-up event. `src/com.rs`: what Windows' audio engine talks to.
-- `src/bin/mic-setup.rs`: attaches the plugin to a microphone and undoes it.
+- `../mic-setup`: a program of its own that attaches the plugin to a microphone and undoes it.
 
 ## Headphones
 The same DLL holds a second effect, for playback: EQ, headphone correction, bass, levelling and a limiter. It works by itself, also while Atomic Voice is closed.
@@ -17,6 +17,6 @@ The same DLL holds a second effect, for playback: EQ, headphone correction, bass
 ## Tests
 - `cargo test`: the link, including late, crashed and misbehaving apps.
 - `examples/check.rs` (how to run it is at its top): loads the DLL as Windows does, with a second process as the app. Opens no audio device.
-- `tests/setup.sh <folder> <wine command>`: install and remove on made-up microphones in a throw-away Wine registry. Never run it on a real PC.
+- `../mic-setup/tests/setup.sh <folder> <wine command>`: install and remove on made-up microphones in a throw-away Wine registry. Never run it on a real PC.
 - `tests/setup-headphones.sh <folder> <wine command>`: the same for playback devices.
-- `mic-setup trial <id> <dll> <log>` (administrator): on a real PC, installs, measures, removes and compares. Windows audio restarts twice.
+- `mic-setup trial <id> <dll> <log>` (administrator, only in a build with the feature `trial`): on a real PC, installs, measures, removes and compares. Windows audio restarts twice.

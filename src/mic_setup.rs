@@ -1,5 +1,8 @@
 //! Puts the plugin for cable-free mode on a mic and takes it off again. The work needs
-//! administrator rights, so a small program beside ours, mic-setup.exe, does it.
+//! administrator rights, so a small program beside ours, mic-setup.exe, does it. It carries the
+//! plugin inside itself. Our folder can be written to by every program of the user, so what is
+//! started is a checked copy in a closed folder (see locked.rs), never the file beside us.
+//! The copy is named "Atomic Voice.exe", because Windows shows that name when it asks.
 
 /// What mic-setup.exe is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +26,7 @@ impl Job {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Done,
     /// The person chose No when Windows asked.
     Refused,
@@ -75,29 +78,43 @@ fn outcome(code: u32) -> Outcome {
 mod win {
     use super::*;
     use std::os::windows::process::CommandExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
     const NO_WINDOW: u32 = 0x0800_0000;
 
-    /// The setup program and the plugin, both from our own folder.
-    fn files() -> Option<(PathBuf, PathBuf)> {
-        let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
-        let (tool, dll) = (here.join("mic-setup.exe"), here.join("atomic_voice_apo.dll"));
-        (tool.is_file() && dll.is_file()).then_some((tool, dll))
+    /// What mic-setup.exe must be, from build.rs. Empty in a build without one.
+    const SETUP: &str = env!("MIC_SETUP_SHA256");
+
+    /// The setup program beside us. Not to be started as administrator.
+    fn tool() -> Option<PathBuf> {
+        tool_in(std::env::current_exe().ok()?.parent()?)
+    }
+
+    fn tool_in(dir: &Path) -> Option<PathBuf> {
+        let tool = dir.join("mic-setup.exe");
+        (!SETUP.is_empty() && tool.is_file()).then_some(tool)
     }
 
     pub fn available() -> bool {
-        files().is_some()
+        tool().is_some()
+    }
+
+    /// For the uninstaller: takes both plugins off with one question from Windows, with the setup
+    /// program in `dir`. `Err` if it is missing or not the right one: then nothing was started.
+    pub fn take_all_off(dir: &Path) -> Result<Outcome, String> {
+        start(&tool_in(dir).ok_or("the setup program is missing")?, "everything remove")
     }
 
     /// Asks without administrator rights. `Err` holds the reason, if there is one.
     fn ask(args: &[&str]) -> Result<(), String> {
-        let (tool, _) = files().ok_or("")?;
+        let tool = tool().ok_or("")?;
         let out = std::process::Command::new(tool).args(args).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
         if out.status.success() {
             return Ok(());
@@ -115,7 +132,7 @@ mod win {
     }
 
     pub fn run(job: &Job) -> Outcome {
-        let Some((tool, dll)) = files() else { return Outcome::Undone };
+        let Some(tool) = tool() else { return Outcome::Undone };
         let args = match job {
             Job::Install { mic } | Job::Repair { mic } => {
                 let Some(id) = crate::wasapi_in::id_of_mic(mic) else {
@@ -125,7 +142,7 @@ mod win {
                     return Outcome::Unfit(why);
                 }
                 let verb = if matches!(job, Job::Repair { .. }) { "repair" } else { "install" };
-                format!("{verb} {id} \"{}\"", dll.display())
+                format!("{verb} {id}")
             }
             Job::Remove => "remove".to_string(),
             Job::Phones { id, .. } | Job::PhonesRepair { id, .. } => {
@@ -133,14 +150,26 @@ mod win {
                     return Outcome::Unfit(why);
                 }
                 let verb = if matches!(job, Job::Phones { again: false, .. }) { "install" } else { "repair" };
-                format!("headphones {verb} {id} \"{}\"", dll.display())
+                format!("headphones {verb} {id}")
             }
             Job::PhonesOff => "headphones remove".to_string(),
         };
-        let (file, args) = (HSTRING::from(tool.as_path()), HSTRING::from(args));
+        start(&tool, &args).unwrap_or_else(|why| {
+            crate::applog::event("plugin", format!("not started: {why}"));
+            Outcome::Undone
+        })
+    }
+
+    /// Starts a checked copy of `tool` as administrator and waits for it. `Err` if it is not the
+    /// one that came with this version.
+    fn start(tool: &Path, args: &str) -> Result<Outcome, String> {
+        let safe = crate::locked::program_data().and_then(|base| crate::locked::stage(tool, &base, SETUP))?;
+        let (file, args) = (HSTRING::from(safe.exe().as_path()), HSTRING::from(args));
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            // So that Windows' question comes to the front, also for the uninstaller.
+            hwnd: unsafe { GetForegroundWindow() },
             lpVerb: w!("runas"),
             lpFile: PCWSTR(file.as_ptr()),
             lpParameters: PCWSTR(args.as_ptr()),
@@ -165,11 +194,15 @@ mod win {
             if com {
                 CoUninitialize();
             }
-            result
+            // Until here nobody could change or swap the program.
+            drop(safe);
+            Ok(result)
         }
     }
 }
 
+#[cfg(windows)]
+pub use win::take_all_off;
 #[cfg(windows)]
 pub(crate) use win::{available, needs_repair, phones_need_repair, run};
 

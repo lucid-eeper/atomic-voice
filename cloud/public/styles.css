@@ -244,7 +244,7 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .story-index a.on { color: var(--bg); background: var(--ink); border-color: var(--ink); }
 .story-on .step {
   position: absolute; left: var(--edge); right: var(--edge); top: 0; bottom: 0; margin: 0;
-  padding-top: clamp(64px, 10vh, 96px);
+  padding-top: clamp(88px, 12vh, 112px);
   pointer-events: none; visibility: hidden;
   transition: visibility 0s linear 0.7s;
 }
@@ -282,6 +282,8 @@ code { font-family: var(--mono); font-size: 0.88em; color: var(--ink-2); backgro
 .dl-sha summary { cursor: pointer; display: inline-flex; align-items: center; min-height: 44px; color: var(--ink-2); font-size: 14px; }
 .dl-foot { margin: 24px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 960px; }
 @media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
+
+.beta-shot { margin: 40px 0 0; }
 
 /* Inside the chain: 3D scene (build3d.js). Without WebGL or JavaScript it is a plain list. */
 .build { padding: clamp(80px, 12vh, 140px) 0; border-top: 1px solid var(--line); }
@@ -389,3 +391,10 @@ body > section.card:last-of-type { padding-bottom: 96px; }
 .list { line-height: 26px; }
 .list li::before { top: calc(0.72em + 1.05px); }
 .btn { line-height: 1.63; }
+
+/* Low screens, such as laptops: the pinned steps take less room. app.js unpins them if one still doesn't fit. */
+@media (max-height: 900px) {
+  .story-on .step .copy h2 { font-size: clamp(26px, 2.5vw, 34px); margin-bottom: 14px; }
+  .story-on .step .copy p { font-size: 15.5px; line-height: 1.5; margin-bottom: 14px; }
+  .story-on .step .list { font-size: 15px; line-height: 23px; gap: 8px; margin: 4px 0 0; }
+}

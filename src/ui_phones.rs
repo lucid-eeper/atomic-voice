@@ -89,7 +89,7 @@ pub(super) struct PhonesPage {
     /// How loud each speaker of the picture is.
     around: [f32; CHANNELS],
     logo: Option<egui::TextureHandle>,
-    menu: bool,
+    pub(super) menu: bool,
 }
 
 impl Default for PhonesPage {
@@ -203,12 +203,12 @@ fn bar_slider(ui: &mut egui::Ui, pal: Palette, id: &str, label: &str, v: &mut f3
     slider(ui, pal, id, r, label, v, range, default, true, fmt);
 }
 
-/// NEW in a small frame, as BETA beside the app's name. `at`: the middle of its left edge.
-fn new_mark(p: &egui::Painter, pal: Palette, at: Pos2) -> Rect {
-    let t = p.layout_no_wrap("NEW".into(), mono(10.0), pal.accent);
+/// BETA in a small frame, for what is still being tried out, as beside the app's name. `at`: the middle of its left edge.
+pub(super) fn beta_mark(p: &egui::Painter, pal: Palette, at: Pos2) -> Rect {
+    let t = p.layout_no_wrap("BETA".into(), mono(10.0), pal.accent);
     let r = snap_rect(Rect::from_min_size(at - egui::vec2(0.0, 7.5), egui::vec2(t.size().x + 10.0, 15.0)));
     p.rect_stroke(r, 0.0, Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
-    p.text(r.center(), egui::Align2::CENTER_CENTER, "NEW", mono(10.0), pal.accent);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, "BETA", mono(10.0), pal.accent);
     r
 }
 
@@ -265,6 +265,15 @@ impl VoiceApp {
     fn phones_on(&self) -> (bool, bool) {
         let on = self.ph.eyes.as_ref().and_then(|e| e.seen().on.clone());
         (on.is_some(), on.is_some_and(|id| id == self.s.phones.device))
+    }
+
+    /// The chosen device is not one of those that are connected.
+    fn phones_away(&self) -> bool {
+        let id = &self.s.phones.device;
+        !id.is_empty() && self.ph.eyes.as_ref().is_some_and(|e| {
+            let seen = e.seen();
+            seen.looked && !seen.devices.iter().any(|d| d.id == *id)
+        })
     }
 
     /// Gives the plugin what has changed.
@@ -339,6 +348,7 @@ impl VoiceApp {
         let place = |right: f32, w: f32| Rect::from_min_size(Pos2::new(right - w, cy - 18.0), egui::vec2(w, 36.0));
         let mut x = r.right() - EDGE;
         let (any, here) = self.phones_on();
+        let away = self.phones_away();
         if here {
             let on = self.s.phones.on;
             if switch_at(ui, pal, "phones_on", Pos2::new(x - 40.0, cy - 10.0), 1.0, on) {
@@ -351,11 +361,23 @@ impl VoiceApp {
             let w = measure_mono_text_w(ui, "EFFECTS OFF", 13.0);
             p.text(Pos2::new(x, cy), egui::Align2::RIGHT_CENTER, label, mono(13.0), pal.ink);
             x -= w + 20.0;
+        }
+        if away {
+            // Nothing can be set up or heard on it now.
+            let (what, how) = ("NOT CONNECTED", "Connect it or pick another.");
+            let w = p.layout_no_wrap(how.into(), mono(12.0), pal.muted).size().x.max(measure_mono_text_w(ui, what, 13.0));
+            p.text(Pos2::new(x, cy - 9.0), egui::Align2::RIGHT_CENTER, what, mono(13.0), pal.ink);
+            let how = p.text(Pos2::new(x, cy + 9.0), egui::Align2::RIGHT_CENTER, how, mono(12.0), pal.muted);
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_away")), how));
+            let _ = how;
+            x -= w + 20.0;
+        } else if here {
             let label = "HEAR WITHOUT EFFECTS";
             let look = if self.ph.plain { Look::Main } else { Look::Outline };
             let b = place(x, btn_w(ui, label, 13.0, false));
             let tip = if self.s.phones.levelling_on { "Plays the plain sound until you click again, to compare" } else { "Plays the plain sound until you click again, about as loud as with the effects, so you can compare" };
-            if btn(ui, pal, "phones_plain", b, None, label, 13.0, look, on).on_hover_text(tip).clicked() {
+            if btn(ui, pal, "phones_plain", b, None, label, 13.0, look, self.s.phones.on).on_hover_text(tip).clicked() {
                 self.ph.plain = !self.ph.plain;
             }
             x = b.left() - 20.0;
@@ -395,7 +417,7 @@ impl VoiceApp {
         // A box of its own: this picks where the effects work, not where you hear your own voice.
         let name = if self.s.phones.device_name.is_empty() { "Pick your headphones" } else { &self.s.phones.device_name };
         let left = r.left() + EDGE + 42.0;
-        let name = cut_text(&p, name, 13.0, x - left - 40.0);
+        let name = cut_text(&p, name, 13.0, x - left - 100.0);
         let w = measure_mono_text_w(ui, &name, 13.0);
         let hit = Rect::from_min_max(Pos2::new(r.left() + EDGE, cy - 18.0), Pos2::new(left + w + 40.0, cy + 18.0));
         let resp = ui.interact(hit, ui.scope_id().with("phones_device"), egui::Sense::click()).on_hover_text("The headphones or speakers this page works on. Your monitor in the Chain stays as it is");
@@ -409,6 +431,11 @@ impl VoiceApp {
         icon(&p, Pos2::new(hit.left() + 22.0, cy), 20.0, Ic::Headphones, col);
         p.text(Pos2::new(left, cy), egui::Align2::LEFT_CENTER, name, mono(13.0), col);
         icon(&p, Pos2::new(hit.right() - 18.0, cy), 14.0, Ic::Down, col);
+        // The whole page is.
+        let b = beta_mark(&p, pal, Pos2::new(hit.right() + 12.0, cy));
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_beta")), b));
+        let _ = b;
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -435,6 +462,9 @@ impl VoiceApp {
                     let _ = menu_row(ui, pal, "No headphones or speakers found", "Plug them in, and they show up here.", false);
                 }
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().bottom() - head.bottom() - 120.0).max(100.0)).show(ui, |ui| {
+                    if self.phones_away() && menu_row(ui, pal, &self.s.phones.device_name, "Not connected.", true) {
+                        close = true;
+                    }
                     for d in &devices {
                         let note = match (on.as_ref() == Some(&d.id), d.default) {
                             (true, true) => "Has the effects. Windows plays here now.",
@@ -488,7 +518,7 @@ impl VoiceApp {
             }
             self.phones_box_ui(ui, pal, r, step, name);
             if step == Step::Room {
-                let b = new_mark(&p, pal, Pos2::new(r.left(), r.top() - 11.0));
+                let b = beta_mark(&p, pal, Pos2::new(r.left(), r.top() - 11.0));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "phones_new")), b));
                 let _ = b;
@@ -716,7 +746,7 @@ impl VoiceApp {
                 let top = ui.cursor().min;
                 para(ui, name, 16.0, pal.ink);
                 if self.ph.step == Step::Room {
-                    new_mark(ui.painter(), pal, Pos2::new(top.x + measure_mono_text_w(ui, name, 16.0) + 12.0, (top.y + ui.min_rect().bottom()) * 0.5));
+                    beta_mark(ui.painter(), pal, Pos2::new(top.x + measure_mono_text_w(ui, name, 16.0) + 12.0, (top.y + ui.min_rect().bottom()) * 0.5));
                 }
                 match self.ph.step {
                     Step::Apps => {

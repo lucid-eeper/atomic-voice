@@ -47,14 +47,17 @@
     "featureList": [
       "Real-time AI noise removal (DeepFilterNet3, RNNoise, NVIDIA RTX)",
       "Voice check: settings measured for your voice, mic and room",
+      "Auto EQ: takes your mic's own sound out of your voice",
       "12-band EQ, gate, de-esser, compressor and limiter",
       "8 built-in voice effects including pitch correction",
-      "Virtual mic for Discord, OBS and Zoom",
+      "Your finished voice in Discord, OBS and Zoom",
       "Mute shortcut and hold to talk from any app",
       "Presets that switch on with the app you are using",
       "Audiobook recorder that follows your voice, with script check, word notes and every chapter saved as an ACX MP3",
       "Clean-up of long pauses, breaths and mouth clicks, and your effects applied to older recordings",
-      "Vocal booth for singing and voiceover"
+      "Vocal booth for singing and voiceover",
+      "Headphones (beta): equaliser, correction for your model and 3D sound for games and films",
+      "Your mic without a virtual cable (beta)"
     ],
     "offers": {
       "@type": "Offer",
@@ -73,8 +76,8 @@
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css?v=2026-12-26c" />
-  <script src="/app.js?v=2026-12-26" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-31" />
+  <script src="/app.js?v=2026-12-31" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -110,7 +113,7 @@
           <ul class="facts" aria-label="At a glance">
             <li>Free and open source</li>
             <li>Windows 10 and 11, 64-bit</li>
-            <li>Fast noise removal: 20 ms</li>
+            <li>Noise removal from about 20 ms</li>
           </ul>
           <div class="actions">
             <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/download/web-installer/AtomicVoiceWebSetup.exe">Download for Windows</a>
@@ -135,7 +138,7 @@
           <div class="build-progress" aria-hidden="true"><div class="build-ticks"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><span class="build-count">01 / 08</span></div>
           <ol class="build-steps">
             <li><strong>Your mic</strong> hears everything: your voice, the fan, the keyboard and the room.</li>
-            <li><strong>Noise removal</strong> takes out fans, traffic and room hum, adding about 20 ms in Fast mode.</li>
+            <li><strong>Noise removal</strong> takes out fans, traffic and room hum, adding about 20 ms with DeepFilterNet3 Low Latency.</li>
             <li><strong>The gate</strong> closes between words, so your pauses stay silent.</li>
             <li><strong>The equaliser</strong> cuts the low rumble and shapes your tone with 12 bands.</li>
             <li><strong>The de-esser</strong> softens sharp S and T sounds.</li>
@@ -153,33 +156,34 @@
           <nav class="story-index" aria-label="Features">
             <a href="#step-noise" data-go="0">Noise removal</a>
             <a href="#step-check" data-go="1">Voice check</a>
-            <a href="#step-chain" data-go="2">Chain</a>
-            <a href="#step-book" data-go="3">Audiobook</a>
-            <a href="#step-booth" data-go="4">Booth</a>
-            <a href="#step-calls" data-go="5">Calls</a>
+            <a href="#step-eq" data-go="2">Auto EQ</a>
+            <a href="#step-chain" data-go="3">Chain</a>
+            <a href="#step-book" data-go="4">Audiobook</a>
+            <a href="#step-booth" data-go="5">Booth</a>
+            <a href="#step-calls" data-go="6">Calls</a>
           </nav>
 
           <article class="step" id="step-noise" aria-labelledby="f-noise">
             <div class="copy">
               <h2 id="f-noise">Noise removal that keeps your voice natural</h2>
               <p>
-                Pick how hard it works. Fast removes fans, traffic and room hum and adds about 20 ms; Best goes further in loud rooms and adds about 40 ms;
+                Pick from a list that ranks each noise remover by voice, delay or load. DeepFilterNet3 Low Latency removes fans, traffic and room hum and adds about 20 ms; DeepFilterNet3 goes further in loud rooms and adds about 40 ms;
                 Keyboard Shield hides key clicks while you talk.
               </p>
               <ul class="list">
-                <li><strong>DeepFilterNet3</strong> Fast and Best, built in</li>
-                <li><strong>RNNoise</strong> Light for older PCs</li>
-                <li><strong>NVIDIA RTX</strong>, RTX + Echo and De-Echo on RTX graphics cards, in 10 ms</li>
+                <li><strong>DeepFilterNet3</strong> and its Low Latency version, built in</li>
+                <li><strong>RNNoise</strong> for older PCs, about 20 ms</li>
+                <li><strong>NVIDIA</strong> Noise Removal, Noise + Echo and Echo Removal on RTX graphics cards, about 80 ms</li>
               </ul>
               <p class="aside">
                 Have an NVIDIA RTX card? Install the free
                 <a href="https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-sdk/resources/" target="_blank" rel="noopener noreferrer">NVIDIA Audio Effects SDK</a>
-                to turn on the RTX modes.
+                to use the NVIDIA ones.
               </p>
             </div>
             <figure class="shot">
               <img src="/shots/voice-denoise.jpg" srcset="/shots/voice-denoise-800.jpg 800w, /shots/voice-denoise.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
-                   alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and its panel below with the Off, Light, Fast, Best, RTX, RTX plus Echo and De-Echo modes and sliders for removal strength, post-filter and Keyboard Shield" />
+                   alt="The Chain tab in Voice view with noise removal selected: the noise shown in teal before it and gone after it, and below it the list of noise removers, ranked by how clean the voice stays, with the delay and load of each, and sliders for removal strength, post-filter and Keyboard Shield" />
             </figure>
           </article>
 
@@ -199,6 +203,25 @@
             <figure class="shot">
               <img src="/shots/voice-check.jpg" srcset="/shots/voice-check-800.jpg 800w, /shots/voice-check.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
                    alt="The voice check result over the Chain tab: input gain, low cut, gate, EQ, de-esser, compressor and make-up gain, each with its old and new value and a short reason, and Before, After and Use these settings buttons" />
+            </figure>
+          </article>
+
+          <article class="step" id="step-eq" aria-labelledby="f-eq">
+            <div class="copy">
+              <h2 id="f-eq">Auto EQ evens out what your mic does to your voice</h2>
+              <p>
+                Read six lines from the screen. Atomic Voice hears what your mic adds and takes away, and makes the EQ that puts it right.
+                It tells your mic apart from your voice, so you still sound like you.
+              </p>
+              <ul class="list">
+                <li><strong>Before and after</strong> play at the same loudness, so you can compare them fairly</li>
+                <li><strong>Natural, Clear or Warm:</strong> pick the sound and how strong it is, and move every point by hand afterwards</li>
+                <li><strong>Old EQ</strong> brings back the one you had</li>
+              </ul>
+            </div>
+            <figure class="shot">
+              <img src="/shots/auto-eq.jpg" srcset="/shots/auto-eq-800.jpg 800w, /shots/auto-eq.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+                   alt="The Auto EQ result over the Chain tab: a curve of what the mic does to the voice and the EQ that takes it out again, with Natural, Clear and Warm, a strength slider, Before and After, and a Use this EQ button" />
             </figure>
           </article>
 
@@ -226,14 +249,14 @@
             <div class="copy">
               <h2 id="f-book">An audiobook studio that follows your voice</h2>
               <p>
-                Open your script and start reading. The page follows along word by word, every sentence gets its own take
-                as a 24-bit or 32-bit float WAV, and a retake is one key away. When the book is done, it leaves as the files ACX asks for. All of it runs on your PC.
+                Open your script and start reading. The page follows along word by word, and every sentence gets its own take.
+                A retake is one key away.
               </p>
               <ul class="list">
-                <li><strong>Word notes:</strong> write down once how to say a name or a hard word, and the note stands above it in every book</li>
-                <li><strong>Script check</strong> lists words left out, added or read differently, and long pauses. Read it again records that sentence and brings you back to the list</li>
-                <li><strong>Clean up</strong> finds long pauses, breaths and mouth clicks and shows how many before it changes anything. <strong>Use chain</strong> runs an older recording through your effects as they are now</li>
-                <li><strong>Save the book:</strong> each chapter as its own ACX MP3 from the takes you kept, at 192 kbit/s and 44.1 kHz, plus a sample of up to five minutes. It lists sentences still missing, and Check compares a finished chapter with the script</li>
+                <li><strong>Word notes</strong> show how to say a name, above it in every book</li>
+                <li><strong>Script check</strong> lists words left out, added or read differently, so you can read them again</li>
+                <li><strong>Clean up</strong> finds long pauses, breaths and mouth clicks, and shows them before it changes anything</li>
+                <li><strong>Save the book</strong> as one ACX MP3 per chapter, from the takes you kept</li>
               </ul>
             </div>
             <figure class="shot">
@@ -309,6 +332,29 @@
       </div>
     </section>
 
+    <section class="download" id="beta" aria-labelledby="beta-title">
+      <div class="wrap">
+        <h2 id="beta-title">New and still in beta</h2>
+        <p class="download-lede">Both are off until you turn them on, and have been tried on only a few devices. If one doesn't work with yours, everything is put back.</p>
+        <div class="dl-grid">
+          <article class="dl-card">
+            <p class="dl-tag dl-tag-quiet">Beta</p>
+            <h3>Your mic without a cable</h3>
+            <p>Atomic Voice can put a small plugin on your mic, so your apps keep using that mic and hear your finished voice. Some apps may skip it. While Atomic Voice is off, your apps hear your plain mic.</p>
+          </article>
+          <article class="dl-card">
+            <p class="dl-tag dl-tag-quiet">Beta</p>
+            <h3>Better sound in your headphones</h3>
+            <p>An equaliser, a correction for your headphone model, and 3D sound for games and films in 5.1 or 7.1. On many headphones 3D needs VB-CABLE and adds about 75 ms. To record a game with 3D on, use Application Audio Capture in OBS.</p>
+          </article>
+        </div>
+        <figure class="shot beta-shot">
+          <img src="/shots/headphones.jpg" srcset="/shots/headphones-800.jpg 800w, /shots/headphones.jpg 1600w" sizes="(min-width: 1100px) 780px, (min-width: 900px) 60vw, 92vw" width="1600" height="1000" loading="lazy"
+               alt="The Headphones page, marked beta: the sound of your apps flowing through 3D sound, correction, equaliser, bass and levelling to the headphones, with the equaliser open below" />
+        </figure>
+      </div>
+    </section>
+
     <section class="download" id="download" aria-labelledby="download-title">
       <div class="wrap">
         <h2 id="download-title">Download Atomic Voice</h2>
@@ -317,7 +363,7 @@
           <article class="dl-card dl-main">
             <p class="dl-tag">Recommended</p>
             <h3>Web installer</h3>
-            <p>About 0.9 MB. It downloads the newest Atomic Voice, checks that the file is exactly the released one, then installs it. The same small file works for every future version.</p>
+            <p>About 0.9 MB. It downloads the newest Atomic Voice, checks that the file is exactly the released one, then installs it. The same small file works for every future version. Run it again to repair or uninstall the app.</p>
             <a class="btn btn-primary" href="https://github.com/lucid-eeper/atomic-voice/releases/download/web-installer/AtomicVoiceWebSetup.exe">Download the web installer</a>
           </article>
           <article class="dl-card">

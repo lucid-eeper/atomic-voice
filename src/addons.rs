@@ -54,16 +54,16 @@ impl Addon {
 /// PDFium, Google's PDF engine, as built by the pdfium-binaries project.
 pub const PDFIUM: Addon = Addon {
     id: "pdfium",
-    version: "chromium-8179",
+    version: "chromium-8244",
     purpose: "PDF PAGES",
-    name: "PDFium (Google) · pdfium-binaries build 8179",
+    name: "PDFium (Google) · pdfium-binaries build 8244",
     licence: "BSD-3-Clause + Apache-2.0",
     licence_url: "https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE",
     notice: Some("PDFium: Copyright 2014 The PDFium Authors. Windows build by Benoit Blanchon (MIT)."),
     parts: &[Part {
-        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-win-x64.tgz",
-        bytes: 4_046_589,
-        sha256: "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6",
+        url: "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8244/pdfium-win-x64.tgz",
+        bytes: 4_169_121,
+        sha256: "10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b",
         archive: Archive::Tgz,
         files: &[
             ("bin/pdfium.dll", "pdfium.dll"),

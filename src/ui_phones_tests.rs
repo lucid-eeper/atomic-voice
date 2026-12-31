@@ -130,9 +130,9 @@ fn a_correction_without_a_model_asks_for_one() {
 }
 
 #[test]
-fn opra_is_credited_for_the_list_and_not_for_our_own_correction() {
+fn the_list_and_the_chosen_correction_have_their_own_credits() {
     let models = crate::phones::Models::load();
-    for (name, credit) in [("Kiwi Ears Cadenza II", "shared on squig.link"), ("Razer BlackShark V2", "")] {
+    for name in ["Beyerdynamic DT 990 Pro", "Razer BlackShark V2"] {
         let mut r = rig(Some("{b}"));
         r.size = egui::vec2(1440.0, 1400.0);
         r.app.ph.models = Some(crate::phones::Models::load());
@@ -141,10 +141,10 @@ fn opra_is_credited_for_the_list_and_not_for_our_own_correction() {
         r.app.ph.step = Step::Correction;
         r.rest();
         let by = r.app.s.phones.by.clone();
-        assert!(!by.is_empty() && by.contains(credit), "{by}");
+        assert!(!by.is_empty());
         let words = r.words();
         let at = |what: &str| words.iter().position(|w| w.contains(what)).unwrap_or_else(|| panic!("{name}: no {what:?}"));
-        // The list is on the page with both, so its credit is too, beside it.
+        // The list has its credit beside it.
         assert!(at("An open directory") < at("opra-project/OPRA") && at("opra-project/OPRA") < at("STRENGTH"));
         assert!(at("STRENGTH") < at(&by), "the chosen one's own credit stands apart");
         assert!(!words[at(&by)..].iter().any(|w| w.contains("opra-project") || w.contains("open directory")));
@@ -172,6 +172,35 @@ fn turning_on_and_moving_ask_first() {
     r.rest();
     press(&mut r, "phones_add");
     assert!(matches!(&r.app.mic_setup, Some(MicSetup::Ask(Job::Phones { again: true, .. }))));
+}
+
+#[test]
+fn a_device_that_is_not_connected_is_named_and_cannot_be_turned_on() {
+    // Without and with the effects on it, down to the smallest window.
+    for (on, width) in [(None, 1440.0), (None, 880.0), (Some("{gone}"), 1440.0), (Some("{gone}"), 880.0)] {
+        let mut r = rig(on);
+        r.app.mic_setup_there = true;
+        r.size = egui::vec2(width, 540.0);
+        (r.app.s.phones.device, r.app.s.phones.device_name) = ("{gone}".into(), "Headphones (Wireless ones with a long name)".into());
+        r.ctx.data_mut(|d| d.clear());
+        r.rest();
+        let there = |r: &Rig, id: &str| r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", id))));
+        assert!(there(&r, "phones_add").is_none() && there(&r, "phones_plain").is_none(), "{on:?} {width}");
+        assert!(at(&r, "phones_device").right() < at(&r, "phones_away").left(), "{on:?} {width}");
+        assert_eq!(r.app.s.phones.device, "{gone}", "it stays chosen");
+        // Connected again.
+        r.app.ph.eyes.as_ref().unwrap().seen().devices.push(Out { id: "{gone}".into(), name: "Wireless".into(), default: false, made_up: false });
+        r.ctx.data_mut(|d| d.clear());
+        r.rest();
+        assert!(there(&r, "phones_away").is_none());
+        assert!(there(&r, if on.is_some() { "phones_plain" } else { "phones_add" }).is_some());
+    }
+    // Before the first look at the devices nothing is claimed.
+    let mut r = rig(None);
+    *r.app.ph.eyes.as_ref().unwrap().seen() = Seen::default();
+    r.ctx.data_mut(|d| d.clear());
+    r.rest();
+    assert!(r.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique(("tool", "phones_away")))).is_none());
 }
 
 #[test]
@@ -216,8 +245,8 @@ fn everything_stays_inside_the_window() {
         // No hole anywhere: one width, one distance, from edge to edge.
         assert!(boxes.windows(2).all(|w| (w[0].width() - w[1].width()).abs() <= 1.0 && (w[1].left() - w[0].right() - (boxes[1].left() - boxes[0].right())).abs() <= 1.0), "{size:?}");
         assert!((24.0..26.0).contains(&boxes[0].left()) && (size.x - 26.0..=size.x - 23.0).contains(&boxes[names.len() - 1].right()));
-        assert!(at(&r, "phones_device").right() < at(&r, "phones_plain").left());
-        // NEW stands above its box, below the line over the strip.
+        assert!(at(&r, "phones_device").right() < at(&r, "phones_beta").left() && at(&r, "phones_beta").right() + 8.0 < at(&r, "phones_plain").left());
+        // BETA stands above its box, below the line over the strip.
         let new = at(&r, "phones_new");
         assert!(new.bottom() < boxes[1].top() && new.top() > at(&r, "phones_device").bottom() + 8.0 && new.right() < boxes[1].right(), "{size:?}");
         for n in names {

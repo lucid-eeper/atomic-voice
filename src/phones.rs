@@ -178,8 +178,6 @@ pub const EQ_PRESETS: [(&str, [f32; EQ]); 4] = [
 
 /// OPRA's collection, CC BY-SA 4.0. Packed by `assets/headphones/make.py`.
 static DATA: &[u8] = include_bytes!("../assets/headphones/opra.txt.gz");
-/// Models it doesn't have yet, in the same form. How they are made: `assets/headphones/more.py`.
-static MORE: &str = include_str!("../assets/headphones/more.txt");
 
 /// Parts of `Models::text`.
 type Part = std::ops::Range<u32>;
@@ -234,7 +232,6 @@ impl Models {
         let mut text = String::new();
         // Our own file, checked by a test.
         let _ = flate2::read::GzDecoder::new(DATA).read_to_string(&mut text);
-        text.extend(MORE.lines().flat_map(|l| [l, "\n"]));
         let mut models: Vec<Model> = vec![];
         let mut at = 0u32;
         for line in text.split_inclusive('\n') {
@@ -287,7 +284,7 @@ impl Models {
     }
 }
 
-/// A name as it is looked up. "Cadenza II" is also found as "cadenza 2".
+/// A name as it is looked up. "Mermaid II" is also found as "mermaid 2".
 fn findable(name: &str) -> String {
     let number = |w| match w {
         "II" => "2",
@@ -329,9 +326,12 @@ pub struct Out {
 /// What `Eyes` see.
 #[derive(Default)]
 pub struct Seen {
+    /// The devices that are connected.
     pub devices: Vec<Out>,
     /// The device that has the effect.
     pub on: Option<String>,
+    /// False until the first look has ended.
+    pub looked: bool,
     /// The effect there is damaged, or older than the one that came with this app.
     pub broken: bool,
     /// Devices whose driver brings a list of effects: there 3D needs no cable.
@@ -371,7 +371,7 @@ impl Eyes {
     #[cfg(test)]
     pub fn pretend(seen: Seen) -> Eyes {
         let eyes = Eyes::open();
-        *eyes.seen() = seen;
+        *eyes.seen() = Seen { looked: true, ..seen };
         eyes
     }
 
@@ -468,7 +468,7 @@ mod pc {
         let lists = devices.iter().filter(|d| [13, 14, 15].into_iter().any(|n| effects(&d.id, n).iter().any(|c| !c.is_empty()))).map(|d| d.id.clone()).collect();
         let ours = format!("{{{:?}}}", atomic_voice_apo::ROOM);
         let room = on.as_ref().is_some_and(|id| effects(id, 13).iter().any(|c| c.eq_ignore_ascii_case(&ours)));
-        Some(Seen { devices, on, broken: false, lists, room })
+        Some(Seen { devices, on, looked: true, broken: false, lists, room })
     }
 
     fn meter(id: &str) -> Option<IAudioMeterInformation> {
@@ -554,23 +554,10 @@ mod tests {
         assert_eq!(first("dt990 pro"), "Beyerdynamic DT 990 Pro");
         assert_eq!(first("BLACKSHARK v2"), "Razer BlackShark V2");
         assert_eq!(first("v2 razer blackshark"), "Razer BlackShark V2");
+        assert_eq!((first("mermaid 2"), first("cvj mermaid ii")), ("CVJ Mermaid II".into(), "CVJ Mermaid II".into()));
         assert_eq!(m.find("").len(), m.count());
         assert!(m.find("no such headphone").is_empty());
         assert_eq!(m.at("Razer BlackShark V2").map(|i| m.name(i)), Some("Razer BlackShark V2"));
-    }
-
-    #[test]
-    fn a_model_that_opra_lacks_is_there_too() {
-        let m = Models::load();
-        for typed in ["cadenza 2", "Kiwi Ear Cadenza 2", "cadenza ii", "kiwi ears cadenza II"] {
-            assert_eq!(m.name(m.find(typed)[0]), "Kiwi Ears Cadenza II", "{typed}");
-        }
-        let c = &m.corrections(m.at("Kiwi Ears Cadenza II").unwrap())[0];
-        assert_eq!((c.bands().len(), c.credit().as_str()), (10, "Median of 27 measurements shared on squig.link, made with AutoEq"));
-        // Once OPRA has one of them, ours goes.
-        for name in MORE.lines().filter_map(|l| l.strip_prefix("P\t")) {
-            assert_eq!((0..m.count()).filter(|i| m.name(*i) == name).count(), 1, "{name}");
-        }
     }
 
     #[test]
@@ -616,7 +603,7 @@ mod tests {
             10.0 * (half.iter().map(|v| v * v).sum::<f64>() / half.len() as f64).log10() as f32
         };
         let m = Models::load();
-        for name in ["Kiwi Ears Cadenza II", "Razer BlackShark V2"] {
+        for name in ["Beyerdynamic DT 990 Pro", "Razer BlackShark V2"] {
             let mut p = Phones { on: true, ..Phones::default() };
             p.correct(Some((name, &m.corrections(m.at(name).unwrap())[0])));
             p.bass_on = name.starts_with("Razer");

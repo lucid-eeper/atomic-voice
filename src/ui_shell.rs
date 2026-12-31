@@ -468,6 +468,51 @@ pub(super) struct AudioLine {
     pub tip: String,
 }
 
+impl AudioLine {
+    /// Something the user has to know or do; the rest is only how things are.
+    fn trouble(&self) -> bool {
+        self.retry || self.line == NOT_WIRED || ["MIC LOST", "MUTED IN WINDOWS", "PICK A MICROPHONE", "PICK A VIRTUAL MIC"].contains(&self.head.as_str())
+    }
+
+    /// All of it, for where the words are cut or gone.
+    fn full(&self) -> String {
+        let words = format!("{}. {}.", self.head, self.line);
+        if self.tip.is_empty() { words } else { format!("{words}\n{}", self.tip) }
+    }
+}
+
+const NOT_WIRED: &str = "The mic is not wired to the output";
+
+/// Letters in one row beside STOP AUDIO: the everyday lines just fit.
+const WORDS: usize = 26;
+
+/// `text` in two rows of at most `per` letters.
+fn two_rows(text: &str, per: usize) -> (String, Option<String>) {
+    if text.chars().count() <= per {
+        return (text.into(), None);
+    }
+    let cut = text.char_indices().take(per + 1).filter(|(_, c)| *c == ' ').last();
+    match cut {
+        Some((i, _)) => (text[..i].into(), Some(text[i + 1..].into())),
+        None => (text.into(), None),
+    }
+}
+
+/// The audio's state in words: a head, and a line below it that may take two rows.
+fn words_at(p: &egui::Painter, pal: Palette, s: &AudioLine, r: Rect) {
+    let letter = p.layout_no_wrap("0".into(), mono(12.0), pal.ink).size().x.max(1.0);
+    let (one, two) = two_rows(&s.line, ((r.width() + 1.0) / letter) as usize);
+    let up = if two.is_some() { 8.0 } else { 0.0 };
+    let row = |y: f32, text: &str, size: f32, col| {
+        p.text(Pos2::new(r.left(), r.center().y + y - up), egui::Align2::LEFT_CENTER, cut_text(p, text, size, r.width() + 1.0), mono(size), col);
+    };
+    row(-8.0, &s.head, 13.0, if s.retry { s.col } else { pal.ink });
+    row(9.0, &one, 12.0, s.col);
+    if let Some(two) = two {
+        row(24.0, &two, 12.0, s.col);
+    }
+}
+
 impl VoiceApp {
     /// The window shows a live voice: audio is on, or the test signal is.
     pub(super) fn is_live(&self) -> bool {
@@ -542,6 +587,7 @@ impl VoiceApp {
         let day = Ic::Daylight(day.at);
         if icon_btn(ui, pal, "theme", slot(36.0), day, 19.0, false, true).on_hover_text(theme_tip).clicked() {
             self.s.theme = if pal.dark { Theme::Light } else { Theme::Dark };
+            self.s.theme_chosen = true;
         }
         let right = x - 8.0;
 
@@ -601,7 +647,7 @@ impl VoiceApp {
                     return line("MIC LOST", "Reconnecting on its own", pal.amber, false, "The mic stopped sending audio (unplugged, asleep, or reset by Windows).\nAtomic Voice is reopening it on its own; the virtual mic stays on meanwhile.");
                 }
                 if self.s.trace_path().is_none() {
-                    return line("NOBODY HEARS YOU", "The mic is not wired to the output", pal.amber, false, "Your sound stops at a loose end. Connect the boxes on the Chain page, or press Undo.");
+                    return line("NOBODY HEARS YOU", NOT_WIRED, pal.amber, false, "Your sound stops at a loose end. Connect the boxes on the Chain page, or press Undo.");
                 }
                 if stats.input_os_muted.load(Ordering::Relaxed) {
                     return line("MUTED IN WINDOWS", "Unmute the mic in Sound settings", pal.amber, false, "Windows has this mic muted or at 0 %, so it only sends silence.\nUnmute it in Windows Sound settings > Input (or press the mic's own mute button).");
@@ -629,8 +675,9 @@ impl VoiceApp {
                 }
                 line(live_head, &delay_line, pal.dim(), false, &tip)
             }
-            _ if self.rv.demo.is_some() && self.s.trace_path().is_none() => line("NOBODY HEARS YOU", "The mic is not wired to the output", pal.amber, false, ""),
+            _ if self.rv.demo.is_some() && self.s.trace_path().is_none() => line("NOBODY HEARS YOU", NOT_WIRED, pal.amber, false, ""),
             _ if self.rv.demo.is_some() => line(live_head, &delay_line, pal.dim(), false, ""),
+            EngineState::Starting { .. } if matches!(self.menu, Some((Menu::Way, _))) => line("CHANGING OVER", "Sound is back in a moment", pal.dim(), false, ""),
             EngineState::Starting { .. } => line("STARTING", "Opening your devices", pal.dim(), false, ""),
             EngineState::Failed(e) => line("AUDIO DID NOT START", "Click here to try again", pal.accent, true, e),
             EngineState::Stopped if self.mic_name().is_empty() => line("PICK A MICROPHONE", "Click the mic name on the left", pal.amber, false, ""),
@@ -692,18 +739,18 @@ impl VoiceApp {
         let shown_on = running || self.rv.demo.is_some();
         let live_label = if shown_on { "STOP AUDIO" } else { "GO LIVE" };
         let bw = btn_w(ui, "STOP AUDIO", 14.0, false).max(114.0);
-        let words = [(&status.head, 13.0), (&status.line, 12.0)].map(|(t, s)| measure_mono_text_w(ui, t, s)).into_iter().fold(0.0, f32::max);
+        // Always the same width, so nothing moves when the words change. Longer lines take two rows.
+        let words = measure_mono_text_w(ui, &"0".repeat(WORDS), 12.0).ceil();
         let left_min = mute.right() + 14.0;
         let centre = self.centre_of_page();
         // The switch between the cable and the mic itself. Where there is little room, the mic's
-        // name gives way first, then the words, unless they tell of a problem.
+        // name gives way first, then the words. A problem is then told in the mic's place.
         let way_w = if centre == Centre::Audio && self.way_there() { way_w(ui) } else { 0.0 };
-        let full = bw + 12.0 + words.max(181.0) + 14.0 + way_w;
+        let full = bw + 12.0 + words + 14.0 + way_w;
         let fits = |dev: f32| full <= hear.left() - 20.0 - left_min - dev - 20.0;
         let dev_min = if tiny { 150.0 } else if narrow || (way_w > 0.0 && !fits(240.0)) { 190.0 } else { 240.0 };
-        let calm = ["LIVE IN YOUR APPS", "AUDIO IS OFF", "STARTING"].contains(&status.head.as_str());
-        let (way_shown, words_shown) = (way_w > 0.0 && (fits(dev_min) || calm), way_w == 0.0 || fits(dev_min) || !calm);
-        let sw = words.max(181.0).min((hear.left() - 20.0 - left_min - dev_min - 20.0 - bw - 12.0).max(60.0));
+        let (way_shown, words_shown) = (way_w > 0.0, way_w == 0.0 || fits(dev_min));
+        let sw = words.min((hear.left() - 20.0 - left_min - dev_min - 20.0 - bw - 12.0).max(60.0));
         let room = hear.left() - 20.0 - left_min - dev_min - 20.0;
         let labels = centre.labels(ui, room);
         let cw = match centre {
@@ -715,20 +762,29 @@ impl VoiceApp {
         let dev_w = (cx - 20.0 - left_min).min(300.0);
 
         let dev = Rect::from_center_size(Pos2::new(left_min + dev_w * 0.5, cy), egui::vec2(dev_w, 50.0));
+        let trouble = (centre == Centre::Audio && !words_shown && status.trouble()).then_some(&status);
         let resp = ui.interact(dev, ui.scope_id().with("device"), egui::Sense::click());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let mic = self.mic_name();
+        if let Some(t) = trouble {
+            words_at(&p, pal, t, dev);
+        }
         let name = if self.s.muted { "Muted" } else if mic.is_empty() { "No microphone picked" } else { mic.as_str() };
         let col = if self.s.muted { pal.accent } else if resp.hovered() { pal.accent } else { pal.ink };
-        p.text(Pos2::new(dev.left(), cy - 17.0), egui::Align2::LEFT_CENTER, cut_text(&p, name, 13.0, dev_w), mono(13.0), col);
+        if trouble.is_none() {
+            p.text(Pos2::new(dev.left(), cy - 17.0), egui::Align2::LEFT_CENTER, cut_text(&p, name, 13.0, dev_w), mono(13.0), col);
+        }
         let clip = self.anim_t < self.clip_hold_until;
         let (silent, out_silent) = (!self.is_live(), !self.is_live() || self.s.muted);
         for (y, label, v, hold, num, off) in [
             (cy + 5.0, "In", self.rv.ppm_in, self.rv.hold_in, self.rv.bar_text.0, silent),
             (cy + 20.0, "Out", self.rv.ppm_out, self.rv.hold_out, self.rv.bar_text.1, out_silent),
         ] {
+            if trouble.is_some() {
+                break;
+            }
             p.text(Pos2::new(dev.left(), y), egui::Align2::LEFT_CENTER, label, mono(11.0), pal.dim());
             let r = snap_rect(Rect::from_min_max(Pos2::new(dev.left() + 36.0, y - 4.0), Pos2::new(dev.right() - 50.0, y + 4.0)));
             let v = if off { -60.0 } else { v };
@@ -737,8 +793,10 @@ impl VoiceApp {
             p.text(Pos2::new(dev.right(), y), egui::Align2::RIGHT_CENTER, if off { "-∞".into() } else { db_text(num) }, mono(11.0), if hot { pal.accent } else { pal.ink });
         }
         let anchor = Rect::from_min_max(Pos2::new(dev.left(), dev.top()), dev.max);
-        let _ = resp.clone().on_hover_text(if clip { "Too loud: the mic or the output just hit the top. Turn your mic down a little.\nClick to change microphone." } else { "Click to change microphone" });
-        if resp.clicked() {
+        let _ = resp.clone().on_hover_text(if let Some(t) = trouble { t.full() } else if clip { "Too loud: the mic or the output just hit the top. Turn your mic down a little.\nClick to change microphone.".into() } else { "Click to change microphone".into() });
+        if resp.clicked() && trouble.is_some_and(|t| t.retry) {
+            self.start();
+        } else if resp.clicked() {
             self.open_menu(Menu::Mic, anchor);
         }
 
@@ -769,15 +827,13 @@ impl VoiceApp {
             return;
         }
         let tr = Rect::from_min_size(Pos2::new(r.right() + 12.0, cy - 19.0), egui::vec2(sw, 38.0));
-        p.text(Pos2::new(tr.left(), cy - 8.0), egui::Align2::LEFT_CENTER, cut_text(&p, &status.head, 13.0, sw + 1.0), mono(13.0), if status.retry { status.col } else { pal.ink });
-        p.text(Pos2::new(tr.left(), cy + 9.0), egui::Align2::LEFT_CENTER, cut_text(&p, &status.line, 12.0, sw + 1.0), mono(12.0), status.col);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tool", "audio_words")), tr));
+        words_at(&p, pal, &status, tr);
         let resp = ui.interact(tr, ui.scope_id().with("status"), if status.retry { egui::Sense::click() } else { egui::Sense::hover() });
         if resp.clicked() {
             self.start();
         }
-        if !status.tip.is_empty() {
-            let _ = resp.on_hover_text(status.tip);
-        }
+        let _ = resp.on_hover_text(status.full());
     }
 
     fn centre_of_page(&self) -> Centre {

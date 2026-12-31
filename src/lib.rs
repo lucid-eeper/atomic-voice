@@ -36,7 +36,9 @@ pub mod logo;
 pub mod measure;
 pub mod meters;
 pub(crate) mod mic_link;
-pub(crate) mod mic_setup;
+pub mod mic_setup;
+#[cfg(windows)]
+mod locked;
 pub(crate) mod phones;
 pub mod room3d;
 pub mod models;
@@ -80,6 +82,8 @@ pub mod speech;
 pub mod tray;
 pub mod ui;
 pub mod updater;
+#[cfg(windows)]
+pub mod uninstall;
 #[cfg(windows)]
 pub mod wasapi_in;
 #[cfg(windows)]

@@ -34,3 +34,4 @@ ASIOSDK/
 /cloud/public/chunks/
 /cloud/node_modules/
 /cloud/.wrangler/
+/mic-setup/target

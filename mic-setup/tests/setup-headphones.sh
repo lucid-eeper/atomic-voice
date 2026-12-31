@@ -1,6 +1,7 @@
 #!/bin/sh
 # As setup.sh, for the headphone effect: install and remove on made-up playback devices in a
 # throw-away Wine registry. Never run it on a real PC.
+# Needs mic-setup built with the feature `trial` and AV_PLUGIN, and the DLL beside it.
 # Usage: tests/setup-headphones.sh <release folder> <wine command...>
 set -u
 D=$1; shift
@@ -77,5 +78,9 @@ $S remove --registry-only >/dev/null
 says "headphone effect removed: microphone still intact" '$M intact >/dev/null && ! $W reg query "$SOUND" >/dev/null 2>&1'
 $M remove --registry-only >/dev/null
 says "both removed: nothing left" '! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$MIC}" >/dev/null 2>&1'
+$S install "$BARE" "$DLL" --registry-only >/dev/null
+$M install "$MICROPHONE" "$DLL" --registry-only >/dev/null
+$M everything remove --registry-only >/dev/null
+says "both removed at once: nothing left" 'test $? -eq 0 && ! $W reg query "HKLM\\SOFTWARE\\Atomic Voice" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$MIC}" >/dev/null 2>&1 && ! $W reg query "HKLM\\SOFTWARE\\Classes\\CLSID\\{$ME}" >/dev/null 2>&1'
 [ $fails -eq 0 ] && echo "all passed"
 exit $fails

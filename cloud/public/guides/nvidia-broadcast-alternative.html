@@ -18,8 +18,8 @@
   <meta property="og:site_name" content="Atomic Voice" />
   <meta property="og:image" content="https://voice.lucideeper.com/og-image.png?v=2" />
   <meta name="twitter:card" content="summary_large_image" />
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Noise removal like NVIDIA Broadcast, without an RTX card", "description": "NVIDIA Broadcast needs a GeForce RTX 2060 or better. Free ways to remove mic noise on AMD, Intel and older GTX PCs, and when Broadcast is still the right pick.", "datePublished": "2026-12-26", "dateModified": "2026-12-26", "mainEntityOfPage": "https://voice.lucideeper.com/guides/nvidia-broadcast-alternative", "image": "https://voice.lucideeper.com/og-image.png", "author": {"@type": "Organization", "name": "Atomic Voice", "url": "https://voice.lucideeper.com/"}}</script>
-  <link rel="stylesheet" href="/styles.css?v=2026-12-26c" />
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Noise removal like NVIDIA Broadcast, without an RTX card", "description": "NVIDIA Broadcast needs a GeForce RTX 2060 or better. Free ways to remove mic noise on AMD, Intel and older GTX PCs, and when Broadcast is still the right pick.", "datePublished": "2026-12-26", "dateModified": "2026-12-31", "mainEntityOfPage": "https://voice.lucideeper.com/guides/nvidia-broadcast-alternative", "image": "https://voice.lucideeper.com/og-image.png", "author": {"@type": "Organization", "name": "Atomic Voice", "url": "https://voice.lucideeper.com/"}}</script>
+  <link rel="stylesheet" href="/styles.css?v=2026-12-31" />
   <link rel="stylesheet" href="/guides.css?v=2026-12-26" />
 </head>
 <body>
@@ -58,7 +58,7 @@
 <li><strong>You want one clean mic in every app:</strong> use a processor-based app that feeds a virtual microphone. That is what Atomic Voice, our free app, does.</li>
 </ul>
 <h2>How Atomic Voice does it</h2>
-<p>Its Fast and Best modes use DeepFilterNet3, an open noise-removal model, on your processor, so the graphics card does not matter. Fast adds about 20 ms and Best about 40 ms. After noise removal your voice can go through a gate, a 12-band EQ, a de-esser, a compressor and a limiter, and out to any app.</p>
+<p>It has DeepFilterNet3, an open noise-removal model that runs on your processor, so the graphics card does not matter. It adds about 40 ms, and its Low Latency version about 20 ms. After noise removal your voice can go through a gate, a 12-band EQ, a de-esser, a compressor and a limiter, and out to any app.</p>
 <figure class="shot"><img src="/shots/voice-eq.jpg" srcset="/shots/voice-eq-800.jpg 800w, /shots/voice-eq.jpg 1600w" sizes="(min-width: 900px) 780px, 92vw" width="1600" height="1000" loading="lazy" alt="Atomic Voice showing a voice passing through noise removal, gate, EQ, de-esser, compressor and limiter" /></figure>
 <h2>When NVIDIA Broadcast is the better pick</h2>
 <ul>
@@ -70,11 +70,11 @@
 <ol>
 <li>Install <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">VB-CABLE</a>, a free virtual audio cable from VB-Audio Software (donationware), and restart your PC. Atomic Voice does not include it.</li>
 <li>Install <a href="/#download">Atomic Voice</a>, choose your real microphone, and check that <strong>SEND TO</strong> in the OUTPUT block is <strong>CABLE Input</strong>.</li>
-<li>Pick <strong>Fast</strong> under noise removal. If your room is loud, try <strong>Best</strong>.</li>
+<li>Pick <strong>DeepFilterNet3 Low Latency</strong> under noise removal. If your room is loud, try <strong>DeepFilterNet3</strong>.</li>
 <li>In your other apps, choose <strong>CABLE Output</strong> as the microphone and turn off their own noise suppression.</li>
 </ol><h2>Common questions</h2>
 <h3>Will it slow my games down?</h3>
-<p>In the Light, Fast and Best modes, noise removal runs on your processor, not your graphics card. How much processor time it takes depends on your PC, so try it with your heaviest game. Light is the easiest on older PCs.</p>
+<p>RNNoise and both versions of DeepFilterNet3 run on your processor, not your graphics card. How much processor time it takes depends on your PC, so try it with your heaviest game. RNNoise is the easiest on older PCs.</p>
 <h3>Does it remove keyboard noise?</h3>
 <p>Noise removal softens it, and Keyboard Shield hides key clicks while you talk.</p>
       <aside class="guide-cta">
